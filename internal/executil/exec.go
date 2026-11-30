@@ -19,12 +19,15 @@ type Result struct {
 	OutputLimit       bool
 	CapacityExhausted bool
 	UsageLimited      bool
-	ExitCode          int
-	Stdout            string
-	Stderr            string
-	RawStdout         string
-	RawStderr         string
-	AgentSession      string
+	// UsageResetsIn is how long until a usage limit resets, when the target
+	// said; zero when unknown.
+	UsageResetsIn time.Duration
+	ExitCode      int
+	Stdout        string
+	Stderr        string
+	RawStdout     string
+	RawStderr     string
+	AgentSession  string
 	// FinalMessage is the target's final agent message when the adapter could
 	// identify one; empty means the target produced none. Stdout may instead
 	// hold raw CLI output when no message was found.

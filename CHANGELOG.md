@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Features
+- Antigravity (`--agent gemini`) accepts `--model opus` (`claude-opus-5-5`, Claude Opus 5.5 served by the Antigravity
+  subscription) at `low|medium|high` (default `high`).
+- An Antigravity quota stop ("Individual quota reached ... Resets in 131h5m8s") ends the job `usage_limited` instead of
+  `failed`, and `metadata.usage_resets_at` gives the reset time.
+
 ## v0.18.1
 
 ### Features

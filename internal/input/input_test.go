@@ -439,6 +439,16 @@ func TestParseGeminiEfforts(t *testing.T) {
 	}
 }
 
+func TestParseGeminiOpusEfforts(t *testing.T) {
+	req, err := Parse([]string{"--agent", "gemini", "--model", "opus", "task"}, nil, fixedCWD)
+	if err != nil || req.Effort != "high" {
+		t.Fatalf("default: %#v %v", req, err)
+	}
+	if _, err := Parse([]string{"--agent", "gemini", "--model", "opus", "--effort", "xhigh", "task"}, nil, fixedCWD); err == nil {
+		t.Fatal("expected error for opus through agy with xhigh")
+	}
+}
+
 func TestParseRejectsXHighEffortForGeminiCarbon(t *testing.T) {
 	_, err := Parse([]string{"--agent", "gemini", "--model", "carbon", "--effort", "xhigh", "task"}, nil, fixedCWD)
 	if err == nil {
@@ -517,6 +527,8 @@ func TestParseGeminiModels(t *testing.T) {
 		"gemini-4-neon":   "gemini-4-neon",
 		"carbon":          "gemini-4-carbon",
 		"gemini-4-carbon": "gemini-4-carbon",
+		"opus":            "claude-opus-5-5",
+		"claude-opus-5-5": "claude-opus-5-5",
 	}
 	for input, want := range tests {
 		t.Run(input, func(t *testing.T) {

@@ -65,13 +65,14 @@ Flags:
   --model <name>                  Model override (codex: astra|luna|terra|sol,
                                   sol selects gpt-6.2-sol, astra selects
                                   gpt-6.2-astra flagship; claude: fable|sonnet|opus|haiku;
-                                  gemini: neon|carbon (gemini-4-neon|gemini-4-carbon);
+                                  gemini: neon|carbon|opus (gemini-4-neon|gemini-4-carbon|
+                                  claude-opus-5-5, Opus 5.5 through Antigravity);
                                   zai: glm-5.2 only).
   --effort <low|medium|high|xhigh>
                                   Reasoning effort (codex luna/terra default xhigh,
                                   other codex models default high; accepts all four;
                                   gemini default high, neon accepts low|medium|high|xhigh,
-                                  carbon accepts low|medium|high;
+                                  carbon and opus accept low|medium|high;
                                   zai default high, accepts medium+;
                                   claude default xhigh, accepts high|xhigh).
   --profile <name>                Codex profile override.

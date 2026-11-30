@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/agent"
 	"github.com/nklisch/peeragent/internal/claude"
@@ -120,9 +121,15 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 		status = result.StatusFailed
 		summary = execResult.FailureMessage
 	}
+	var usageResetsAt *time.Time
 	if execResult.UsageLimited {
 		status = result.StatusUsageLimited
 		summary = result.UsageLimitSummary(execResult.FailureMessage)
+		if execResult.UsageResetsIn > 0 {
+			at := time.Now().UTC().Add(execResult.UsageResetsIn).Truncate(time.Second)
+			usageResetsAt = &at
+			summary += "; resets at " + at.Format(time.RFC3339)
+		}
 		if execResult.ExitCode == 0 {
 			execResult.ExitCode = 1
 		}
@@ -164,6 +171,7 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 			Profile:         delegation.Profile,
 			Effort:          delegation.Effort,
 			Model:           delegation.Model,
+			UsageResetsAt:   usageResetsAt,
 			AgentSession:    agentSession(delegation, execResult),
 			ExitCode:        execResult.ExitCode,
 		},
@@ -191,6 +199,10 @@ func agentSession(delegation input.Delegation, execResult executil.Result) strin
 }
 
 func agentPromptName(delegation input.Delegation) string {
+	if delegation.Agent == string(agent.GeminiID) && delegation.Model == "claude-opus-5-5" {
+		// Antigravity also serves Claude; the preamble names the model that runs.
+		return "Claude Opus 5.5 through Antigravity CLI"
+	}
 	return agentDefinition(delegation.Agent).PromptIdentity
 }
 

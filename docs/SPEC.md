@@ -198,9 +198,11 @@ Opus-tier, and Sol at high or xhigh is roughly Fable-tier. GPT-6.2 Astra is the
 flagship tier above Sol for the most demanding passes. Callers can jump
 directly from Luna to Sol or Astra.
 
-Gemini defaults to `gemini-4-neon` at `high` effort and accepts only two models:
-`neon` (`gemini-4-neon`, supporting `low`, `medium`, `high`, and `xhigh`) and
-`carbon` (`gemini-4-carbon`, supporting `low`, `medium`, and `high`). Other
+Gemini defaults to `gemini-4-neon` at `high` effort and accepts only three models:
+`neon` (`gemini-4-neon`, supporting `low`, `medium`, `high`, and `xhigh`),
+`carbon` (`gemini-4-carbon`, supporting `low`, `medium`, and `high`) and
+`opus` (`claude-opus-5-5`, Claude Opus 5.5 on the Antigravity subscription,
+supporting `low`, `medium`, and `high`). Other
 Gemini model names are rejected. Peeragent passes the normalized model and
 effort to `agy` with `--output-format stream-json` for live progress and early
 session capture. Z.AI GLM

@@ -520,6 +520,9 @@ var geminiModels = map[string]struct {
 }{
 	"gemini-4-neon":   {[]string{"neon"}, []string{"low", "medium", "high", "xhigh"}, "high"},
 	"gemini-4-carbon": {[]string{"carbon"}, []string{"low", "medium", "high"}, "high"},
+	// Antigravity also serves Claude Opus 5.5 on the same subscription; agy takes
+	// the base id with --effort and offers no xhigh for it.
+	"claude-opus-5-5": {[]string{"opus", "opus-5.5", "claude-opus-5.5"}, []string{"low", "medium", "high"}, "high"},
 }
 
 func normalizeEffort(agent, model, effort string) (string, error) {
@@ -620,7 +623,7 @@ func normalizeModel(agent string, model string) (string, error) {
 				}
 			}
 		}
-		return "", errors.New("--model for gemini must be neon (gemini-4-neon) or carbon (gemini-4-carbon)")
+		return "", errors.New("--model for gemini must be neon (gemini-4-neon), carbon (gemini-4-carbon), or opus (claude-opus-5-5)")
 	case "zai":
 		switch model {
 		case "glm", "glm-5.2", "glm5.2", "zai/glm-5.2", "z.ai/glm-5.2":

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
 )
@@ -89,20 +91,21 @@ func execWithRunner(ctx context.Context, run executil.Runner, opts Options, stat
 }
 
 type streamState struct {
-	started          bool
-	session          string
-	message          string
-	preview          string
-	terminal         bool
-	success          bool
-	authRequired     bool
-	capacity         bool
-	usageLimited     bool
-	failureMessage   string
-	activeStep       int
-	hasActiveStep    bool
-	stepText         strings.Builder
-	observation      executil.CompletionObservation
+	started        bool
+	session        string
+	message        string
+	preview        string
+	terminal       bool
+	success        bool
+	authRequired   bool
+	capacity       bool
+	usageLimited   bool
+	usageResetsIn  time.Duration
+	failureMessage string
+	activeStep     int
+	hasActiveStep  bool
+	stepText       strings.Builder
+	observation    executil.CompletionObservation
 }
 
 func (s *streamState) consume(line string) (executil.Progress, bool) {
@@ -237,6 +240,7 @@ func (s *streamState) applyEnvelope(envelope printEnvelope) {
 	}
 	if success {
 		s.authRequired, s.capacity, s.usageLimited = false, false, false
+		s.usageResetsIn = 0
 		s.failureMessage = ""
 		return
 	}
@@ -254,6 +258,13 @@ func (s *streamState) recordDiagnostic(message string) {
 	s.authRequired = isAuthDiagnostic(message)
 	s.capacity = isCapacityDiagnostic(message)
 	s.usageLimited = isUsageLimitDiagnostic(message)
+	s.usageResetsIn = 0
+	if s.usageLimited {
+		// A quota stop is not a capacity stop: retrying before the reset fails the
+		// same way, so the orchestrator needs the reset, not a retry.
+		s.capacity = false
+		s.usageResetsIn = usageResetsIn(message)
+	}
 }
 
 // normalizeResult translates agy's machine-readable print output (stream-json
@@ -290,6 +301,7 @@ func normalizeStreamResult(result *Result, state streamState) {
 	result.AuthRequired = state.authRequired
 	result.CapacityExhausted = state.capacity
 	result.UsageLimited = state.usageLimited
+	result.UsageResetsIn = state.usageResetsIn
 	result.FailureMessage = state.failureMessage
 
 	if !state.terminal {
@@ -299,6 +311,13 @@ func normalizeStreamResult(result *Result, state streamState) {
 		if result.ExitCode != 0 {
 			if isAuthDiagnostic(result.Stderr) || isAuthDiagnostic(result.Stdout) {
 				result.AuthRequired = true
+			}
+			if line := usageLimitLine(result.Stderr); line != "" {
+				result.UsageLimited = true
+				result.UsageResetsIn = usageResetsIn(line)
+				if result.FailureMessage == "" {
+					result.FailureMessage = line
+				}
 			}
 			if result.FailureMessage == "" && hasHeadlessPermissionDenial(result.Stderr) {
 				result.FailureMessage = strings.TrimSpace(result.Stderr)
@@ -364,11 +383,39 @@ func isCapacityDiagnostic(text string) bool {
 		strings.Contains(lower, "service unavailable")
 }
 
+// Antigravity's subscription quota reads "Individual quota reached. ... Resets
+// in 114h46m16s." and may arrive wrapped in RESOURCE_EXHAUSTED (HTTP 429).
 func isUsageLimitDiagnostic(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	return strings.Contains(lower, "usage limit") ||
 		strings.Contains(lower, "quota exceeded") ||
+		strings.Contains(lower, "quota reached") ||
 		strings.Contains(lower, "rate limit exceeded")
+}
+
+func usageLimitLine(output string) string {
+	lines := strings.Split(output, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); isUsageLimitDiagnostic(line) {
+			return line
+		}
+	}
+	return ""
+}
+
+var resetsInPattern = regexp.MustCompile(`(?i)resets in ((?:\d+(?:\.\d+)?(?:h|m|s|ms))+)`)
+
+// usageResetsIn reads agy's "Resets in 131h5m8s"; zero when the text names none.
+func usageResetsIn(text string) time.Duration {
+	match := resetsInPattern.FindStringSubmatch(text)
+	if match == nil {
+		return 0
+	}
+	d, err := time.ParseDuration(strings.ToLower(match[1]))
+	if err != nil {
+		return 0
+	}
+	return d
 }
 
 func buildArgs(opts Options) []string {

@@ -281,7 +281,7 @@ Codex, Gemini, Claude, and Z.AI GLM 5.2 support `--effort`. Codex defaults to
 `xhigh` for Luna and Terra, and `high` for Sol, Astra, and the native default
 model. It accepts `low`, `medium`, `high`, and `xhigh`. Gemini defaults to
 `gemini-4-neon` at `high` effort (`neon` accepts `low`, `medium`, `high`, and
-`xhigh`; `carbon` accepts `low`, `medium`, and `high`). Z.AI defaults to `high` and
+`xhigh`; `carbon` and `opus` accept `low`, `medium`, and `high`). Z.AI defaults to `high` and
 accepts `medium`, `high`, and `xhigh`. Claude defaults to `xhigh` and accepts
 only `high` or `xhigh` through peeragent:
 
@@ -296,6 +296,7 @@ bin/peeragent --agent claude --model fable --effort xhigh "Untangle the hardest 
 bin/peeragent --agent claude --model opus --effort xhigh "Run an Opus pass."
 bin/peeragent --agent gemini --model neon --effort high "Run a Gemini 4 Neon pass."
 bin/peeragent --agent gemini --model carbon --effort high "Run a Gemini 4 Carbon pass."
+bin/peeragent --agent gemini --model opus --effort high "Run Opus 5.5 through Antigravity."
 bin/peeragent --agent zai --effort xhigh "Review the cross-module migration for hidden regressions."
 ```
 
@@ -306,9 +307,12 @@ and `terra` as `gpt-6.1-terra` to the Codex CLI. Explicit `gpt-6.1-sol`,
 supports `--model
 fable`, `--model sonnet`, `--model opus`, and `--model haiku`. Gemini defaults
 to `gemini-4-neon` at `high` effort and accepts only `neon` (`gemini-4-neon`,
-`low|medium|high|xhigh`) and `carbon` (`gemini-4-carbon`, `low|medium|high`).
-Peeragent passes the normalized model and effort to `agy`; other Gemini models
-are rejected. Z.AI accepts only `--model glm-5.2`;
+`low|medium|high|xhigh`), `carbon` (`gemini-4-carbon`, `low|medium|high`) and
+`opus` (`claude-opus-5-5`, Claude Opus 5.5 served by the Antigravity
+subscription, `low|medium|high`). Peeragent passes the normalized model and
+effort to `agy`; other Gemini models are rejected. When Antigravity answers with
+its quota stop ("Individual quota reached ... Resets in 131h5m8s"), the job ends
+`usage_limited` and `metadata.usage_resets_at` carries the reset time. Z.AI accepts only `--model glm-5.2`;
 peeragent intentionally does not surface the other Z.AI models that Pi may
 list.
 

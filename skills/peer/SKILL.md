@@ -111,10 +111,16 @@ Claude supports `fable`, `sonnet`, `opus`, and `haiku`. Claude defaults to
 
 ### Gemini (`agy`)
 
-Gemini defaults to `gemini-4-neon` at `high` effort and accepts only two models:
+Gemini defaults to `gemini-4-neon` at `high` effort and accepts only three models:
 
 - `neon` (`gemini-4-neon`): `low|medium|high|xhigh` (default `high`)
 - `carbon` (`gemini-4-carbon`): `low|medium|high` (default `high`)
+- `opus` (`claude-opus-5-5`, Claude Opus 5.5 on the Antigravity subscription):
+  `low|medium|high` (default `high`)
+
+An Antigravity quota stop ("Individual quota reached ... Resets in 131h5m8s")
+ends the job as `usage_limited`, with `metadata.usage_resets_at` set to the
+reset time.
 
 No other Gemini models are accepted. `agy` runs with `--output-format
 stream-json`, so session IDs and live progress record immediately while running
@@ -259,8 +265,8 @@ Do not claim success unless the wrapper reports `success`.
 
 - `--agent <codex|claude|gemini|zai>` — target CLI (default `codex`).
 - `--model <name>` — Codex (`astra|luna|terra|sol` or explicit IDs), Claude
-  (`fable|sonnet|opus|haiku`), Gemini (`neon|carbon`, i.e.
-  `gemini-4-neon|gemini-4-carbon` only), Z.AI (`glm-5.2`).
+  (`fable|sonnet|opus|haiku`), Gemini (`neon|carbon|opus`, i.e.
+  `gemini-4-neon|gemini-4-carbon|claude-opus-5-5` only), Z.AI (`glm-5.2`).
 - `--effort <low|medium|high|xhigh>` — target reasoning effort.
 - `--resume <agent-session>` — continue a prior session (inherits last job's
   model/effort and directory unless overridden; use `--allow-concurrent-session`

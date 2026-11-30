@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/testsupport"
@@ -217,6 +218,8 @@ func TestStreamJSONErrorClassifications(t *testing.T) {
 		{"auth", "Authentication required. Run agy to sign in.", true, false, false},
 		{"capacity", "RESOURCE_EXHAUSTED: selected model is at capacity", false, true, false},
 		{"usage", "Quota exceeded for this account", false, false, true},
+		{"subscription quota", "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 131h5m8s.", false, false, true},
+		{"wrapped subscription quota", "transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 2h0m1s.: RESOURCE_EXHAUSTED (code 429)", false, false, true},
 		{"generic", "tool execution failed", false, false, false},
 	}
 	for _, tt := range tests {
@@ -236,6 +239,19 @@ func TestStreamJSONErrorClassifications(t *testing.T) {
 				t.Fatalf("FailureMessage = %q", res.FailureMessage)
 			}
 		})
+	}
+}
+
+func TestQuotaStopCarriesResetTime(t *testing.T) {
+	res := Result{Stdout: `{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"Individual quota reached. Resets in 131h5m8s.","num_turns":0}}`}
+	normalizeResult(&res)
+	if !res.UsageLimited || res.UsageResetsIn != 131*time.Hour+5*time.Minute+8*time.Second {
+		t.Fatalf("res = %#v", res)
+	}
+	bare := Result{ExitCode: 3, Stderr: "E1128 session.go:286] Print mode: run ended with error and no response: Individual quota reached. Resets in 4m2s.\n"}
+	normalizeResult(&bare)
+	if !bare.UsageLimited || bare.UsageResetsIn != 4*time.Minute+2*time.Second || bare.FailureMessage == "" {
+		t.Fatalf("bare = %#v", bare)
 	}
 }
 

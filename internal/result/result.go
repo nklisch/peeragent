@@ -67,14 +67,17 @@ type Metadata struct {
 	IndexWarning    string     `json:"index_warning,omitempty"`
 	ResumeWarning   string     `json:"resume_warning,omitempty"`
 	CapacityRetries int        `json:"capacity_retries,omitempty"`
-	CWD             string     `json:"cwd,omitempty"`
-	Agent           string     `json:"agent,omitempty"`
-	Access          string     `json:"access,omitempty"`
-	Profile         string     `json:"profile,omitempty"`
-	Effort          string     `json:"effort,omitempty"`
-	Model           string     `json:"model,omitempty"`
-	ExitCode        int        `json:"exit_code"`
-	AgentSession    string     `json:"agent_session,omitempty"`
-	JobID           string     `json:"job_id,omitempty"`
-	LogPath         string     `json:"log_path,omitempty"`
+	// UsageResetsAt is when a usage_limited stop's quota resets, when the
+	// target named it; an orchestrator marks the source down until then.
+	UsageResetsAt *time.Time `json:"usage_resets_at,omitempty"`
+	CWD           string     `json:"cwd,omitempty"`
+	Agent         string     `json:"agent,omitempty"`
+	Access        string     `json:"access,omitempty"`
+	Profile       string     `json:"profile,omitempty"`
+	Effort        string     `json:"effort,omitempty"`
+	Model         string     `json:"model,omitempty"`
+	ExitCode      int        `json:"exit_code"`
+	AgentSession  string     `json:"agent_session,omitempty"`
+	JobID         string     `json:"job_id,omitempty"`
+	LogPath       string     `json:"log_path,omitempty"`
 }

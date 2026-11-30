@@ -87,8 +87,8 @@ Options:
 - `--effort <low|medium|high|xhigh>`: Set target reasoning effort. Codex
   defaults to `high` (or `xhigh` for Luna/Terra) and accepts all four levels.
   Gemini defaults to `high`; `neon` (`gemini-4-neon`) accepts
-  `low|medium|high|xhigh`, while `carbon` (`gemini-4-carbon`) accepts
-  `low|medium|high`. Z.AI defaults to `high` and accepts `medium`, `high`, or
+  `low|medium|high|xhigh`, while `carbon` (`gemini-4-carbon`) and `opus` (`claude-opus-5-5`)
+  accept `low|medium|high`. Z.AI defaults to `high` and accepts `medium`, `high`, or
   `xhigh`; Claude defaults to `xhigh` and accepts `high` or `xhigh`. Gemini
   passes effort to `agy`; Z.AI maps it to Pi `--thinking`.
 - `--model <astra|luna|terra|sol|fable|sonnet|opus|haiku|neon|carbon|glm-5.2>`:
@@ -97,7 +97,8 @@ Options:
   `gpt-6.2-<astra|sol>`, `gpt-6.1-<sol|terra>`, `gpt-6-<astra|luna|sol>`, and
   `gpt-5.6-<luna|terra|sol>` IDs.
   Gemini defaults to `gemini-4-neon` and accepts only `neon` (`gemini-4-neon`)
-  and `carbon` (`gemini-4-carbon`); other Gemini model names are rejected. Z.AI
+  , `carbon` (`gemini-4-carbon`) and `opus` (`claude-opus-5-5`, Claude Opus 5.5
+  through Antigravity); other Gemini model names are rejected. Z.AI
   accepts only `glm-5.2`; no other Z.AI models are surfaced.
 - `--profile <name>`: Pass a Codex configuration profile.
 - `--keep-terminal-env`: Keep inherited terminal-control variables for a deliberate
@@ -272,9 +273,12 @@ command while running; blocking text calls also print the ID to stderr before wa
   after the optional retry budget, or immediately when no retry/session is available.
   `metadata.agent_session` carries the resumable conversation when known.
   `metadata.capacity_retries` records additional attempts actually made.
-- `usage_limited`: Codex hit its usage limit; terminal, with no automatic retry.
-  The summary and `failure_reason` preserve the exact provider message and retry
-  time when present, including when the limit occurs after a capacity retry.
+- `usage_limited`: Codex hit its usage limit, or Antigravity its subscription
+  quota; terminal, with no automatic retry. The summary and `failure_reason`
+  preserve the exact provider message and retry time when present, including
+  when the limit occurs after a capacity retry. When the provider gives a
+  duration (Antigravity's "Resets in 131h5m8s"), `metadata.usage_resets_at` is
+  the reset time (RFC 3339, UTC) and the summary ends with it.
 - `output_limit`: Codex stopped at `max_output_tokens`; terminal unless the shared
   retry budget permits its one immediate continuation. Session and resume command
   are reported as described below.
@@ -395,8 +399,8 @@ and pass through as `gpt-6.2-astra`, `gpt-6-luna`, `gpt-6.1-terra`, and
 Luna, Terra, and Sol IDs are also accepted.
 For Claude, the wrapper passes `--model <alias>` to
 Claude Code; accepted aliases are `fable`, `sonnet`, `opus`, and `haiku`.
-For Gemini, `neon` normalizes to `gemini-4-neon` (the default) and `carbon`
-normalizes to `gemini-4-carbon`; no other Gemini models are accepted, and the
+For Gemini, `neon` normalizes to `gemini-4-neon` (the default), `carbon`
+to `gemini-4-carbon` and `opus` to `claude-opus-5-5`; no other Gemini models are accepted, and the
 wrapper passes the normalized model and effort to `agy`. When
 `--model glm-5.2` is provided for Z.AI, the wrapper records the fixed target and
 passes that model to Pi; other Z.AI model names are rejected.
