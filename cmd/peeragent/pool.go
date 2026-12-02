@@ -338,7 +338,10 @@ func quotaLines(group agypool.AccountGroupStatus, status agypool.Status) []strin
 	var lines []string
 	for _, w := range q.Windows {
 		line := fmt.Sprintf("%s %d%% left", agypool.WindowName(w.Window), int(w.Fraction*100))
-		if w.Fraction < 1 && !w.ResetAt.IsZero() {
+		switch {
+		case w.Fraction >= 1 || w.ResetAt.IsZero():
+			line += ", " + agypool.NotStarted
+		default:
 			line += ", resets " + when(w.ResetAt, status.Now)
 		}
 		lines = append(lines, line)

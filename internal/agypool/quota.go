@@ -343,6 +343,10 @@ func (a AccountState) low(group string, now time.Time) bool {
 	return ok && w.Fraction < quotaLimits.low
 }
 
+// NotStarted is what a full limit says in place of its reset: agy's reset
+// for an unused limit is only the read time plus its length.
+const NotStarted = "not started: begins at first use"
+
 // WindowName is a window's length for people: Weekly, 5-hour, Daily.
 func WindowName(window string) string {
 	switch window {

@@ -269,6 +269,9 @@ function windowRow(w) {
   const text = [(WINDOW_NAMES[w.window] || w.window) + " " + pct + "% left"];
   if (left < 1 && w.reset_at) {
     text.push(" · resets " + at(time(w.reset_at)) + " (", live(time(w.reset_at), countdown), ")");
+  } else {
+    // A full limit's reset is only the read time plus its length.
+    text.push(" · not started: begins at first use");
   }
   return el("span", { class: "win" },
     el("span", { class: "bar", role: "img", "aria-label": text[0] }, el("span", { class: "fill " + tone, dataset: { w: String(pct) } })),

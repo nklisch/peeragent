@@ -504,7 +504,10 @@ does a resumed session with no pool account in its job history.
   or an add, and the page's Test button), whatever the probe bound says, and
   stamps it as a probe would. It prints `Tested NAME: signed in and working.`
   with the limits it read ("Gemini: weekly 85%, 5-hour 83%. Claude/GPT:
-  weekly 30%, 5-hour 0% (back 15:52).": a held group says when it is back);
+  weekly 30%, 5-hour 0% (back 15:52).": a held group says when it is back,
+  and a full limit says "not started: begins at first use" in place of its
+  reset, as the page and `status` do, since agy's reset for an unused limit
+  is only the read time plus its length);
   exit `1` when it is not signed in.
 - `status [--json]` shows each quota group's active account and how many
   accounts are ready, spent, cooling or waiting for sign-in, and per account

@@ -76,3 +76,20 @@ func TestATestOfASpentAccountShowsTheHold(t *testing.T) {
 		t.Fatalf("Gemini is not held: %q", line)
 	}
 }
+
+// A full limit says it has not started in place of its sliding reset; a
+// used one keeps saying nothing of the kind.
+func TestAFullLimitSaysItHasNotStarted(t *testing.T) {
+	if !QuotaReadable() {
+		t.Skip("quota is read on Linux only")
+	}
+	now := time.Now()
+	st := readAs(State{}, "a", limits(1, now.Add(7*24*time.Hour), 0.4, now.Add(2*time.Hour)), now)
+	line := QuotaLine(st, "a", now.Add(time.Minute))
+	if !strings.Contains(line, "weekly 100% (not started: begins at first use)") {
+		t.Fatalf("full weekly: %q", line)
+	}
+	if strings.Contains(line, "5-hour 40% (not started") {
+		t.Fatalf("control: the used 5-hour limit: %q", line)
+	}
+}

@@ -223,7 +223,11 @@ func QuotaLine(st State, name string, now time.Time) string {
 		}
 		var limits []string
 		for _, w := range q.live(now) {
-			limits = append(limits, fmt.Sprintf("%s %d%%", strings.ToLower(WindowName(w.Window)), int(w.Fraction*100)))
+			limit := fmt.Sprintf("%s %d%%", strings.ToLower(WindowName(w.Window)), int(w.Fraction*100))
+			if w.Fraction >= 1 {
+				limit += " (" + NotStarted + ")"
+			}
+			limits = append(limits, limit)
 		}
 		line := groupShort(group) + ": " + strings.Join(limits, ", ")
 		if back := account.holdUntil(group, now); !back.IsZero() {
