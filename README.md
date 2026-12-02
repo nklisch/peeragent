@@ -345,17 +345,16 @@ checkout:
 
 ```text
 codex exec --json --cd <repo> --sandbox workspace-write ...
-agy --output-format stream-json --mode accept-edits --model gemini-4-neon \
-  --effort high --sandbox --dangerously-skip-permissions --add-dir <repo> \
-  --print <prompt>
+agy acp --log-file <job>/agy-acp-<n>.log --sandbox \
+  --dangerously-skip-permissions --add-dir <repo>
 claude --print --output-format json --permission-mode auto --add-dir <repo> ...
 pi --provider zai --model glm-5.2 --thinking <effort> --no-session -p ...
 ```
 
 You can pass `--sandbox` explicitly to select that same default mode where the
-target CLI has one. Gemini needs `--dangerously-skip-permissions` in print mode
-so it can run shell commands and tests without an unavailable interactive
-prompt. Peeragent combines that auto-approval with Antigravity's terminal
+target CLI has one. Gemini needs `--dangerously-skip-permissions` so it can run
+shell commands and tests without an unavailable interactive prompt; its prompt,
+mode, model and effort travel over the ACP session on stdin, never as arguments. Peeragent combines that auto-approval with Antigravity's terminal
 sandbox and `accept-edits` mode. The sandbox contains spawned terminal
 processes, but it does not confine Antigravity's direct file tools;
 `--dangerously-skip-permissions` can approve writes outside the workspace. Treat
@@ -824,8 +823,8 @@ to 10,000 entries. Use `--jobs --all` to recover a retained session ID.
 
 ### Gemini permissions and autonomy
 
-Peeragent runs Gemini with `--dangerously-skip-permissions` because Antigravity
-print mode cannot pause for tool approval. Without auto-approval, ordinary test
+Peeragent runs Gemini with `--dangerously-skip-permissions` because a job has
+nobody to answer tool approvals. Without auto-approval, ordinary test
 and build commands are soft-denied and autonomous coding is not viable. The
 default also passes `--sandbox`, which contains terminal processes. Direct file
 tools are not contained by that terminal sandbox and can write outside the
@@ -833,8 +832,9 @@ workspace when permissions are skipped, so use Gemini only with repositories
 and task prompts you trust. `--full-access` removes the remaining terminal
 sandbox.
 
-Peeragent's current `agy` integration expects Antigravity CLI 1.1.12 or newer
-because that release fixed `--mode` handling in headless runs.
+Peeragent's `agy` integration needs Antigravity CLI 1.5.15 or newer, the first
+whose ACP server keeps a prompt open until the turn's background work ends;
+older versions stop the job with an upgrade message.
 
 ### Gemini auth times out every call
 

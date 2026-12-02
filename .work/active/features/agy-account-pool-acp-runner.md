@@ -1,7 +1,7 @@
 ---
 id: agy-account-pool-acp-runner
 kind: feature
-stage: implementing
+stage: review
 tags: [infra, tests, docs, security]
 parent: agy-account-pool
 depends_on: []
@@ -54,7 +54,8 @@ reasons, and a before-work/after-work verdict per attempt.
 
 ## Behaviours
 
-- `initialize` names peeragent honestly and refuses agy older than 1.5.1 with an upgrade message.
+- `initialize` names peeragent honestly and refuses agy older than 1.5.15 with an upgrade message
+  (the first agy whose prompt stays open until the turn's background work ends).
 - A fresh job: `session/new`, mode `accept-edits`, model and effort set through the config options,
   the prompt over stdin as a text block. `--resume`: `session/resume`, falling back to
   `session/load`; a session from the print runner resumes.

@@ -144,7 +144,7 @@ stop shows its reset in none of those four.
 | What agy said | Meaning | What changes |
 |---|---|---|
 | `end_turn`, no error text | success | the account's streak resets; `last_used_at` |
-| `refusal`, or text with `QUOTA_EXHAUSTED` or `quota reached` | quota for M | hold (account, M) until the reset: `quotaResetTimeStamp`, else `quotaResetDelay`, else `retryDelay`, else `Resets in <duration>`; none found: one hour |
+| `refusal`, or text with `QUOTA_EXHAUSTED` or `quota reached` (agy 1.5.21 streams an Opus quota stop as the turn's last message, `⚠ Third-party quota reached. ... Resets in 123h22m24s.`, and ends `end_turn`) | quota for M | hold (account, M) until the reset: `quotaResetTimeStamp`, else `quotaResetDelay`, else `retryDelay`, else `Resets in <duration>`; none found: one hour |
 | `-32000 Authentication required` (session/new, resume, prompt), `You are not logged into Antigravity`, 401, `login required` | needs sign-in | `needs_sign_in` |
 | 403 with `VALIDATION_REQUIRED` | Google wants the account verified | `needs_verification` with its URL |
 | 429 without a quota reason, 5xx, 403 `PERMISSION_DENIED`, `at capacity`, `model overloaded`, `service unavailable` | busy | cooldown: an explicit retry delay capped at 30 minutes (streak to 0), else `min(30 s × 2^(streak−1), 30 min)` |
@@ -179,7 +179,9 @@ peeragent's job environment. `--sandbox` stays before the auto-approval flag, as
 runner. Over its stdin and stdout, JSON-RPC 2.0, one message a line:
 
 1. `initialize` with `clientInfo {name: "peeragent", version}` and no file or terminal
-   capabilities; refuse an agent older than 1.5.1 (`agentInfo.version`) with an upgrade message.
+   capabilities; refuse an agent older than 1.5.15 (`agentInfo.version`) with an upgrade message:
+   1.5.15 is the first whose prompt stays open until the turn's background work ends, so before it
+   closing agy at the prompt's answer could cut off a command the agent awaited.
 2. `session/new {cwd, mcpServers: []}`, or `session/resume` for `--resume` (`session/load` as the
    fallback, which replays history as updates the runner ignores).
 3. `session/set_mode accept-edits`; the model through the config option with id `model`, the effort
@@ -277,8 +279,10 @@ Google account, and an Opus-on-agy stop marks `agy` down. With the pool:
    folder and sign-in as the print runner (its help names `antigravity-cli` as the default app
    folder, and with no `SSH_CONNECTION` it takes the keyring sign-in), so one runner serves both
    cases and old sessions resume. The runner stage confirms it by resuming a print-made session.
-6. **The conversation database is not the primary signal.** agy maps a quota stop to ACP
-   `stopReason: "refusal"` (typed), and the error text carries the reset. The database exists as the
+6. **The conversation database is not the primary signal.** agy maps the model service's
+   QUOTA_EXHAUSTED to ACP `stopReason: "refusal"` (typed), but the Opus (third-party) quota stop on
+   1.5.21 ends `end_turn` with the quota text as the agent's message; the error text carries the
+   reset either way. The database exists as the
    draft said (`antigravity-acp/conversations/<session>.db`, created at `session/new` before any
    prompt) but its `steps` table on 1.5.21 has an `error_details` column beside `step_payload`, which
    T3's reader does not read; and reading it would add the module's first dependency.
@@ -333,9 +337,12 @@ folder and prints each answer:
 - `session/resume` of a session from a new process;
 - what `_meta.antigravity.tier` carries, and whether anything names the signed-in account.
 
-Left until a real quota stop on the new runner (the runner keeps the attempt's log path in the job
-for this): whether the reset text reaches the streamed text, stderr or the log. If none, the
-database fallback is taken.
+The first real quota stop on the new runner (Opus, the third-party quota, agy 1.5.21) settled where
+the reset arrives: the prompt answered `end_turn` with no `usage`; the turn's only agent message was
+`⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase
+your limits. Resets in 123h22m24s.`; agy's log held the same text as `agent executor error: ...
+RESOURCE_EXHAUSTED (code 429): Third-party quota reached. ...`, with no JSON body; stderr was empty.
+The database fallback is not needed.
 
 ## What the references had
 
@@ -369,7 +376,7 @@ T3 Code (`apps/server/src/provider/acp/`, `antigravityAuthSupport.ts`, `Drivers/
   across; config linked as a folder instead of chosen files.
 - Turn-outcome classification and its patterns: brought across, read from the stream and log.
 - Code-paste sign-in: brought across.
-- Version gate at 1.5.1 and an honest client name: brought across.
+- Version gate and an honest client name: brought across, the gate at 1.5.15 rather than T3's 1.5.1.
 - User-hosted HTTP quota source: used as the viewer.
 - Token-history reader over conversation databases: left out (SQLite and protobuf). T3 can show the
   pool's token history itself by listing the account folders in an instance's
