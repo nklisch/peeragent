@@ -90,8 +90,10 @@ Stored in `state.json`, written atomically under `pool.lock`:
 - Per account and quota group (`gemini`, `non-google`): `held_until`, the stop's text for the page,
   and the resets the account was told for the group. A hold past its time is no hold: every reader
   compares with now, so nothing has to "recover"; a write drops past holds.
-- Per account and quota group: agy's latest quota reading (fraction left, reset, when read, from a
-  job's agy or a probe). Per account: when a job's agy was last asked and when a probe last ran.
+- In `quota.json` beside it, under the same lock (an older peeragent rewriting `state.json` cannot
+  drop it): per account and quota group, agy's latest reading of each limit (share left, reset, when
+  read, from a job's agy or a probe) and the newest read time seen; per account, when a job's agy was
+  last asked, when a probe last ran, the probe reservation and the banked resets agy reported.
 - Per quota group: its active account.
 
 Derived, never stored:

@@ -310,8 +310,10 @@ keep the sign-in in the folder rather than the desktop's keyring entry. Its
 core is pure, with the clock passed in: the choosing formula, the state changes
 an attempt's verdict makes, and the status view. A thin store keeps
 `pool.json` (the accounts), `state.json` (holds, cooldowns, sign-in flags, each
-quota group's active account and the resets each account was told) and
-`events.jsonl` under one file lock, written atomically. Each quota group (all
+quota group's active account and the resets each account was told),
+`quota.json` (agy's readings and the probe stamps, apart from `state.json` so
+that an older peeragent still running a job cannot drop them when it rewrites
+it) and `events.jsonl` under one file lock, written atomically. Each quota group (all
 Gemini models; all non-Google models) has one active account that every job of
 the group takes, so the provider's prompt cache stays warm: the first
 candidate in a stable order, the account whose weekly limit resets soonest

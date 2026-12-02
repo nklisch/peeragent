@@ -80,7 +80,75 @@ func (s Store) load() (Config, State, error) {
 	if err := readJSON(s.path("state.json"), &st); err != nil {
 		return cfg, st, err
 	}
-	return cfg, st, nil
+	var quota quotaFile
+	if err := readJSON(s.path("quota.json"), &quota); err != nil {
+		return cfg, st, err
+	}
+	return cfg, quota.overlay(st), nil
+}
+
+// quotaFile is quota.json: what the pool read of quota from agy, kept apart
+// from state.json so that a peeragent from before quota reading, still
+// running a job, cannot drop it when it rewrites state.json. It is written
+// with state.json under pool.lock and is the authority for these fields.
+type quotaFile struct {
+	Accounts map[string]quotaAccount `json:"accounts,omitempty"`
+}
+
+type quotaAccount struct {
+	AskedAt  time.Time             `json:"asked_at,omitzero"`
+	ProbedAt time.Time             `json:"probed_at,omitzero"`
+	Probing  time.Time             `json:"probing,omitzero"`
+	Banked   int                   `json:"banked_resets,omitempty"`
+	Groups   map[string]quotaGroup `json:"groups,omitempty"`
+}
+
+type quotaGroup struct {
+	Quota      *Quota    `json:"quota,omitempty"`
+	NewestRead time.Time `json:"newest_read,omitzero"`
+}
+
+// quotaOf takes the quota fields out of st.
+func quotaOf(st State) quotaFile {
+	out := quotaFile{Accounts: map[string]quotaAccount{}}
+	for name, account := range st.Accounts {
+		q := quotaAccount{AskedAt: account.QuotaAskedAt, ProbedAt: account.QuotaProbedAt, Probing: account.QuotaProbing, Banked: account.BankedResets, Groups: map[string]quotaGroup{}}
+		for group, state := range account.Groups {
+			if state.Quota != nil || !state.NewestRead.IsZero() {
+				q.Groups[group] = quotaGroup{Quota: state.Quota, NewestRead: state.NewestRead}
+			}
+		}
+		if len(q.Groups) == 0 {
+			q.Groups = nil
+		}
+		if q.AskedAt.IsZero() && q.ProbedAt.IsZero() && q.Probing.IsZero() && q.Banked == 0 && q.Groups == nil {
+			continue
+		}
+		out.Accounts[name] = q
+	}
+	return out
+}
+
+// overlay puts the quota fields of q into st, replacing what state.json
+// holds of them.
+func (q quotaFile) overlay(st State) State {
+	if len(q.Accounts) == 0 {
+		return st
+	}
+	if st.Accounts == nil {
+		st.Accounts = map[string]AccountState{}
+	}
+	for name, quota := range q.Accounts {
+		account := st.account(name)
+		account.QuotaAskedAt, account.QuotaProbedAt, account.QuotaProbing, account.BankedResets = quota.AskedAt, quota.ProbedAt, quota.Probing, quota.Banked
+		for group, g := range quota.Groups {
+			state := account.Groups[group]
+			state.Quota, state.NewestRead = g.Quota, g.NewestRead
+			account.Groups[group] = state
+		}
+		st.Accounts[name] = account
+	}
+	return st
 }
 
 // Configured reports whether the pool has any account. With none, Gemini
@@ -121,11 +189,17 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 		}
 		before, _ := json.Marshal(cfg)
 		beforeState, _ := json.Marshal(st)
+		beforeQuota, _ := json.Marshal(quotaOf(st))
 		events, err := fn(&cfg, &st)
 		if err != nil {
 			return err
 		}
 		st = Tidy(cfg, st, now)
+		if after, _ := json.Marshal(quotaOf(st)); !bytes.Equal(beforeQuota, after) {
+			if err := writeJSON(s.path("quota.json"), quotaOf(st)); err != nil {
+				return err
+			}
+		}
 		if after, _ := json.Marshal(st); !bytes.Equal(beforeState, after) {
 			if err := writeJSON(s.path("state.json"), st); err != nil {
 				return err

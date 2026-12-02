@@ -468,7 +468,9 @@ which would take precedence over the account's sign-in.
 The pool lives in `<user config dir>/peeragent/agy-pool/`
 (`PEERAGENT_AGY_POOL_DIR` overrides it): `pool.json` (accounts: name,
 priority, enabled, automatic, and the Google account's email agy reported),
-`state.json`, `events.jsonl` (the last 500
+`state.json`, `quota.json` (what agy reported of each account's limits, kept
+apart so an older peeragent rewriting `state.json` cannot drop it),
+`events.jsonl` (the last 500
 events), `pool.lock` and `accounts/<name>/`. Folders are 0700 and files 0600.
 With no account in it, every Gemini job runs on agy's default sign-in, and so
 does a resumed session with no pool account in its job history.
