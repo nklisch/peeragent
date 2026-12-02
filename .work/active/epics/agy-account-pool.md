@@ -37,23 +37,22 @@ Not in this epic: Codex or Claude accounts, the interactive `agy` CLI, reading u
 - Each pool account is a folder passed as `--gemini-dir`, started with `SSH_CONNECTION` set so agy
   keeps the sign-in in the folder (on agy 1.5.21 it otherwise uses the desktop's keyring account).
   The folder's `config` links to the user's `~/.gemini/config`.
-- Quota holds are per account and model. Gemini and Opus quotas are separate on Antigravity.
+- Quota holds are per account and quota group, and an account has two groups: every Gemini model
+  (Neon, Carbon and the rest) shares one, and every non-Google model on Antigravity (Opus and any other
+  Claude or GPT model) shares the other. A stop on one model holds its whole group on that account.
 - Choosing is a formula over the state file and the job index: fewest running jobs, priority, least
   recently used. No lease table; no reset-first ordering.
 - A turn's end is classified from the stop reason, the streamed text, stderr and agy's log; the
   conversation database is a fallback only.
 - `--account NAME` pins a job; `--profile` stays Codex's.
 
-## Open questions and their defaults
+## Settled by the designer
 
-1. Where the parts live (peeragent, a separate daemon, or T3). Default: peeragent, T3 as viewer.
-2. What he sees: terminal `status`, a local page, T3's Limits view. Default: all three, the page
-   being the main one.
-3. A job whose account runs out after work began: continue on the next account in a fresh
-   conversation that reads the worktree, or stop and leave the hand-off to the orchestrator.
-   Default: continue.
-4. Whether Neon and Carbon share one quota. Default: unknown; holds are per model, which costs one
-   quick failed attempt if they share.
+- Everything lives in peeragent; he looks at the page first, with the terminal's `status` and T3's
+  Limits view beside it.
+- A job whose account runs out after work began continues on the next account, in a fresh
+  conversation that reads the worktree; `--account NAME` still pins a job that should stop instead.
+- Quota groups are as above: all Gemini models share one, all non-Google models another.
 
 ## Stages
 
