@@ -129,8 +129,9 @@ func quotaOf(st State) quotaFile {
 	return out
 }
 
-// overlay puts the quota fields of q into st, replacing what state.json
-// holds of them.
+// overlay puts the quota fields of q into st. Each stamp keeps the later of
+// the two files' and each group the newer reading: a peeragent that read
+// quota before quota.json existed writes its readings to state.json alone.
 func (q quotaFile) overlay(st State) State {
 	if len(q.Accounts) == 0 {
 		return st
@@ -138,13 +139,28 @@ func (q quotaFile) overlay(st State) State {
 	if st.Accounts == nil {
 		st.Accounts = map[string]AccountState{}
 	}
+	later := func(a, b time.Time) time.Time {
+		if b.After(a) {
+			return b
+		}
+		return a
+	}
 	for name, quota := range q.Accounts {
 		account := st.account(name)
-		account.QuotaAskedAt, account.QuotaProbedAt, account.QuotaProbing, account.BankedResets = quota.AskedAt, quota.ProbedAt, quota.Probing, quota.Banked
+		account.QuotaAskedAt = later(account.QuotaAskedAt, quota.AskedAt)
+		account.QuotaProbedAt = later(account.QuotaProbedAt, quota.ProbedAt)
+		account.QuotaProbing = later(account.QuotaProbing, quota.Probing)
+		newest := false
 		for group, g := range quota.Groups {
 			state := account.Groups[group]
-			state.Quota, state.NewestRead = g.Quota, g.NewestRead
+			if state.Quota == nil || len(state.Quota.Windows) == 0 || g.Quota != nil && !state.Quota.ReadAt.After(g.Quota.ReadAt) {
+				state.Quota, newest = g.Quota, true
+			}
+			state.NewestRead = later(state.NewestRead, g.NewestRead)
 			account.Groups[group] = state
+		}
+		if newest {
+			account.BankedResets = quota.Banked
 		}
 		st.Accounts[name] = account
 	}
