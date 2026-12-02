@@ -12,7 +12,9 @@ evidence.
 - Each Google account is signed in once into its own folder under peeragent's account pool, from
   the terminal (`peeragent agy-pool add NAME`) or from a local page (Add account).
 - Every `peeragent --agent gemini` job (Neon, Carbon, Opus through Antigravity) picks an account by
-  itself: parallel jobs spread across accounts, fewest running jobs first.
+  itself: every job of a quota group goes to that group's one active account, parallel jobs
+  included, until that account's quota for the group is spent; only then does the group move to the
+  next account. Staying on one account keeps the provider's prompt cache warm.
 - A job that meets an account's quota continues on the next account with room, without the
   orchestrator or the designer doing anything. Only when every enabled account is spent for that
   model does the job stop `usage_limited`, with the time the first account comes back.
@@ -100,8 +102,18 @@ Derived, never stored:
 
 Candidates for a job's next attempt on model M are the accounts that are enabled, automatic, not
 needing sign-in or verification, not cooling (`now >= cooldown_until`), not holding M
-(`now >= held_until[M]`) and not yet tried in this job. Order: fewest running jobs, then priority
-(lower first), then least recently used, then name.
+(`now >= held_until[M]`) and not yet tried in this job. M's quota group (every Gemini model is one
+group, every non-Google model the other) has one active account, recorded in the state file; every
+job of the group takes it while it is a candidate, however many jobs already run there, because a
+warm prompt cache is worth more than spreading. Only when the active account stops being a candidate
+(its group is spent, it is cooling, it needs sign-in, or it was tried in this job) does the group's
+next account become active, in this order: the soonest known reset of the group's quota on that
+account first, so quota that would refill anyway is spent before quota that would wait; an account
+with no known reset after every account with one; then priority (lower first), then least recently
+used, then name. Antigravity names a reset only when an account is spent, so the pool keeps each
+reset it is told for each account and group, and carries it forward by the window's period once two
+resets of the same window show one. A spent account rejoins in priority order once its hold ends; it does not take the group back
+from the account now active unless that one stops being a candidate.
 
 - `--account NAME` (Gemini only; `--profile` stays Codex's): that account only, automatic or not.
   Its stops are recorded so unpinned jobs route round it; nothing is substituted. When it has no
@@ -116,8 +128,10 @@ needing sign-in or verification, not cooling (`now >= cooldown_until`), not hold
 The choice and the write that names the job's account in its index entry happen under `pool.lock`,
 so two jobs starting together see each other.
 
-claude-unlimited orders by the soonest known reset first. That key is dropped: Antigravity tells a
-reset only once an account is already spent, so for every candidate it is unknown.
+claude-unlimited orders by the soonest known reset first, and so does this pool, by the designer's
+ruling. Antigravity tells a reset only once an account is spent, so the key comes from the resets the
+pool has been told and carried forward by their period; where none is known the account sorts after
+those with one.
 
 ## Classifying how an attempt ended
 
@@ -334,8 +348,8 @@ claude-unlimited (`claude_unlimited/router.py`, `daemon.py`, `static/`):
   is added.
 - Cooldown deadline (an explicit retry honoured up to 1800 s, else 30 s doubling to 1800 s): brought
   across whole.
-- Spreading new branches by fewest assigned, excluding accounts already tried: brought across as
-  fewest running jobs.
+- Spreading new branches by fewest assigned: left out. One active account a quota group keeps the
+  prompt cache warm; the next account takes over only when the active one has no room.
 - A 403 is never "needs re-auth": brought across.
 - Sticky current account and soonest-reset ordering: left out (no per-request routing; no known
   reset for an unspent account).
@@ -360,6 +374,30 @@ T3 Code (`apps/server/src/provider/acp/`, `antigravityAuthSupport.ts`, `Drivers/
 - Token-history reader over conversation databases: left out (SQLite and protobuf). T3 can show the
   pool's token history itself by listing the account folders in an instance's
   `ANTIGRAVITY_DATA_DIR`; that needs no code here.
+
+## The designer's claude-unlimited fork, to follow
+
+His fork of claude-unlimited (`~/dev/claude-unlimited`, read only; its notes are `docs/FORK.md`)
+already carries the routing he wants here. Stages 2 and 3 read it before choosing their own shape:
+
+- **One sticky lane a constrained family, seeded from the general pointer** so the first request
+  after a split keeps its prompt cache (`feat/model-lanes`, commit `c9f1e97`, `router.py`). Here a
+  lane is a quota group's active account.
+- **Soonest reset first, priority breaking ties** (`rotation_key` and `model_reset_at` in `router.py`,
+  in the uncommitted work on `feat/per-account-five-hour-check`). There the reset comes from read-only
+  usage polling; here only from the stops the pool is told, carried forward by their period, since
+  Google's usage endpoints are not called.
+- **Separate windows held apart:** a five-hour reset never clears a still-spent weekly window, and
+  each has its own switch threshold (`docs/FORK.md`). Antigravity has named none yet; the state keeps
+  room for more than one window a group.
+- **A few attempts on the same account before another,** honouring a provider's retry wait up to a
+  cap, and accounts already tried excluded before any fallback (`docs/FORK.md`).
+- **The dashboard:** each window's reset countdown with its exact local time, a missing time shown
+  as "not reported", and an activity list explaining every lane move (`docs/FORK.md`, `static/`).
+  The page here follows the same shape.
+- **Credentials on disk first,** 0700 folder and 0600 files, with an encrypted export and import for
+  moving machines (`docs/FORK.md`, "Credentials and moving machines"). The pool's folders are
+  agy's own; export and import are a later idea, not a stage.
 
 ## What stops
 

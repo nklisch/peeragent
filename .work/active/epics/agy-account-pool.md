@@ -17,7 +17,7 @@ updated: 2026-12-01
 
 `peeragent --agent gemini` runs Neon, Carbon and Opus through one Google Antigravity account: the
 desktop's sign-in. When its quota runs out the job stops and someone switches the account by hand.
-This epic gives peeragent a pool of signed-in accounts: jobs spread across them, a job that meets
+This epic gives peeragent a pool of signed-in accounts: each quota group stays on one account until it is spent, a job that meets
 one account's quota continues on another, and the designer sees the accounts and signs them in from
 the terminal or a local page. No call is made to Google's internal APIs; the pool learns about quota
 from its own jobs' stops.
@@ -40,8 +40,11 @@ Not in this epic: Codex or Claude accounts, the interactive `agy` CLI, reading u
 - Quota holds are per account and quota group, and an account has two groups: every Gemini model
   (Neon, Carbon and the rest) shares one, and every non-Google model on Antigravity (Opus and any other
   Claude or GPT model) shares the other. A stop on one model holds its whole group on that account.
-- Choosing is a formula over the state file and the job index: fewest running jobs, priority, least
-  recently used. No lease table; no reset-first ordering.
+- Each quota group has one active account, and every job of the group goes to it, parallel jobs
+  included, until its quota for the group is spent: no spreading, so the prompt cache stays warm.
+  The next account then takes over: the soonest known reset of the group's quota first (resets the
+  pool has been told, carried forward by their period; unknown last), then priority, then least
+  recently used. No lease table.
 - A turn's end is classified from the stop reason, the streamed text, stderr and agy's log; the
   conversation database is a fallback only.
 - `--account NAME` pins a job; `--profile` stays Codex's.
@@ -58,7 +61,7 @@ Not in this epic: Codex or Claude accounts, the interactive `agy` CLI, reading u
 
 1. `agy-account-pool-acp-runner`: Gemini jobs run through agy's ACP server. Starts first; needs
    nothing from the designer.
-2. `agy-account-pool-rotation`: jobs spread across signed-in accounts and fail over; terminal
+2. `agy-account-pool-rotation`: jobs stay on one account until it is spent, then move on; terminal
    sign-in and status; the picker's rule changes. Its core and commands can be written beside
    stage 1; its failover lands after. Needs the designer's sign-ins to prove on real accounts.
 3. `agy-account-pool-page`: the local page, sign-in from the page, notifications, the T3 feed.
