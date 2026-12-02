@@ -343,7 +343,10 @@ func quotaLines(group agypool.AccountGroupStatus, status agypool.Status) []strin
 		}
 		lines = append(lines, line)
 	}
-	read := "read " + shortDuration(status.Now.Sub(q.ReadAt).Round(time.Minute)) + " ago"
+	read := "read just now"
+	if age := status.Now.Sub(q.ReadAt).Round(time.Minute); age >= time.Minute {
+		read = "read " + shortDuration(age) + " ago"
+	}
 	if q.Stale {
 		read += " (too old to move jobs; it only orders them)"
 	}
@@ -370,7 +373,7 @@ func groupState(account agypool.AccountStatus, group agypool.AccountGroupStatus,
 	if group.Active {
 		state += " (active)"
 	}
-	if !group.NextReset.IsZero() && group.State != "spent" {
+	if !group.NextReset.IsZero() && group.State != "spent" && (group.Quota == nil || group.Quota.Stale) {
 		state += "; next known reset " + when(group.NextReset, now)
 	}
 	return state
