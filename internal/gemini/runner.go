@@ -37,8 +37,10 @@ type Options struct {
 	// agy's defaults: the desktop sign-in and ~/.gemini/antigravity-cli.
 	GeminiDir  string
 	AppDataDir string
-	// Env is added to agy's environment, after the job's.
-	Env []string
+	// Env is added to agy's environment, after the job's; EnvRemoved names
+	// variables dropped from it.
+	Env        []string
+	EnvRemoved []string
 }
 
 // Attempt is one run of `agy acp` on one account.
@@ -141,6 +143,7 @@ func RunAttempt(ctx context.Context, opts Options) (Attempt, Result, error) {
 		CWD:             opts.CWD,
 		KeepTerminalEnv: opts.KeepTerminalEnv,
 		Env:             opts.Env,
+		EnvRemoved:      opts.EnvRemoved,
 	})
 	if err != nil {
 		attempt := Attempt{BeforeWork: true, LogPath: kept, Outcome: Outcome{Kind: KindFailed, Message: err.Error()}}

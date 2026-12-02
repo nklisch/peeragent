@@ -107,7 +107,7 @@ func SessionJobsFromIndex(agent, session, cwd string, entries []IndexedJob) ([]J
 	for _, entry := range entries {
 		if entry.ID != "" && !seen[entry.ID] && entry.Agent == agent && entry.AgentSession == session {
 			matches = append(matches, Job{ID: entry.ID, IndexedOnly: true, CWD: entry.CWD,
-				Status: entry.Status, CreatedAt: entry.StartedAt, AgentSession: entry.AgentSession, Account: entry.Account,
+				Status: entry.Status, CreatedAt: entry.StartedAt, AgentSession: entry.AgentSession, Account: entry.Account, SessionAccount: entry.SessionAccount,
 				Spec: ExecSpec{Agent: entry.Agent, Model: entry.Model, Effort: entry.Effort, Resume: entry.AgentSession}})
 		}
 	}

@@ -397,6 +397,7 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 		if res.Metadata.AgentSession != "" {
 			current.Spec.Resume = res.Metadata.AgentSession
 			current.AgentSession = res.Metadata.AgentSession
+			current.SessionAccount = res.Metadata.SessionAccount
 		}
 		current.CapacityBackoffUntil = nil
 		current.Status = targetStatus

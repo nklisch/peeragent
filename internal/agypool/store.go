@@ -54,9 +54,24 @@ func (s Store) path(name string) string { return filepath.Join(s.Root, name) }
 // AccountDir is the account's folder, passed to agy as --gemini-dir.
 func (s Store) AccountDir(name string) string { return filepath.Join(s.Root, "accounts", name) }
 
-// Load reads the pool without the lock: a snapshot for reading. A missing
-// pool is an empty one.
+// Load reads the pool under pool.lock, so pool.json and state.json come from
+// one update. A missing pool is an empty one.
 func (s Store) Load() (Config, State, error) {
+	if _, err := os.Stat(s.Root); errors.Is(err, fs.ErrNotExist) {
+		return Config{}, State{}, nil
+	}
+	var cfg Config
+	var st State
+	err := jobs.WithFileLock(s.path("pool.lock"), func() error {
+		var err error
+		cfg, st, err = s.load()
+		return err
+	})
+	return cfg, st, err
+}
+
+// load reads the pool's files; the caller holds pool.lock.
+func (s Store) load() (Config, State, error) {
 	var cfg Config
 	var st State
 	if err := readJSON(s.path("pool.json"), &cfg); err != nil {
@@ -92,28 +107,34 @@ func readJSON(path string, into any) error {
 // Update changes the pool under pool.lock. fn sees the files as they are and
 // returns the events to append; pool.json and state.json are each written
 // atomically when they changed, with lapsed holds and cooldowns dropped.
+// state.json is written first: pool.json is the commit point, so an account
+// it names already has its state (a sign-in block, say), and state for an
+// account pool.json does not name is dropped by the next update.
 func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, error)) error {
 	if err := os.MkdirAll(s.Root, 0o700); err != nil {
 		return err
 	}
 	return jobs.WithFileLock(s.path("pool.lock"), func() error {
-		cfg, st, err := s.Load()
+		cfg, st, err := s.load()
 		if err != nil {
 			return err
 		}
 		before, _ := json.Marshal(cfg)
+		beforeState, _ := json.Marshal(st)
 		events, err := fn(&cfg, &st)
 		if err != nil {
 			return err
 		}
 		st = Tidy(cfg, st, now)
+		if after, _ := json.Marshal(st); !bytes.Equal(beforeState, after) {
+			if err := writeJSON(s.path("state.json"), st); err != nil {
+				return err
+			}
+		}
 		if after, _ := json.Marshal(cfg); !bytes.Equal(before, after) {
 			if err := writeJSON(s.path("pool.json"), cfg); err != nil {
 				return err
 			}
-		}
-		if err := writeJSON(s.path("state.json"), st); err != nil {
-			return err
 		}
 		return s.appendEvents(events)
 	})

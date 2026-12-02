@@ -58,11 +58,14 @@ const resetsKept = 8
 // Observe records how an attempt on account ended:
 //
 //   - success: the busy streak is cleared;
-//   - quota: the model's quota group is held until the reset (a later hold
-//     already in place stands), and a reset the stop named is kept;
+//   - quota: the model's quota group is held until the reset, and a reset agy
+//     named (never the default hold) is kept;
 //   - sign-in or verification: the account waits for `agy-pool login`;
 //   - busy: a cooldown (cooldownDeadline);
 //   - anything else changes nothing.
+//
+// Jobs running together on one account report in any order: a hold or a
+// cooldown already in place that ends later stands, with its own reason.
 func Observe(st State, name, model string, outcome gemini.Outcome, job string, now time.Time) (State, []Event) {
 	st = st.clone()
 	account := st.account(name)
@@ -82,11 +85,10 @@ func Observe(st State, name, model string, outcome gemini.Outcome, job string, n
 			until = now.Add(time.Hour)
 		}
 		state := account.Groups[group]
-		if until.After(state.HeldUntil) {
-			state.HeldUntil = until.UTC()
+		if until.After(state.HeldUntil) || !now.Before(state.HeldUntil) {
+			state.HeldUntil, state.Stop, state.Model = until.UTC(), outcome.Message, model
 		}
-		state.Stop, state.Model = outcome.Message, model
-		if gemini.ResetNamed(outcome) {
+		if outcome.ResetObserved() {
 			state.Resets = addReset(state.Resets, Reset{At: until.UTC(), Told: now})
 		}
 		account.Groups[group] = state
@@ -100,8 +102,11 @@ func Observe(st State, name, model string, outcome gemini.Outcome, job string, n
 		account.NeedsVerification = &Verification{Since: now, URL: outcome.VerificationURL}
 		event.Kind = EventNeedsVerify
 	case gemini.KindBusy:
-		account.Streak, account.CooldownUntil = cooldownDeadline(account.Streak, outcome.RetryDelay, now)
-		account.CooldownReason = outcome.Message
+		streak, until := cooldownDeadline(account.Streak, outcome.RetryDelay, now)
+		account.Streak = streak
+		if until.After(account.CooldownUntil) || !now.Before(account.CooldownUntil) {
+			account.CooldownUntil, account.CooldownReason = until, outcome.Message
+		}
 		event.Kind, event.Until = EventCooling, account.CooldownUntil
 	default:
 		return st, nil
@@ -123,10 +128,16 @@ func cooldownDeadline(streak int, retry time.Duration, now time.Time) (int, time
 	return streak, now.Add(wait)
 }
 
+// addReset keeps a reset told, once: several stops telling the same moment
+// keep the earliest telling, which says how far ahead it was told.
 func addReset(resets []Reset, reset Reset) []Reset {
 	resets = slices.DeleteFunc(slices.Clone(resets), func(r Reset) bool {
 		gap := r.At.Sub(reset.At)
-		return gap < resetSameWithin && gap > -resetSameWithin
+		same := gap < resetSameWithin && gap > -resetSameWithin
+		if same && r.Told.Before(reset.Told) {
+			reset.Told = r.Told
+		}
+		return same
 	})
 	resets = append(resets, reset)
 	slices.SortFunc(resets, func(a, b Reset) int { return a.At.Compare(b.At) })

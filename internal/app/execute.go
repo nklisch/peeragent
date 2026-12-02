@@ -185,6 +185,7 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 			AgentLogPath:    execResult.AgentLogPath,
 			UsageScope:      execResult.UsageScope,
 			Account:         execResult.Account,
+			SessionAccount:  sessionAccountOf(delegation, execResult),
 			Attempts:        execResult.Attempts,
 		},
 	}
@@ -201,6 +202,14 @@ func executionDetails(stdout string, stderr string) string {
 	default:
 		return ""
 	}
+}
+
+// sessionAccountOf is the account agentSession lives on.
+func sessionAccountOf(delegation input.Delegation, execResult executil.Result) string {
+	if execResult.AgentSession != "" {
+		return execResult.SessionAccount
+	}
+	return delegation.ResumeAccount
 }
 
 func agentSession(delegation input.Delegation, execResult executil.Result) string {

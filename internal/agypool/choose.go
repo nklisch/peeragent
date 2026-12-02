@@ -110,7 +110,10 @@ func compareNext(st State, group string, a, b Account, now time.Time) int {
 			return -1
 		}
 		return 1
-	case knownA && !ra.Equal(rb):
+	case knownA && sameReset(ra, rb):
+		// Resets several stops read a little apart are one moment: priority
+		// breaks the tie.
+	case knownA:
 		return ra.Compare(rb)
 	case a.Priority != b.Priority:
 		return a.Priority - b.Priority
@@ -121,12 +124,19 @@ func compareNext(st State, group string, a, b Account, now time.Time) int {
 	return strings.Compare(a.Name, b.Name)
 }
 
+func sameReset(a, b time.Time) bool {
+	gap := a.Sub(b)
+	return gap < resetSameWithin && gap > -resetSameWithin
+}
+
 // NextReset is the soonest reset still ahead that the pool knows for one
-// account and group. A told reset ahead of now is known; once it has passed,
-// the next is carried forward by the window's period, which the last two
-// resets show when they are at least as far apart as the later one was told
-// ahead (a reset lies within one period of the moment it is told). One told
-// reset that has passed, or two that show no period, leave it unknown.
+// account and group. A told reset ahead of now is known. Once it has passed,
+// the next is carried forward by the window's period only when the last three
+// resets show one: two equal gaps, each at least as long as the last reset was
+// told ahead (a reset lies within one period of the moment it is told), equal
+// to within resetSameWithin or a fiftieth of the period. Two
+// dates show no period: they may lie cycles apart, or in different windows.
+// Anything less leaves the next reset unknown.
 func NextReset(resets []Reset, now time.Time) (time.Time, bool) {
 	if len(resets) == 0 {
 		return time.Time{}, false
@@ -135,11 +145,12 @@ func NextReset(resets []Reset, now time.Time) (time.Time, bool) {
 	if last.At.After(now) {
 		return last.At, true
 	}
-	if len(resets) < 2 {
+	if len(resets) < 3 {
 		return time.Time{}, false
 	}
 	period := last.At.Sub(resets[len(resets)-2].At)
-	if period <= 0 || period < last.At.Sub(last.Told) {
+	earlier := resets[len(resets)-2].At.Sub(resets[len(resets)-3].At)
+	if period <= 0 || (period-earlier).Abs() > max(resetSameWithin, period/50) || period < last.At.Sub(last.Told) {
 		return time.Time{}, false
 	}
 	periods := now.Sub(last.At)/period + 1
@@ -168,6 +179,17 @@ func refusal(st State, accounts []Account, group string, now time.Time, scope st
 		}
 	}
 	pinned := scope == gemini.ScopeAccount
+	// A held account that also needs signing in does not come back with time
+	// alone: when every held account does, the pool needs a sign-in.
+	waiting := 0
+	for _, account := range spent {
+		if st.account(account.Name).signInBlocked() {
+			waiting++
+		}
+	}
+	if len(rest) == 0 && waiting == len(spent) && waiting > 0 {
+		signIn, spent = append(signIn, spent...), nil
+	}
 	if len(signIn) == 0 && len(rest) == 0 {
 		at, first := firstBack(st, spent, group, now)
 		message := fmt.Sprintf("every account in the pool is spent for %s; the first back is %s at %s", GroupLabel(group), first, at.Format(time.RFC3339))

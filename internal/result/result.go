@@ -90,6 +90,9 @@ type Metadata struct {
 	UsageScope string `json:"usage_scope,omitempty"`
 	// Account is the pool account that served the job's last attempt, and
 	// Attempts each attempt across the pool's accounts.
-	Account  string                    `json:"account,omitempty"`
-	Attempts []executil.AccountAttempt `json:"attempts,omitempty"`
+	Account string `json:"account,omitempty"`
+	// SessionAccount is the pool account AgentSession lives on, where a
+	// --resume goes; empty for agy's own sign-in.
+	SessionAccount string                    `json:"session_account,omitempty"`
+	Attempts       []executil.AccountAttempt `json:"attempts,omitempty"`
 }

@@ -66,10 +66,9 @@ type Outcome struct {
 	// ResetsAt is when a quota hold ends: agy's reset, or quotaHoldDefault
 	// after the stop when it named none.
 	ResetsAt time.Time
-	// ResetNamed says the stop's own words named ResetsAt: the report agy
-	// streamed or its JSON-RPC error, as against a reset read only from agy's
-	// log or stderr, or the default hold.
-	ResetNamed bool
+	// ResetFrom says where ResetsAt came from (ResetFrom...): a quota stop
+	// that named no reset holds for quotaHoldDefault.
+	ResetFrom string
 	// QuotaGroup is the group a quota stop holds.
 	QuotaGroup string
 	RetryDelay time.Duration
@@ -77,6 +76,25 @@ type Outcome struct {
 	// short-lived sign-in challenge: keep it only in private files. Message
 	// never carries it whole.
 	VerificationURL string
+}
+
+// Where a quota stop's reset came from.
+const (
+	// ResetFromStop: the stop's own words, the report agy streamed or its
+	// JSON-RPC error.
+	ResetFromStop = "stop"
+	// ResetFromDiagnostics: agy's record of the stop, its executor error, its
+	// stderr or the newest line of its log that names a reset.
+	ResetFromDiagnostics = "diagnostics"
+	// ResetFromDefault: nothing named a reset; the hold is quotaHoldDefault.
+	ResetFromDefault = "default"
+)
+
+// ResetObserved says a quota stop's reset is one agy named, in its stop or its
+// diagnostics, as against the default hold: only an observed reset says when
+// the account's quota comes back.
+func (o Outcome) ResetObserved() bool {
+	return o.Kind == KindQuota && (o.ResetFrom == ResetFromStop || o.ResetFrom == ResetFromDiagnostics)
 }
 
 // turnEvidence is what one attempt left to classify. Text is the agent's own
@@ -223,9 +241,10 @@ func quotaOutcome(e turnEvidence, w stopWords, now time.Time) Outcome {
 	if message == "" {
 		message = "Antigravity quota reached"
 	}
+	from := ResetFromStop
 	at, ok := resetAt(w.own, now)
-	named := ok
 	if !ok {
+		from = ResetFromDiagnostics
 		at, ok = resetAt(w.text, now)
 	}
 	if !ok {
@@ -235,9 +254,9 @@ func quotaOutcome(e turnEvidence, w stopWords, now time.Time) Outcome {
 		at, ok = newestReset(e.LogPath, now)
 	}
 	if !ok {
-		at = now.Add(quotaHoldDefault)
+		at, from = now.Add(quotaHoldDefault), ResetFromDefault
 	}
-	return Outcome{Kind: KindQuota, Message: message, ResetsAt: at.UTC(), ResetNamed: named, QuotaGroup: QuotaGroup(e.Model)}
+	return Outcome{Kind: KindQuota, Message: message, ResetsAt: at.UTC(), ResetFrom: from, QuotaGroup: QuotaGroup(e.Model)}
 }
 
 // verificationOutcome names where Google's link is without showing it: its

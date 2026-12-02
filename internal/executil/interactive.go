@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -28,6 +30,8 @@ type InteractiveOptions struct {
 	// Env is added after the job environment; a later entry replaces an
 	// earlier one with the same name.
 	Env []string
+	// EnvRemoved names variables dropped from the inherited environment.
+	EnvRemoved []string
 }
 
 // Interactive is a started target. One goroutine writes its stdin from a
@@ -75,7 +79,7 @@ func StartInteractive(ctx context.Context, opts InteractiveOptions) (*Interactiv
 		return nil, fmt.Errorf("run %s: %w", opts.Name, err)
 	}
 	cmd.Dir = opts.CWD
-	cmd.Env = append(jobEnvironment(ctx, targetEnvironment(cmd.Environ(), opts.KeepTerminalEnv)), opts.Env...)
+	cmd.Env = append(withoutVariables(jobEnvironment(ctx, targetEnvironment(cmd.Environ(), opts.KeepTerminalEnv)), opts.EnvRemoved), opts.Env...)
 	prepareOwnedCommand(cmd)
 	// A descendant holding stderr cannot hold the reap past this.
 	cmd.WaitDelay = outputDrainGrace
@@ -109,6 +113,33 @@ func StartInteractive(ctx context.Context, opts InteractiveOptions) (*Interactiv
 	go p.write()
 	go p.watchGone()
 	return p, nil
+}
+
+// withoutVariables drops the named variables (any case on Windows) from env.
+func withoutVariables(env, names []string) []string {
+	if len(names) == 0 {
+		return env
+	}
+	kept := env[:0:0]
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		drop := false
+		for _, removed := range names {
+			if name == removed || runtime.GOOS == "windows" && strings.EqualFold(name, removed) {
+				drop = true
+			}
+		}
+		if !drop {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
+// CommandContext is how every target is started: on Windows an npm .cmd or
+// .bat shim is run through cmd.exe with its arguments kept intact.
+func CommandContext(ctx context.Context, name string, args []string) (*exec.Cmd, error) {
+	return commandContext(ctx, name, args)
 }
 
 // Read starts reading stdout. onLine receives each complete line, without its

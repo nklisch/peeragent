@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -23,60 +24,115 @@ import (
 // LoginOptions signs an account folder in with agy's own code-paste flow.
 type LoginOptions struct {
 	GeminiDir string
-	// Code is agy's standard input: the code Google's page shows, typed or
-	// relayed by the caller.
+	// Code is where the code Google's page shows is read from, typed or
+	// relayed by the caller: one line, read once the link is out, without
+	// echo when it is a terminal.
 	Code io.Reader
-	// Output receives agy's own words as it prints them.
+	// Output receives peeragent's own words during the sign-in. agy's own
+	// output is never shown: it can carry the code or a credential.
 	Output io.Writer
 	// OnLink is called once with Google's sign-in link.
 	OnLink func(link string)
 }
 
-// signInLink finds Google's sign-in page in agy's output.
-var signInLink = regexp.MustCompile(`https://accounts\.google\.com/[^\s"'<>]+`)
+// signInLink finds Google's sign-in page in agy's output; trailing
+// punctuation is no part of it.
+var signInLink = regexp.MustCompile(`https://accounts\.google\.com/[^\s"'<>\x00-\x1f\x7f]+`)
 
 // loginRemoved are dropped from agy's environment for sign-in: without a
 // display agy prints the link instead of opening a browser on its own, and an
 // API key in the environment would take precedence over the Google sign-in.
-var loginRemoved = map[string]bool{
-	"DISPLAY": true, "WAYLAND_DISPLAY": true, "BROWSER": true,
-	"GEMINI_API_KEY": true, "GOOGLE_API_KEY": true, "GOOGLE_APPLICATION_CREDENTIALS": true,
-}
+var loginRemoved = append([]string{"DISPLAY", "WAYLAND_DISPLAY", "BROWSER"}, AccountEnvRemoved...)
 
 // Login runs `agy acp --login` on an account folder: agy prints a Google
 // link, waits for the code that page shows, and keeps the sign-in in the
 // folder. It returns nil when agy finished the sign-in, with the account's
-// email when agy's output named it.
+// email when agy's output named it. agy never holds the caller's terminal:
+// the code reaches it through a pipe.
 func Login(ctx context.Context, opts LoginOptions) (string, error) {
 	path, err := lookPath("agy")
 	if err != nil {
 		return "", errors.New("Antigravity CLI not found in PATH")
 	}
-	cmd := exec.CommandContext(ctx, path, "acp", "--gemini-dir", opts.GeminiDir, "--app-data-dir", AppDataDir, "--login")
+	cmd, err := executil.CommandContext(ctx, path, []string{"acp", "--gemini-dir", opts.GeminiDir, "--app-data-dir", AppDataDir, "--login"})
+	if err != nil {
+		return "", fmt.Errorf("Antigravity sign-in: %w", err)
+	}
 	cmd.Dir = opts.GeminiDir
 	var env []string
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if !loginRemoved[strings.ToUpper(name)] {
+		if !slices.ContainsFunc(loginRemoved, func(removed string) bool { return strings.EqualFold(name, removed) }) {
 			env = append(env, entry)
 		}
 	}
-	cmd.Env = append(append(env, AccountEnv...), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
-	cmd.Stdin = opts.Code
-	watch := &linkWatcher{out: opts.Output, onLink: opts.OnLink}
-	cmd.Stdout, cmd.Stderr = watch, watch
+	cmd.Env = append(env, AccountEnv...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return "", err
+	}
+	watch := &linkWatcher{onLink: opts.OnLink, linked: make(chan struct{})}
+	stdout, stderr := &loginStream{watch: watch}, &loginStream{watch: watch}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 5 * time.Second
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("Antigravity sign-in: %w", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		defer stdin.Close()
+		select {
+		case <-watch.linked:
+		case <-exited:
+			return
+		}
+		code, err := readCode(opts.Code, opts.Output)
+		if err == nil {
+			_, _ = io.WriteString(stdin, code+"\n")
+		}
+	}()
+	err = cmd.Wait()
+	close(exited)
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	stdout.flush()
+	stderr.flush()
+	if err != nil {
 		var exit *exec.ExitError
+		said := ""
+		if watch.refused {
+			said = "; agy did not accept the code"
+		}
 		if errors.As(err, &exit) {
-			return "", fmt.Errorf("Antigravity did not finish the sign-in (exit %d)", exit.ExitCode())
+			return "", fmt.Errorf("Antigravity did not finish the sign-in (exit %d)%s", exit.ExitCode(), said)
 		}
 		return "", fmt.Errorf("Antigravity sign-in: %w", err)
 	}
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	watch.check(string(watch.line))
 	return watch.email, nil
+}
+
+// readCode reads one line, the code, from r: with echo off when r is a
+// terminal, so the code never shows.
+func readCode(r io.Reader, out io.Writer) (string, error) {
+	if r == nil {
+		return "", io.EOF
+	}
+	if file, ok := r.(*os.File); ok {
+		if restore, quiet := withoutEcho(file); quiet {
+			defer func() {
+				restore()
+				if out != nil {
+					// The Enter that ended the code was not echoed either.
+					fmt.Fprintln(out)
+				}
+			}()
+		}
+	}
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil && line == "" {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
 }
 
 // agy names the Google account it signed in as in its log ("applyAuthResult:
@@ -147,56 +203,74 @@ func logEmail(path string) string {
 	return email
 }
 
-// linkWatcher passes agy's output through as it arrives, and reports the
-// first Google sign-in link among its lines.
+// linkWatcher reads agy's output for Google's sign-in link and the account
+// it signed in as, and shows none of it.
 type linkWatcher struct {
-	out    io.Writer
 	onLink func(string)
+	linked chan struct{}
 
-	mu    sync.Mutex
-	line  []byte
-	seen  bool
-	email string
+	mu      sync.Mutex
+	seen    bool
+	email   string
+	refused bool
 }
 
-func (w *linkWatcher) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.out != nil {
-		_, _ = w.out.Write(p)
-	}
-	w.line = append(w.line, p...)
+// loginStream is one of agy's output streams, with a line of its own.
+type loginStream struct {
+	watch *linkWatcher
+	line  []byte
+}
+
+func (s *loginStream) Write(p []byte) (int, error) {
+	s.watch.mu.Lock()
+	defer s.watch.mu.Unlock()
+	s.line = append(s.line, p...)
 	for {
-		i := bytes.IndexByte(w.line, '\n')
+		i := bytes.IndexByte(s.line, '\n')
 		if i < 0 {
 			break
 		}
-		w.check(string(w.line[:i]))
-		w.line = w.line[i+1:]
+		s.watch.check(string(s.line[:i]))
+		s.line = s.line[i+1:]
 	}
-	if len(w.line) > 64*1024 {
-		w.check(string(w.line))
-		w.line = w.line[:0]
+	if len(s.line) > 64*1024 {
+		s.watch.check(string(s.line))
+		s.line = s.line[:0]
 	}
 	return len(p), nil
+}
+
+// flush reads a last line agy left unended; the caller holds watch.mu.
+func (s *loginStream) flush() {
+	if len(s.line) > 0 {
+		s.watch.check(string(s.line))
+		s.line = nil
+	}
 }
 
 func (w *linkWatcher) check(line string) {
 	if email := signedInEmail(line); email != "" {
 		w.email = email
 	}
-	if w.seen || w.onLink == nil {
+	lower := strings.ToLower(line)
+	if strings.Contains(lower, "invalid") && strings.Contains(lower, "code") || strings.Contains(lower, "failed to authenticate") {
+		w.refused = true
+	}
+	if w.seen {
 		return
 	}
-	link := signInLink.FindString(line)
+	link := strings.TrimRight(signInLink.FindString(line), ".,;:)]}")
 	if link == "" {
 		return
 	}
-	if parsed, err := url.Parse(link); err != nil || parsed.Scheme != "https" || parsed.Host != "accounts.google.com" {
+	if parsed, err := url.Parse(link); err != nil || parsed.Scheme != "https" || parsed.Host != "accounts.google.com" || parsed.User != nil {
 		return
 	}
 	w.seen = true
-	w.onLink(link)
+	if w.onLink != nil {
+		w.onLink(link)
+	}
+	close(w.linked)
 }
 
 // Probe starts agy on an account and opens a session without sending a
@@ -215,10 +289,11 @@ func Probe(ctx context.Context, geminiDir string) Outcome {
 		args = append(args, "--log-file", filepath.Join(logDir, "peeragent-test.log"))
 	}
 	proc, err := executil.StartInteractive(ctx, executil.InteractiveOptions{
-		Name: path,
-		Args: args,
-		CWD:  geminiDir,
-		Env:  AccountEnv,
+		Name:       path,
+		Args:       args,
+		CWD:        geminiDir,
+		Env:        AccountEnv,
+		EnvRemoved: AccountEnvRemoved,
 	})
 	if err != nil {
 		return Outcome{Kind: KindFailed, Message: err.Error()}

@@ -13,6 +13,9 @@ type Progress struct {
 	AgentSession  string
 	Message       string
 	FinalReceived bool
+	// Account is the pool account AgentSession was opened on, when an
+	// account pool runs the job; empty for agy's own sign-in.
+	Account string
 }
 
 type progressKey struct{}

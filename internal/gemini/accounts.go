@@ -2,7 +2,9 @@ package gemini
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
@@ -17,7 +19,12 @@ const AppDataDir = "antigravity-acp"
 // Google sign-in is kept in the account's folder only when agy believes it
 // runs over SSH; otherwise it uses the one OS keyring entry, the desktop's
 // account, whatever --gemini-dir says, and nothing reports the difference.
-var AccountEnv = []string{"SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0"}
+var AccountEnv = []string{"SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0", "AGY_CLI_DISABLE_AUTO_UPDATE=true"}
+
+// AccountEnvRemoved are dropped from agy's environment on a pool account: an
+// API key or service credential there would take precedence over the
+// account's Google sign-in, and the job would not run on the account at all.
+var AccountEnvRemoved = []string{"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"}
 
 // Usage scopes of a stop the pool decided.
 const (
@@ -63,45 +70,99 @@ type Accounts interface {
 	Record(ctx context.Context, account, model string, attempt Attempt) error
 }
 
-// continuationNote follows the task when a job moves to another account
-// after work began, or leaves the account its resumed session lives on: the
-// new conversation has none of the earlier one's history, only its work.
-const continuationNote = "Note from peeragent: an earlier conversation on another Antigravity account started this task " +
-	"and stopped before it finished, because that account ran out of quota or could not continue. " +
-	"Its work, if any, is in this working tree. Read `git status` and `git diff` first, " +
-	"then carry on from where it stopped and finish the task."
-
 // PoolOptions are what a pooled job adds to its Options.
 type PoolOptions struct {
 	// Pin runs the job on this account and no other, automatic or not.
 	Pin string
 	// ResumeAccount is the account the resumed session lives on.
 	ResumeAccount string
+	// Handoff is what a fresh conversation continuing the job's work is told.
+	Handoff Handoff
 }
 
-// ResetNamed reports whether a quota stop's own words named its reset, as
-// against a reset read only from agy's log or stderr, or the hold peeragent
-// assumes when agy names none.
-func ResetNamed(outcome Outcome) bool { return outcome.Kind == KindQuota && outcome.ResetNamed }
+// Handoff is what a fresh conversation continuing a job's work is told, so
+// work already done stays done.
+type Handoff struct {
+	// JobID is the job, whose messages hold earlier questions and answers.
+	JobID string
+	// StartRevision is HEAD when the work began: the job's launch, or for a
+	// resumed session its first job's. Empty outside Git.
+	StartRevision string
+	// Task is a resumed session's original task; empty for a fresh job, whose
+	// prompt is its task. A resumed session whose task is unknown is never
+	// continued in a fresh conversation: its prompt may be only "continue".
+	Task string
+}
 
-// ContinuationPrompt is the prompt a job continues with on another account.
-func ContinuationPrompt(prompt string) string { return prompt + "\n\n" + continuationNote }
+// lastWordsShown bounds the earlier conversation's last words a hand-off
+// quotes.
+const lastWordsShown = 1500
+
+// continuation is the prompt a fresh conversation continues the work with:
+// first what it must check before repeating anything, then the task. sameAccount
+// says the saved conversation could no longer be sent, as against an account
+// running out.
+func (r *pooledRun) continuation(sameAccount bool) string {
+	var b strings.Builder
+	where, why := "on another Antigravity account", "that account ran out of quota or could not continue"
+	if sameAccount {
+		where, why = "on this account", "its saved conversation could no longer be sent to the model"
+	}
+	fmt.Fprintf(&b, "Note from peeragent, read before anything else: this task goes on in a fresh conversation. "+
+		"An earlier conversation %s worked on it and stopped before it finished, because %s. "+
+		"You do not have its history, and some of the task may already be done.\n\nBefore you change anything:\n", where, why)
+	if rev := r.handoff.StartRevision; rev != "" {
+		fmt.Fprintf(&b, "- Find what is already done. The work began at revision %s: `git log --oneline %s..HEAD` shows what was committed since; "+
+			"`git status`, `git diff --staged` and `git diff` show what is staged, changed and new.\n", rev, rev)
+	} else {
+		b.WriteString("- Find what is already done: in Git, `git log`, `git status`, `git diff --staged` and `git diff`; otherwise the files the task names.\n")
+	}
+	b.WriteString("- Where the task acts outside this working tree (files written elsewhere, commands with lasting effects, messages sent), " +
+		"check whether each step already happened before doing it again.\n" +
+		"- Do not redo or overwrite finished work: carry on from where it stopped.\n")
+	if r.handoff.JobID != "" {
+		fmt.Fprintf(&b, "- Earlier questions and answers for this job: `peeragent messages %s`.\n", r.handoff.JobID)
+	}
+	if words := strings.TrimSpace(r.lastWords); words != "" {
+		if runes := []rune(words); len(runes) > lastWordsShown {
+			words = "…" + string(runes[len(runes)-lastWordsShown:])
+		}
+		fmt.Fprintf(&b, "\nThe earlier conversation's last words:\n%s\n", words)
+	}
+	if r.handoff.Task != "" {
+		fmt.Fprintf(&b, "\nThe task the earlier conversation was working on:\n%s\n\nIts latest instruction follows.\n", strings.TrimSpace(r.handoff.Task))
+	}
+	b.WriteString("\n")
+	b.WriteString(r.opts.Prompt)
+	return b.String()
+}
 
 // ExecAccounts runs the job on the pool's accounts: each attempt on the
 // account the pool chooses, moving on when an account's quota, sign-in or
 // capacity stops it, until an attempt ends otherwise or the pool refuses.
 // Each account is tried at most once a job.
 func ExecAccounts(ctx context.Context, opts Options, pooled PoolOptions, pool Accounts) (Result, error) {
-	run := &pooledRun{opts: opts, prompt: opts.Prompt, resume: opts.Resume, prefer: pooled.ResumeAccount}
+	run := &pooledRun{opts: opts, prompt: opts.Prompt, resume: opts.Resume, prefer: pooled.ResumeAccount, handoff: pooled.Handoff}
+	only := pooled.Pin
+	if opts.Resume != "" && pooled.Handoff.Task == "" && only == "" {
+		// Without its task the session cannot go on elsewhere: it waits for
+		// its own account.
+		only, run.held = pooled.ResumeAccount, true
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return run.finish(Result{ExitCode: 1, Interrupted: true, FailureMessage: err.Error()}), err
 		}
-		account, refusal, err := pool.Next(ctx, Ask{Job: executil.JobID(ctx), Model: opts.Model, Tried: run.tried, Prefer: run.prefer, Only: pooled.Pin})
+		account, refusal, err := pool.Next(ctx, Ask{Job: executil.JobID(ctx), Model: opts.Model, Tried: run.tried, Prefer: run.prefer, Only: only})
 		if err != nil {
 			return run.finish(Result{ExitCode: 1, FailureMessage: "account pool: " + err.Error()}), err
 		}
 		if refusal != nil {
+			if run.held {
+				refusal.Message = fmt.Sprintf("session %s lives on account %s, and this job does not have the task it began with, "+
+					"so it was not continued in a fresh conversation on another account: %s. Resume it once %s has room, or start a new job with the whole task",
+					opts.Resume, pooled.ResumeAccount, refusal.Message, pooled.ResumeAccount)
+			}
 			return run.refused(*refusal), nil
 		}
 		run.account = account.Name
@@ -114,14 +175,20 @@ func ExecAccounts(ctx context.Context, opts Options, pooled PoolOptions, pool Ac
 
 type pooledRun struct {
 	opts     Options
+	handoff  Handoff
 	prompt   string
 	resume   string
 	prefer   string
+	held     bool
 	tried    []string
 	records  []executil.AccountAttempt
 	account  string
 	last     *Attempt
 	warnings []string
+	// lastWords are the last words of the conversation the work moved from.
+	lastWords string
+	// opened is the latest session an attempt opened, and its account.
+	opened struct{ session, account string }
 }
 
 // attempt runs on one account: once, and once more in a fresh conversation
@@ -131,6 +198,7 @@ func (r *pooledRun) attempt(ctx context.Context, pool Accounts, account Account)
 	opts := r.opts
 	opts.GeminiDir, opts.AppDataDir = account.GeminiDir, AppDataDir
 	opts.Env = append(slices.Clone(r.opts.Env), AccountEnv...)
+	opts.EnvRemoved = AccountEnvRemoved
 	opts.Prompt, opts.Resume = r.prompt, ""
 	if r.resume != "" {
 		if account.Name == r.prefer {
@@ -138,14 +206,24 @@ func (r *pooledRun) attempt(ctx context.Context, pool Accounts, account Account)
 		} else {
 			// The session lives on an account with no room: its work goes on
 			// in a fresh conversation here.
-			opts.Prompt = ContinuationPrompt(r.opts.Prompt)
+			opts.Prompt = r.continuation(false)
 		}
 	}
+	// What the session events say is paired with this account.
+	attemptCtx := executil.WithProgress(ctx, func(progress executil.Progress) error {
+		if progress.AgentSession != "" {
+			progress.Account = account.Name
+		}
+		return executil.ReportProgress(ctx, progress)
+	})
 	retried := false
 	for {
 		started := time.Now().UTC()
-		attempt, result, err := RunAttempt(ctx, opts)
+		attempt, result, err := RunAttempt(attemptCtx, opts)
 		r.last = &attempt
+		if attempt.Session != "" {
+			r.opened.session, r.opened.account = attempt.Session, account.Name
+		}
 		if recordErr := pool.Record(ctx, account.Name, r.opts.Model, attempt); recordErr != nil {
 			r.warnings = append(r.warnings, "account pool: "+recordErr.Error())
 		}
@@ -158,14 +236,18 @@ func (r *pooledRun) attempt(ctx context.Context, pool Accounts, account Account)
 			return result, false, err
 		}
 		resumed := opts.Resume != ""
+		if strings.TrimSpace(attempt.Message) != "" {
+			r.lastWords = attempt.Message
+		}
 		switch attempt.Outcome.Kind {
 		case KindBrokenConversation:
-			if retried {
+			if retried || resumed && r.handoff.Task == "" {
+				// A resumed session without its task cannot start over blind.
 				return result, false, nil
 			}
 			retried = true
 			if resumed || !attempt.BeforeWork {
-				opts.Prompt = ContinuationPrompt(r.opts.Prompt)
+				opts.Prompt = r.continuation(true)
 			}
 			opts.Resume = ""
 			continue
@@ -175,7 +257,7 @@ func (r *pooledRun) attempt(ctx context.Context, pool Accounts, account Account)
 			// Once work began, or a conversation was left, the work is
 			// in the tree and every later account continues it.
 			if resumed || !attempt.BeforeWork || opts.Prompt != r.opts.Prompt {
-				r.prompt = ContinuationPrompt(r.opts.Prompt)
+				r.prompt = r.continuation(false)
 			}
 			return result, true, nil
 		default:
@@ -211,6 +293,10 @@ func (r *pooledRun) refused(refusal Refusal) Result {
 func (r *pooledRun) finish(result Result) Result {
 	if result.Account == "" {
 		result.Account = r.account
+	}
+	// The job's session is the latest one an attempt opened, with its account.
+	if r.opened.session != "" && (result.AgentSession == "" || result.AgentSession == r.opened.session) {
+		result.AgentSession, result.SessionAccount = r.opened.session, r.opened.account
 	}
 	result.Attempts = r.records
 	for _, warning := range r.warnings {

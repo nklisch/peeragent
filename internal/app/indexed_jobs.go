@@ -25,6 +25,9 @@ func setResultJobMetadata(res *result.Result, job jobs.Job) {
 	if res.Metadata.AgentSession == "" {
 		res.Metadata.AgentSession = job.Session()
 	}
+	if res.Metadata.SessionAccount == "" && res.Metadata.AgentSession == job.Session() {
+		res.Metadata.SessionAccount = job.SessionAccount
+	}
 	if res.Metadata.Account == "" {
 		res.Metadata.Account = job.Account
 	}
@@ -91,7 +94,7 @@ func importArchivedJobMetadata(known []jobs.IndexedJob) ([]jobs.IndexedJob, erro
 func indexedEntryFromResult(res result.Result) jobs.IndexedJob {
 	entry := jobs.IndexedJob{ID: res.Metadata.JobID, Agent: res.Metadata.Agent,
 		Model: res.Metadata.Model, Effort: res.Metadata.Effort, CWD: res.Metadata.CWD,
-		AgentSession: res.Metadata.AgentSession, Status: JobStatusFromResult(res.Status),
+		AgentSession: res.Metadata.AgentSession, Account: res.Metadata.Account, SessionAccount: res.Metadata.SessionAccount, Status: JobStatusFromResult(res.Status),
 		Summary: res.Summary, Failure: res.Failure, FailureReason: res.FailureReason, FinishedAt: res.Metadata.FinishedAt,
 		ExitCode: res.Metadata.ExitCode, StopReason: res.Metadata.StopReason, StopMessage: res.Metadata.StopMessage}
 	if res.Metadata.StartedAt != nil {
@@ -147,7 +150,7 @@ func readIndexedJobResult(req JobRequest) (result.Result, bool, error) {
 	return result.Result{Status: ResultStatusFromJob(string(entry.Status)), Failure: entry.Failure, FailureReason: entry.FailureReason,
 		Summary: summary, ChangedFiles: []string{}, Verification: []result.Verification{},
 		Metadata: result.Metadata{Version: version.Version, JobID: entry.ID, Agent: entry.Agent,
-			CWD: entry.CWD, Model: entry.Model, Effort: entry.Effort, AgentSession: entry.AgentSession,
+			CWD: entry.CWD, Model: entry.Model, Effort: entry.Effort, AgentSession: entry.AgentSession, Account: entry.Account, SessionAccount: entry.SessionAccount,
 			ExitCode: entry.ExitCode, StopReason: entry.StopReason, StopMessage: entry.StopMessage,
 			StartedAt: &entry.StartedAt, FinishedAt: entry.FinishedAt,
 			IndexedOnly: true, IndexWarning: jobs.IndexedOnlyWarning}}, true, nil

@@ -189,6 +189,12 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 		return failedDelegationResult(delegation, wrapped), wrapped
 	}
 	job.ResumeWarning = warning
+	// The session and its account are one pair from the start: a resume
+	// refused before agy opens the session keeps pointing at its account.
+	job.SessionAccount = delegation.ResumeAccount
+	if delegation.Resume != "" {
+		job.Origin = originOf(previous)
+	}
 
 	for _, prior := range previous {
 		if prior.IndexedOnly {
@@ -198,6 +204,9 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	}
 	if branch, err := exec.Command("git", "-C", job.CWD, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
 		job.Branch = strings.TrimSpace(string(branch))
+	}
+	if head, err := exec.Command("git", "-C", job.CWD, "rev-parse", "HEAD").Output(); err == nil {
+		job.StartRevision = strings.TrimSpace(string(head))
 	}
 	if err := store.Save(job); err != nil {
 		return failedJobResult(delegation, job, err), err

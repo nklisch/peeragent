@@ -62,6 +62,16 @@ type Job struct {
 	PromptPath           string        `json:"prompt_path"`
 	// Account is the pool account the job's latest attempt runs on.
 	Account string `json:"account,omitempty"`
+	// SessionAccount is the pool account AgentSession was opened on, set with
+	// it once agy opens or resumes the session there; empty for agy's own
+	// sign-in. A resume goes to this account.
+	SessionAccount string `json:"session_account,omitempty"`
+	// StartRevision is the working tree's HEAD when the job launched: where
+	// a conversation continuing its work elsewhere looks for what was done.
+	StartRevision string `json:"start_revision,omitempty"`
+	// Origin is the job that began a resumed session's work, whose prompt is
+	// the task a fresh conversation continues.
+	Origin *JobRef `json:"origin,omitempty"`
 }
 
 // A pointer distinguishes an absent legacy marker from an explicitly disabled
@@ -117,6 +127,12 @@ func NewStore(cwd string) Store {
 		store.legacyRoot = local
 	}
 	return store
+}
+
+// JobRef names a job and the folder its record is in.
+type JobRef struct {
+	ID  string `json:"id"`
+	CWD string `json:"cwd"`
 }
 
 func (s Store) Create(cwd string, spec ExecSpec, prompt string) (Job, error) {
@@ -300,6 +316,10 @@ func (s Store) WithJobLock(id string, fn func() error) error {
 // WithFileLock runs fn holding the lock at lockPath, as job locks are held.
 func WithFileLock(lockPath string, fn func() error) error { return withFileLock(lockPath, fn) }
 
+// emptyLockStale is how long a lock file may stay empty, while this process
+// holds the guard, before it counts as left by a holder that died.
+const emptyLockStale = time.Second
+
 func withFileLock(lockPath string, fn func() error) error {
 	// The guard inode stays in place: unlinking a kernel-locked inode would
 	// let a second opener lock a different inode and enter the same critical section.
@@ -322,6 +342,7 @@ func withFileLock(lockPath string, fn func() error) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	var emptySince time.Time
 	for {
 		file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
@@ -354,7 +375,16 @@ func withFileLock(lockPath string, fn func() error) error {
 		if json.Unmarshal(data, &owner) != nil {
 			owner.PID, _ = strconv.Atoi(strings.TrimSpace(string(data)))
 		}
-		if owner.Gone() {
+		// A holder writes its identity right after creating the file; one that
+		// stays empty was left by a holder that died in between.
+		stale := owner.Gone()
+		if len(data) == 0 {
+			if emptySince.IsZero() {
+				emptySince = time.Now()
+			}
+			stale = time.Since(emptySince) > emptyLockStale
+		}
+		if stale {
 			if err := os.Remove(lockPath); err != nil && !os.IsNotExist(err) {
 				return err
 			}

@@ -33,7 +33,7 @@ func take(t *testing.T, cfg Config, st State, req Request, now time.Time) (State
 }
 
 func quota(model string, until time.Time) gemini.Outcome {
-	return gemini.Outcome{Kind: gemini.KindQuota, Message: "Individual quota reached. Resets in 4h0m0s.", ResetsAt: until, QuotaGroup: gemini.QuotaGroup(model)}
+	return gemini.Outcome{Kind: gemini.KindQuota, Message: "Individual quota reached. Resets in 4h0m0s.", ResetsAt: until, ResetFrom: gemini.ResetFromStop, QuotaGroup: gemini.QuotaGroup(model)}
 }
 
 func TestEveryJobOfAGroupTakesItsActiveAccount(t *testing.T) {
@@ -65,8 +65,7 @@ func TestEveryJobOfAGroupTakesItsActiveAccount(t *testing.T) {
 	}
 }
 
-// withResets gives c two Gemini resets a week apart, both past: its next
-// reset is carried forward to t0+1d.
+// withResets gives an account Gemini resets.
 func withResets(st State, account string, resets ...Reset) State {
 	st = st.clone()
 	state := st.account(account)
@@ -79,7 +78,9 @@ func withResets(st State, account string, resets ...Reset) State {
 
 func TestASpentGroupMovesToTheSoonestKnownReset(t *testing.T) {
 	week := 7 * 24 * time.Hour
+	// Three resets a week apart, all past: c's next is carried to t0+1d.
 	weekly := []Reset{
+		{At: t0.Add(-3*week + 24*time.Hour), Told: t0.Add(-3*week - 48*time.Hour)},
 		{At: t0.Add(-2*week + 24*time.Hour), Told: t0.Add(-2*week - 48*time.Hour)},
 		{At: t0.Add(-week + 24*time.Hour), Told: t0.Add(-week)},
 	}
@@ -90,7 +91,9 @@ func TestASpentGroupMovesToTheSoonestKnownReset(t *testing.T) {
 	}{
 		{"carried forward", weekly, "c"},
 		// Control: told once, the reset has passed and nothing carries it.
-		{"control: told once", weekly[1:], "b"},
+		{"control: told once", weekly[2:], "b"},
+		// Control: two dates show no period; they may lie cycles apart.
+		{"control: two dates", weekly[1:], "b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := three()
@@ -134,10 +137,22 @@ func TestNextResetCarriesAToldResetForwardByItsPeriod(t *testing.T) {
 	}{
 		{"told and ahead", []Reset{{At: t0.Add(hour), Told: t0}}, t0.Add(hour), true},
 		{"told once, passed", []Reset{{At: t0.Add(-hour), Told: t0.Add(-2 * hour)}}, time.Time{}, false},
-		{"seen again: carried by the period", []Reset{
+		{"seen thrice: carried by the period", []Reset{
+			{At: t0.Add(-16 * hour), Told: t0.Add(-18 * hour)},
 			{At: t0.Add(-11 * hour), Told: t0.Add(-13 * hour)},
 			{At: t0.Add(-6 * hour), Told: t0.Add(-8 * hour)},
 		}, t0.Add(4 * hour), true},
+		// Control: two dates may be cycles apart or in different windows.
+		{"control: two dates", []Reset{
+			{At: t0.Add(-11 * hour), Told: t0.Add(-13 * hour)},
+			{At: t0.Add(-6 * hour), Told: t0.Add(-8 * hour)},
+		}, time.Time{}, false},
+		// Control: gaps that disagree (a five-day window, then a short one).
+		{"control: mixed windows", []Reset{
+			{At: t0.Add(-6 * 24 * hour), Told: t0.Add(-11 * 24 * hour)},
+			{At: t0.Add(-27 * hour), Told: t0.Add(-32 * hour)},
+			{At: t0.Add(-6 * hour), Told: t0.Add(-8 * hour)},
+		}, time.Time{}, false},
 		// Control: two resets closer together than the later was told ahead
 		// belong to no one period.
 		{"control: no period", []Reset{
@@ -152,10 +167,11 @@ func TestNextResetCarriesAToldResetForwardByItsPeriod(t *testing.T) {
 			}
 		})
 	}
-	// The same reset told by several stops is kept once.
+	// The same reset told by several stops is kept once, with its earliest
+	// telling.
 	resets := addReset(nil, Reset{At: t0.Add(hour), Told: t0})
 	resets = addReset(resets, Reset{At: t0.Add(hour + time.Minute), Told: t0.Add(time.Minute)})
-	if len(resets) != 1 {
+	if len(resets) != 1 || !resets[0].Told.Equal(t0) {
 		t.Fatalf("resets %v", resets)
 	}
 	if resets = addReset(resets, Reset{At: t0.Add(6 * hour), Told: t0.Add(5 * hour)}); len(resets) != 2 {
@@ -214,13 +230,14 @@ func TestCooldownHonoursTheRetryUpToACapAndDoublesWithoutOne(t *testing.T) {
 			t.Fatalf("waits %v, want %v", waits, want)
 		}
 	}
-	st, _ = Observe(st, "a", neon, gemini.Outcome{Kind: gemini.KindSuccess}, "", t0)
-	if st, _ = Observe(st, "a", neon, busy(0), "", t0); wait(st) != 30*time.Second {
-		t.Fatalf("after a success: %v", wait(st))
+	later := t0.Add(time.Hour)
+	st, _ = Observe(st, "a", neon, gemini.Outcome{Kind: gemini.KindSuccess}, "", later)
+	if st, _ = Observe(st, "a", neon, busy(0), "", later); st.Accounts["a"].CooldownUntil.Sub(later) != 30*time.Second {
+		t.Fatalf("after a success: %v", st.Accounts["a"].CooldownUntil.Sub(later))
 	}
 	// Control: a cooling account is passed over until its time.
 	cfg := Config{Accounts: []Account{{Name: "a", Enabled: true, Automatic: true}}}
-	if Choose(cfg, st, Request{Model: neon}, t0).Account != "" || Choose(cfg, st, Request{Model: neon}, t0.Add(30*time.Second)).Account != "a" {
+	if Choose(cfg, st, Request{Model: neon}, later).Account != "" || Choose(cfg, st, Request{Model: neon}, later.Add(30*time.Second)).Account != "a" {
 		t.Fatal("cooldown not kept to its time")
 	}
 }
@@ -333,5 +350,64 @@ func TestANewAccountIsNamedByItsEmail(t *testing.T) {
 		if ValidName(name) {
 			t.Fatalf("%q passed as a name", name)
 		}
+	}
+}
+
+// Jobs on one account stop together and report in either order: the later
+// live deadline stands, with its own reason.
+func TestParallelStopsKeepTheLaterDeadline(t *testing.T) {
+	long := gemini.Outcome{Kind: gemini.KindBusy, Message: "retry in 30m", RetryDelay: 30 * time.Minute}
+	short := gemini.Outcome{Kind: gemini.KindBusy, Message: "retry in 30s", RetryDelay: 30 * time.Second}
+	noDelay := gemini.Outcome{Kind: gemini.KindBusy, Message: "overloaded"}
+	fiveDays := quota(neon, t0.Add(5*24*time.Hour))
+	fiveDays.Message = "Resets in 120h0m0s."
+	fallback := gemini.Outcome{Kind: gemini.KindQuota, Message: "Antigravity quota reached", ResetsAt: t0.Add(time.Hour), ResetFrom: gemini.ResetFromDefault, QuotaGroup: gemini.QuotaGroupGemini}
+	for _, order := range [][2]gemini.Outcome{{long, short}, {short, long}, {long, noDelay}, {noDelay, long}} {
+		st, _ := Observe(State{}, "a", neon, order[0], "j1", t0)
+		st, _ = Observe(st, "a", neon, order[1], "j2", t0)
+		if got := st.Accounts["a"]; !got.CooldownUntil.Equal(t0.Add(30*time.Minute)) || got.CooldownReason != "retry in 30m" {
+			t.Fatalf("%s then %s: cooling until %v (%q)", order[0].Message, order[1].Message, got.CooldownUntil, got.CooldownReason)
+		}
+	}
+	for _, order := range [][2]gemini.Outcome{{fiveDays, fallback}, {fallback, fiveDays}} {
+		st, _ := Observe(State{}, "a", neon, order[0], "j1", t0)
+		st, _ = Observe(st, "a", neon, order[1], "j2", t0.Add(time.Second))
+		group := st.Accounts["a"].Groups[gemini.QuotaGroupGemini]
+		if !group.HeldUntil.Equal(t0.Add(5*24*time.Hour)) || group.Stop != "Resets in 120h0m0s." || len(group.Resets) != 1 {
+			t.Fatalf("%s then %s: %+v", order[0].Message, order[1].Message, group)
+		}
+	}
+}
+
+// Only a reset agy named is remembered: a default hold says nothing of when
+// the quota comes back, and a reset read from agy's diagnostics does.
+func TestOnlyObservedResetsAreRemembered(t *testing.T) {
+	for from, kept := range map[string]bool{gemini.ResetFromStop: true, gemini.ResetFromDiagnostics: true, gemini.ResetFromDefault: false} {
+		outcome := gemini.Outcome{Kind: gemini.KindQuota, ResetsAt: t0.Add(time.Hour), ResetFrom: from, QuotaGroup: gemini.QuotaGroupGemini}
+		st, _ := Observe(State{}, "a", neon, outcome, "", t0)
+		if got := len(st.Accounts["a"].Groups[gemini.QuotaGroupGemini].Resets) == 1; got != kept {
+			t.Fatalf("%s: remembered %v", from, got)
+		}
+	}
+}
+
+// Resets read a little apart are one moment: priority breaks the tie.
+func TestPriorityBreaksATieBetweenEqualResets(t *testing.T) {
+	cfg := three()
+	st := withResets(State{}, "c", Reset{At: t0.Add(time.Hour), Told: t0})
+	st = withResets(st, "b", Reset{At: t0.Add(time.Hour + 3*time.Second), Told: t0})
+	st, _ = Observe(st, "a", neon, quota(neon, t0.Add(4*time.Hour)), "", t0)
+	if got := Choose(cfg, st, Request{Model: neon, Tried: []string{"a"}}, t0); got.Account != "b" {
+		t.Fatalf("took %q, want b by priority", got.Account)
+	}
+}
+
+// A pool whose held accounts all need signing in does not come back with time.
+func TestHeldAndSignedOutAsksForASignIn(t *testing.T) {
+	cfg := Config{Accounts: []Account{{Name: "a", Enabled: true, Automatic: true}}}
+	st, _ := Observe(State{}, "a", neon, quota(neon, t0.Add(time.Hour)), "", t0)
+	st, _ = Observe(st, "a", neon, gemini.Outcome{Kind: gemini.KindSignIn, Message: "Authentication required"}, "", t0)
+	if refusal := Choose(cfg, st, Request{Model: neon}, t0).Refusal; refusal == nil || refusal.Kind != gemini.KindSignIn || !refusal.ResetsAt.IsZero() {
+		t.Fatalf("refusal %+v", refusal)
 	}
 }

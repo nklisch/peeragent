@@ -40,6 +40,9 @@ type Result struct {
 	// Attempts lists every attempt across the pool's accounts.
 	Account  string
 	Attempts []AccountAttempt
+	// SessionAccount is the pool account AgentSession lives on; empty for
+	// agy's own sign-in. Account is the one that ran the last attempt.
+	SessionAccount string
 	// UsageScope is set on a stop the account pool decided: "pool" when no
 	// account in the pool has room, "account" for a job pinned to one.
 	UsageScope string

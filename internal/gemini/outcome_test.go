@@ -221,7 +221,7 @@ func TestTheRealQuotaStop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			outcome, evidence := transcript(t, tc.stop, "claude-opus-5-5", usageUpdate, textChunk(realQuotaChunk))
 			want := fixtureNow.Add(123*time.Hour + 22*time.Minute + 24*time.Second)
-			if outcome.Kind != KindQuota || !outcome.ResetsAt.Equal(want) || !outcome.ResetNamed || outcome.QuotaGroup != QuotaGroupNonGoogle || !evidence.beforeWork() ||
+			if outcome.Kind != KindQuota || !outcome.ResetsAt.Equal(want) || outcome.ResetFrom != ResetFromStop || outcome.QuotaGroup != QuotaGroupNonGoogle || !evidence.beforeWork() ||
 				outcome.Message != "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h22m24s." {
 				t.Fatalf("outcome %+v before work %v", outcome, evidence.beforeWork())
 			}
@@ -308,7 +308,7 @@ func TestStopsOnlyAgysLogOrStderrNames(t *testing.T) {
 	// The agent's words, then a quota stop agy streamed nothing of.
 	quota := writeLog(t, realStartLog+"E1201 errorreport.go:282] agent executor error: generating and executing: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h0m1s.\n")
 	outcome, evidence := transcript(t, turnEvidence{StopReason: "end_turn", LogPath: quota}, "gemini-4-neon", textChunk("I'll start with the tests."))
-	if outcome.Kind != KindQuota || !outcome.ResetsAt.Equal(fixtureNow.Add(2*time.Hour+time.Second)) || outcome.ResetNamed || evidence.beforeWork() ||
+	if outcome.Kind != KindQuota || !outcome.ResetsAt.Equal(fixtureNow.Add(2*time.Hour+time.Second)) || outcome.ResetFrom != ResetFromDiagnostics || evidence.beforeWork() ||
 		outcome.Message != "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h0m1s." {
 		t.Fatalf("log-only quota: %+v", outcome)
 	}
@@ -342,7 +342,7 @@ func TestVerificationLinkStaysPrivate(t *testing.T) {
 func TestTheNewestResetInTheLogStands(t *testing.T) {
 	logPath := writeLog(t, "W1201 retrying: RESOURCE_EXHAUSTED retryDelay:5s]\nE1201 quota: Individual quota reached. Resets in 3h0m0s.\n")
 	outcome, _ := transcript(t, turnEvidence{StopReason: "refusal", LogPath: logPath}, "gemini-4-neon")
-	if outcome.Kind != KindQuota || !outcome.ResetsAt.Equal(fixtureNow.Add(3*time.Hour)) || outcome.ResetNamed {
+	if outcome.Kind != KindQuota || !outcome.ResetsAt.Equal(fixtureNow.Add(3*time.Hour)) || outcome.ResetFrom != ResetFromDiagnostics {
 		t.Fatalf("outcome %+v", outcome)
 	}
 	if _, ok := resetAt("Resets in 2min", fixtureNow); ok {

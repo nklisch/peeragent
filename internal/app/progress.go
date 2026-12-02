@@ -40,14 +40,17 @@ func RecordJobProgress(store jobs.Store, id string, progress executil.Progress) 
 				return fmt.Errorf("append job %s progress: %w", id, err)
 			}
 		}
-		changed := progress.AgentSession != "" && progress.AgentSession != job.AgentSession || progress.Message != "" || job.FinalReceived != progress.FinalReceived
+		// A session and the account it was opened on are one pair: the
+		// account changes only with a session agy opened there.
+		newSession := progress.AgentSession != "" && (progress.AgentSession != job.AgentSession || progress.Account != job.SessionAccount)
+		changed := newSession || progress.Message != "" || job.FinalReceived != progress.FinalReceived
 		if !changed {
 			return nil
 		}
-		newSession := progress.AgentSession != "" && progress.AgentSession != job.AgentSession
 		if progress.AgentSession != "" {
 			job.Spec.Resume = progress.AgentSession
 			job.AgentSession = progress.AgentSession
+			job.SessionAccount = progress.Account
 		}
 		if progress.Message != "" {
 			job.MessagePath = filepath.Join(filepath.Dir(job.LogPath), "message.txt")

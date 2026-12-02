@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
+	"strings"
 
 	"github.com/nklisch/peeragent/internal/agypool"
 	"github.com/nklisch/peeragent/internal/executil"
@@ -34,8 +36,35 @@ func execGemini(ctx context.Context, delegation input.Delegation, opts gemini.Op
 	if delegation.Resume != "" && delegation.Account == "" && delegation.ResumeAccount == "" {
 		return gemini.Exec(ctx, opts)
 	}
-	pooled := gemini.PoolOptions{Pin: delegation.Account, ResumeAccount: delegation.ResumeAccount}
+	pooled := gemini.PoolOptions{Pin: delegation.Account, ResumeAccount: delegation.ResumeAccount, Handoff: handoffFor(ctx, delegation)}
 	return gemini.ExecAccounts(ctx, opts, pooled, agypool.JobPort{Store: store, OnChoose: jobAccountRecorder(ctx, delegation.CWD)})
+}
+
+// handoffFor is what a fresh conversation continuing this job's work is
+// told: where the work began, and for a resumed session the task its first
+// job was given, read from that job's record when it is still there.
+func handoffFor(ctx context.Context, delegation input.Delegation) gemini.Handoff {
+	handoff := gemini.Handoff{JobID: executil.JobID(ctx)}
+	if handoff.JobID != "" {
+		if job, err := jobs.NewStore(delegation.CWD).Load(handoff.JobID); err == nil {
+			handoff.StartRevision = job.StartRevision
+			if delegation.Resume != "" && job.Origin != nil {
+				origin := jobs.NewStore(job.Origin.CWD)
+				if task, err := origin.ReadPrompt(job.Origin.ID); err == nil && strings.TrimSpace(task) != "" {
+					handoff.Task = task
+					if first, err := origin.Load(job.Origin.ID); err == nil && first.StartRevision != "" {
+						handoff.StartRevision = first.StartRevision
+					}
+				}
+			}
+		}
+	}
+	if handoff.StartRevision == "" {
+		if head, err := exec.Command("git", "-C", delegation.CWD, "rev-parse", "HEAD").Output(); err == nil {
+			handoff.StartRevision = strings.TrimSpace(string(head))
+		}
+	}
+	return handoff
 }
 
 // jobAccountRecorder names the account a job runs on in its record and its
@@ -63,19 +92,24 @@ func jobAccountRecorder(ctx context.Context, cwd string) func(string) error {
 	}
 }
 
-// sessionAccount is the pool account a session lives on: the account of the
-// session's latest job.
+// sessionAccount is the pool account a session lives on: the account it was
+// opened on, as its latest job that knows says. A job agy never opened the
+// session in (refused, or stopped before) knows nothing and is passed over;
+// a session opened on agy's own sign-in has no account.
 func sessionAccount(previous []jobs.Job) string {
-	if len(previous) == 0 {
-		return ""
-	}
-	latest := previous[0]
-	for _, job := range previous[1:] {
-		if job.CreatedAt.After(latest.CreatedAt) || job.CreatedAt.Equal(latest.CreatedAt) && job.ID > latest.ID {
-			latest = job
+	var latest *jobs.Job
+	for i, job := range previous {
+		if job.SessionAccount == "" {
+			continue
+		}
+		if latest == nil || job.CreatedAt.After(latest.CreatedAt) || job.CreatedAt.Equal(latest.CreatedAt) && job.ID > latest.ID {
+			latest = &previous[i]
 		}
 	}
-	return latest.Account
+	if latest == nil {
+		return ""
+	}
+	return latest.SessionAccount
 }
 
 // checkAccount refuses a launch pinned to an account the pool does not have.
@@ -98,4 +132,23 @@ func checkAccount(name string) error {
 		return fmt.Errorf("--account %s: the Antigravity account pool has no account by that name; `peeragent agy-pool status` lists them", name)
 	}
 	return nil
+}
+
+// originOf is the job that began a session's work: the session's first job,
+// or the job it in turn names. Its prompt is the task a conversation
+// continuing the session elsewhere is given.
+func originOf(previous []jobs.Job) *jobs.JobRef {
+	var first *jobs.Job
+	for i, job := range previous {
+		if first == nil || job.CreatedAt.Before(first.CreatedAt) || job.CreatedAt.Equal(first.CreatedAt) && job.ID < first.ID {
+			first = &previous[i]
+		}
+	}
+	switch {
+	case first == nil:
+		return nil
+	case first.Origin != nil:
+		return first.Origin
+	}
+	return &jobs.JobRef{ID: first.ID, CWD: first.CWD}
 }

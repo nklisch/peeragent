@@ -65,8 +65,14 @@ func (p JobPort) Next(ctx context.Context, ask gemini.Ask) (gemini.Account, *gem
 	return gemini.Account{Name: decision.Account, GeminiDir: p.Store.AccountDir(decision.Account)}, nil, nil
 }
 
-// Record changes the pool's state by how an attempt ended.
+// Record changes the pool's state by how an attempt ended. Outcomes the pool
+// learns nothing from take no lock.
 func (p JobPort) Record(ctx context.Context, account, model string, attempt gemini.Attempt) error {
+	switch attempt.Outcome.Kind {
+	case gemini.KindSuccess, gemini.KindQuota, gemini.KindSignIn, gemini.KindVerification, gemini.KindBusy:
+	default:
+		return nil
+	}
 	now := p.now()
 	return p.Store.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		if !cfg.Has(account) {
