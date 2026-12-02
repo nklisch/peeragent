@@ -10,7 +10,7 @@ created: 2026-12-01
 updated: 2026-12-01
 ---
 
-# Gemini jobs spread across signed-in accounts and fail over
+# Gemini jobs stay on one account until it is spent, then move on
 
 Read with the epic's design, `.work/attachments/agy-account-pool/design.md` (sections "Accounts and
 their folders" through "Commands", and "The studio's model picker"). The code is the truth where
@@ -19,8 +19,8 @@ they disagree.
 ## What this stage gives
 
 The designer signs each Google account in once from the terminal, and from then on Gemini and Opus
-jobs pick accounts by themselves, spread across them, and continue on another account when one runs
-out. He no longer switches accounts by hand; a job stops `usage_limited` only when every account is
+jobs pick accounts by themselves: each quota group stays on one active account, parallel jobs
+included, so the prompt cache stays warm, and moves to the next account only when that one runs out. He no longer switches accounts by hand; a job stops `usage_limited` only when every account is
 spent for that model, with the time the first comes back. `peeragent agy-pool status` shows where
 each account stands.
 
@@ -34,7 +34,7 @@ each account stands.
 ## Reference map
 
 - claude-unlimited (read only; it has an uncommitted edit that is not ours):
-  `claude_unlimited/router.py` (pure core, `choose_for_new_branch` spreading and exclusion,
+  `claude_unlimited/router.py` (pure core, exclusion of accounts already tried,
   `_cooldown_deadline`, `observe`), `cli.py` (`add_account`, `reauth`: the vendor CLI on an isolated
   folder). Its usage probe, sticky pointer, reset-first key and secret store are left out (design,
   "What the references had").
@@ -75,9 +75,12 @@ it.
 
 Pure-core cases with the clock passed in, each with its negative control:
 
-- spreading: three accounts, three jobs land on three accounts; a fourth goes to the lowest
-  priority among the least busy, not to a held one;
-- a hold on Neon leaves Carbon and Opus choosable on the same account; it lapses at its time;
+- one active account: three accounts, four parallel Neon jobs all land on the group's active account;
+  once its Gemini group is spent, the next job (and a job failing over) goes to the next account by
+  priority and that account becomes active; the spent one does not take the group back when its hold
+  ends while the new one has room;
+- a hold from a Neon stop holds Carbon too on that account (one Gemini group) and leaves Opus
+  choosable (the non-Google group); it lapses at its time;
 - cooldown: explicit retry delay capped at 30 minutes; without one, 30 s doubling to 30 minutes;
   success resets the streak;
 - needs sign-in and needs verification exclude the account until `login`;
