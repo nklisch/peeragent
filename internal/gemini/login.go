@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
-	"github.com/nklisch/peeragent/internal/version"
 )
 
 // LoginOptions signs an account folder in with agy's own code-paste flow.
@@ -215,20 +214,18 @@ func Probe(ctx context.Context, geminiDir string) Outcome {
 	if os.MkdirAll(logDir, 0o700) == nil {
 		args = append(args, "--log-file", filepath.Join(logDir, "peeragent-test.log"))
 	}
-	conn := &acpConn{onRequest: answerRequest}
 	proc, err := executil.StartInteractive(ctx, executil.InteractiveOptions{
-		Name:         path,
-		Args:         args,
-		CWD:          geminiDir,
-		Env:          AccountEnv,
-		OnStdoutLine: conn.handleLine,
+		Name: path,
+		Args: args,
+		CWD:  geminiDir,
+		Env:  AccountEnv,
 	})
 	if err != nil {
 		return Outcome{Kind: KindFailed, Message: err.Error()}
 	}
-	conn.writeLine, conn.closed = proc.WriteLine, proc.OutputClosed()
+	conn := connect(proc, nil, answerRequest)
 	outcome := probe(ctx, conn, geminiDir)
-	_, _ = proc.Finish(5 * time.Second)
+	_, _ = proc.Finish(ctx, 5*time.Second)
 	if outcome.Kind == KindFailed && outcome.Message == "" {
 		outcome = classifyDiagnostic(turnEvidence{}, strings.TrimSpace(proc.Stderr()), time.Now())
 	}
@@ -237,27 +234,24 @@ func Probe(ctx context.Context, geminiDir string) Outcome {
 
 func probe(ctx context.Context, conn *acpConn, cwd string) Outcome {
 	var init initializeResult
-	err := conn.call(ctx, "initialize", map[string]any{
-		"protocolVersion": 1,
-		"clientInfo":      map[string]any{"name": "peeragent", "title": "peeragent", "version": version.Version},
-		"clientCapabilities": map[string]any{
-			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
-			"terminal": false,
-		},
-	}, &init)
+	err := conn.call(ctx, "initialize", initializeParams, &init, limits.setupQuiet)
 	if err == nil {
 		if refused := versionRefusal(init.AgentInfo.Version); refused != nil {
 			return *refused
 		}
 		var session sessionResult
-		err = conn.call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &session)
+		err = conn.call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &session, limits.setupQuiet)
 	}
 	if err == nil {
 		return Outcome{Kind: KindSuccess, Message: "signed in"}
 	}
 	var rerr *rpcError
-	if errors.As(err, &rerr) {
+	var silent *silentError
+	switch {
+	case errors.As(err, &rerr):
 		return classify(turnEvidence{RPCError: rerr}, time.Now())
+	case errors.As(err, &silent):
+		return Outcome{Kind: KindFailed, Message: silent.Error()}
 	}
 	return Outcome{Kind: KindFailed}
 }

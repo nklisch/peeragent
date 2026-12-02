@@ -105,7 +105,7 @@ func TestAPooledJobMovesOnWhenAnAccountIsSpent(t *testing.T) {
 		{"before work: the same prompt", fakeagy.Script{SessionID: "sess-a", StopReason: "refusal", Reply: neonQuota}, false},
 		{"after a tool call: a fresh conversation that continues", fakeagy.Script{SessionID: "sess-a", Updates: []map[string]any{
 			fakeagy.Text("Reading."), fakeagy.Tool("Read file"),
-		}, Reply: neonQuota}, true},
+		}, Stop: strings.TrimPrefix(neonQuota, "RESOURCE_EXHAUSTED (code 429): "), StopLog: neonQuota}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd, record, store := poolEnvironment(t, fakeagy.Script{ByAccount: map[string]fakeagy.Script{

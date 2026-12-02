@@ -8,16 +8,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 const (
 	// ScriptEnv names the JSON script file; RecordEnv the JSON-lines record.
 	ScriptEnv = "PEERAGENT_FAKE_AGY_SCRIPT"
 	RecordEnv = "PEERAGENT_FAKE_AGY_RECORD"
+	// childEnv makes the fake a child agy started: it sleeps.
+	childEnv = "PEERAGENT_FAKE_AGY_CHILD"
 )
 
 type RPCError struct {
@@ -51,6 +56,31 @@ type Script struct {
 	// session/new with -32000 until a --login on the folder succeeded.
 	LoginCode     string `json:"login_code,omitempty"`
 	RequireSignIn bool   `json:"require_sign_in,omitempty"`
+	// Stop ends the turn as agy 1.5.21 ends a failed one: after the updates,
+	// one agent message "\n⚠ <Stop>\n", the executor error in the log
+	// (StopLog, else Stop), and end_turn with no usage. SplitStop streams
+	// that message a few bytes a chunk.
+	Stop      string `json:"stop,omitempty"`
+	StopLog   string `json:"stop_log,omitempty"`
+	SplitStop bool   `json:"split_stop,omitempty"`
+	// Stderr is written to stderr at start.
+	Stderr string `json:"stderr,omitempty"`
+	// Child starts a process in agy's group at the prompt, which sleeps; it
+	// holds agy's stdout when ChildHoldsOutput. Its PID is recorded.
+	Child            bool `json:"child,omitempty"`
+	ChildHoldsOutput bool `json:"child_holds_output,omitempty"`
+	// CrashInTurn exits at the prompt without answering it.
+	CrashInTurn bool `json:"crash_in_turn,omitempty"`
+	// DeafAfter stops answering anything once that method is handled, and
+	// StopReadingAfter stops reading stdin; either way the fake stays alive
+	// until it is stopped.
+	DeafAfter        string `json:"deaf_after,omitempty"`
+	StopReadingAfter string `json:"stop_reading_after,omitempty"`
+	// PromptDelayMS keeps the prompt open this long, silently, before the
+	// turn's updates and answer.
+	PromptDelayMS int `json:"prompt_delay_ms,omitempty"`
+	// EarlyRequest asks the client a permission before reading anything.
+	EarlyRequest bool `json:"early_request,omitempty"`
 	// LoginEmail is the Google account a --login names in its log, as agy
 	// 1.5.21 does ("applyAuthResult: email=...").
 	LoginEmail string `json:"login_email,omitempty"`
@@ -73,6 +103,10 @@ type Entry struct {
 	Display       string          `json:"display,omitempty"`
 	Method        string          `json:"method,omitempty"`
 	Params        json.RawMessage `json:"params,omitempty"`
+	// ChildPID is a child the fake started; Answer is the client's answer to
+	// the fake's own request.
+	ChildPID int             `json:"child_pid,omitempty"`
+	Answer   json.RawMessage `json:"answer,omitempty"`
 }
 
 // Text is an agent_message_chunk update.
@@ -80,9 +114,11 @@ func Text(text string) map[string]any {
 	return map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": text}}
 }
 
-// Tool is a tool_call update.
+// Tool is a tool_call update. As in ACP, its content is an array: here the
+// diff of a file edit.
 func Tool(title string) map[string]any {
-	return map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-" + title, "title": title, "kind": "execute", "status": "in_progress"}
+	return map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-" + title, "title": title, "kind": "edit", "status": "in_progress",
+		"content": []map[string]any{{"type": "diff", "path": "/work/" + title, "oldText": "before", "newText": "after"}}}
 }
 
 // Use installs script for the fake agy processes this test starts, and
@@ -122,6 +158,10 @@ func Read(t *testing.T, record string) []Entry {
 
 // Main serves the script named by ScriptEnv.
 func Main() {
+	if os.Getenv(childEnv) == "1" {
+		time.Sleep(time.Minute)
+		return
+	}
 	var script Script
 	if data, err := os.ReadFile(os.Getenv(ScriptEnv)); err == nil {
 		_ = json.Unmarshal(data, &script)
@@ -164,9 +204,21 @@ func Serve(script Script) {
 	s := &server{script: script, dir: dir, out: bufio.NewWriter(os.Stdout), current: map[string]string{"model": "gemini-4-neon", "thought_level": "high", "mode": "default"}}
 	s.record(startEntry())
 	for i, arg := range os.Args {
-		if arg == "--log-file" && i+1 < len(os.Args) && script.Log != "" {
-			_ = os.WriteFile(os.Args[i+1], []byte(script.Log), 0o600)
+		if arg == "--log-file" && i+1 < len(os.Args) {
+			s.logPath = os.Args[i+1]
+			if script.Log != "" {
+				_ = os.WriteFile(s.logPath, []byte(script.Log), 0o600)
+			}
 		}
+	}
+	if script.Stderr != "" {
+		fmt.Fprint(os.Stderr, script.Stderr)
+	}
+	if script.EarlyRequest {
+		s.send(map[string]any{"id": "early-1", "method": "session/request_permission", "params": map[string]any{
+			"toolCall": map[string]any{"toolCallId": "call-early"},
+			"options":  []map[string]any{{"optionId": "reject", "kind": "reject_once"}, {"optionId": "allow", "kind": "allow_once"}},
+		}})
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 1024*1024), 64*1024*1024)
@@ -175,13 +227,80 @@ func Serve(script Script) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Params json.RawMessage `json:"params"`
+			Result json.RawMessage `json:"result"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &msg) != nil || msg.Method == "" {
+		if json.Unmarshal(scanner.Bytes(), &msg) != nil {
+			continue
+		}
+		if msg.Method == "" {
+			if len(msg.Result) > 0 {
+				s.record(Entry{Answer: msg.Result})
+			}
 			continue
 		}
 		s.record(Entry{Method: msg.Method, Params: msg.Params})
+		if s.deaf {
+			continue
+		}
 		s.handle(msg.ID, msg.Method, msg.Params)
+		if msg.Method == script.DeafAfter {
+			s.deaf = true
+		}
+		if msg.Method == script.StopReadingAfter {
+			time.Sleep(time.Hour)
+		}
 	}
+	if s.deaf {
+		// A wedged agy does not notice its input ending either.
+		time.Sleep(time.Hour)
+	}
+}
+
+// startChild starts a sleeping process in the fake's group, as an agent's
+// background command would be.
+func (s *server) startChild() {
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), childEnv+"=1")
+	if s.script.ChildHoldsOutput {
+		cmd.Stdout = os.Stdout
+	}
+	if cmd.Start() == nil {
+		s.record(Entry{ChildPID: cmd.Process.Pid})
+	}
+}
+
+// stopTurn ends the turn as agy 1.5.21 ends a failed one.
+func (s *server) stopTurn(id json.RawMessage) {
+	message := "\n⚠ " + s.script.Stop + "\n"
+	chunks := []string{message}
+	if s.script.SplitStop {
+		chunks = nil
+		for len(message) > 0 {
+			n := min(5, len(message))
+			for n < len(message) && !utf8.RuneStart(message[n]) {
+				n++
+			}
+			chunks, message = append(chunks, message[:n]), message[n:]
+		}
+	}
+	for _, chunk := range chunks {
+		s.update(Text(chunk))
+	}
+	logged := s.script.StopLog
+	if logged == "" {
+		logged = s.script.Stop
+	}
+	if s.logPath != "" {
+		if file, err := os.OpenFile(s.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			fmt.Fprintf(file, "E1201 20:16:24.199808     416 errorreport.go:282] agent executor error: generating and executing: %s\n", logged)
+			_ = file.Close()
+		}
+	}
+	s.answer(id, map[string]any{"stopReason": "end_turn"}, nil)
+}
+
+func (s *server) update(update map[string]any) {
+	s.send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": s.session, "update": update}})
 }
 
 func startEntry() Entry {
@@ -219,6 +338,8 @@ func login(script Script, dir string) {
 
 type server struct {
 	dir     string
+	logPath string
+	deaf    bool
 	script  Script
 	out     *bufio.Writer
 	mu      sync.Mutex
@@ -332,29 +453,59 @@ func (s *server) handle(id json.RawMessage, method string, params json.RawMessag
 		s.current[p.ConfigID] = p.Value
 		s.answer(id, map[string]any{"configOptions": s.configOptions()}, nil)
 	case "session/prompt":
-		updates := s.script.Updates
-		if s.script.Reply != "" {
-			updates = append(updates, Text(s.script.Reply))
+		if s.script.Child {
+			s.startChild()
 		}
-		for _, update := range updates {
-			s.send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": s.session, "update": update}})
+		if s.script.CrashInTurn {
+			os.Exit(3)
 		}
-		switch {
-		case s.script.PromptError != nil:
-			s.answer(id, nil, s.script.PromptError)
-		case s.script.HoldPrompt:
-			s.held = id
-		default:
-			s.answer(id, map[string]any{"stopReason": s.script.StopReason, "usage": map[string]any{"inputTokens": 9452, "outputTokens": 28, "totalTokens": 9480}}, nil)
+		if s.script.PromptDelayMS > 0 {
+			// Like agy, keep answering other requests while the turn runs.
+			go func() {
+				time.Sleep(time.Duration(s.script.PromptDelayMS) * time.Millisecond)
+				s.turn(id)
+			}()
+			return
 		}
+		s.turn(id)
 	case "session/cancel":
-		if s.held != nil {
-			s.answer(s.held, map[string]any{"stopReason": "cancelled"}, nil)
-			s.held = nil
+		if held := s.takeHeld(); held != nil {
+			s.answer(held, map[string]any{"stopReason": "cancelled"}, nil)
 		}
 	default:
 		if id != nil {
 			s.answer(id, nil, &RPCError{Code: -32601, Message: "Method not found"})
 		}
 	}
+}
+
+// turn streams the prompt's updates and answers it.
+func (s *server) turn(id json.RawMessage) {
+	updates := s.script.Updates
+	if s.script.Reply != "" {
+		updates = append(updates, Text(s.script.Reply))
+	}
+	for _, update := range updates {
+		s.update(update)
+	}
+	switch {
+	case s.script.Stop != "":
+		s.stopTurn(id)
+	case s.script.PromptError != nil:
+		s.answer(id, nil, s.script.PromptError)
+	case s.script.HoldPrompt:
+		s.mu.Lock()
+		s.held = id
+		s.mu.Unlock()
+	default:
+		s.answer(id, map[string]any{"stopReason": s.script.StopReason, "usage": map[string]any{"inputTokens": 9452, "outputTokens": 28, "totalTokens": 9480}}, nil)
+	}
+}
+
+func (s *server) takeHeld() json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := s.held
+	s.held = nil
+	return held
 }

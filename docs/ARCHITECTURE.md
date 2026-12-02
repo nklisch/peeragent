@@ -264,24 +264,44 @@ Gemini runs as a conversation rather than a one-shot command: one `agy acp`
 process an attempt, spoken to over its standard streams in JSON-RPC, one message
 a line, with requests from the agent arriving between updates. It is started
 in its own process group (a Job Object on Windows) like the observed runner's
-targets, and one goroutine reads its stdout in order, so every update a
-response follows has been handled first. The adapter opens or resumes the
-session, chooses mode, model and thinking level from the options the session
-offers, and sends the prompt; the prompt's answer ends the turn, because agy
-keeps a prompt open until the turn's background work ends. Closing stdin then
-ends agy; it gets a grace period to save the conversation before its group is
-stopped, and output a descendant still holds gets a shorter one. Cancellation
-sends `session/cancel`, waits briefly for the prompt to answer, then stops the
-group, inside the worker's own termination window. A turn's end is classified
-from the stop reason, the error report agy streams as a failed turn's last
-message, JSON-RPC errors, stderr and the attempt's agy log, kept in the job
-folder. The verdict says what an account pool acts on: the kind of stop, a
-quota stop's reset and the quota group it holds (Gemini models share one,
-non-Google models another), a busy stop's retry delay, a verification link,
-and whether the attempt ended before any work, so the same prompt could start
-again elsewhere. Without an account pool agy uses its own defaults, the
-desktop sign-in and the conversations `agy --print` made, which resume the same
-way.
+targets. One goroutine reads its stdout in order, so every update a response
+follows has been handled first, and one writes its stdin from a queue, so no
+request, reply or cancellation ever waits on agy reading. The adapter opens or
+resumes the session, chooses mode, model and thinking level from the options the
+session offers, and sends the prompt; the prompt's answer ends the turn, because
+agy keeps a prompt open until the turn's background work ends. Every wait on agy
+is bounded: a request before the prompt fails when agy sends nothing for two
+minutes; a turn has no time limit, since a long command keeps agy quiet for as
+long as it runs, but after five quiet minutes the adapter asks agy for an
+answer (an unknown method's "Method not found" counts), and an agy that gives
+none within a minute is stopped; an agy that exits while a descendant holds its
+output ends the conversation after a short drain. Closing stdin then ends agy;
+it gets a grace period to save the conversation, and its group is stopped
+before it is reaped in every case, so nothing it started outlives it.
+Cancellation sends `session/cancel`, waits briefly for the prompt to answer and
+for agy to exit, then stops the group, inside the worker's own termination
+window. Gemini jobs do not run on Windows unless `PEERAGENT_GEMINI_ON_WINDOWS=1`:
+there `--cancel` cannot reach a job's worker.
+
+A turn's end is classified from typed answers first: a JSON-RPC error, then the
+prompt's stop reason (`refusal` is agy's quota stop, `max_tokens` the output
+limit, `cancelled`). agy 1.5 reports any other failed turn as one agent message,
+`⚠ <message>`, and answers `end_turn` with no usage; its log for the attempt,
+kept in the job folder, records the failure as an `agent executor error` line.
+Such a trailing report is a stop only when the log records the failure or the
+answer reports no usage, so an agent's reply that merely reads like an error
+stays a success; the report's words and the executor error decide the kind of
+stop. Reports and results carry no account data: provider text is shown with
+addresses, credentials and link queries taken out, the verification link stays
+in the private logs, and the raw transcript is written private. The verdict says
+what an account pool acts on: the kind of stop, a quota stop's reset (and
+whether the stop's own words named it) and the quota group it holds (Gemini
+models share one, non-Google models another), a busy stop's retry delay, a
+verification link, whether the attempt ended before any work, so the same
+prompt could start again elsewhere, and whether agy took the prompt at all, so
+replies it carried stay unread when it did not. Without an account pool agy
+uses its own defaults, the desktop sign-in and the conversations `agy --print`
+made, which resume the same way.
 
 The Antigravity account pool (`internal/agypool`) lets Gemini jobs run on
 several Google accounts, each signed in once into its own folder, which is

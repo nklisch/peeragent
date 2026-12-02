@@ -54,3 +54,6 @@ func ownProcess(cmd *exec.Cmd) (*ownedCommand, error) {
 		release:  func() {},
 	}, nil
 }
+
+// ownProcessTree owns a target and everything it starts: its group.
+func ownProcessTree(cmd *exec.Cmd) (*ownedCommand, error) { return ownProcess(cmd) }

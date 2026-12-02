@@ -22,6 +22,13 @@
   from what the session offers; sessions made by `agy --print` resume. An Opus quota stop ("⚠ Third-party quota
   reached ... Resets in ...") ends `usage_limited`, and every Antigravity quota stop carries `usage_resets_at` (one
   hour on when agy names none). `metadata.agent_log_path` names agy's own log of the attempt in the job folder.
+- Antigravity turns are classified from what agy types first: a trailing `⚠` report is a stop only when agy's log
+  records the failure or the prompt's answer reports no usage, so agy 1.5's other stops (low credits, overloaded,
+  verification, sign-in) no longer read as success and replies that merely mention an error no longer stop the job.
+  Every wait on agy is bounded (setup, a silent turn, cancellation, shutdown), whatever agy started ends with it,
+  results carry no account data and the transcript is private, a refused `--resume` prompt keeps its unread replies,
+  and Gemini stops name Antigravity and `--agent gemini`. Gemini jobs on Windows need
+  `PEERAGENT_GEMINI_ON_WINDOWS=1`.
 
 ## v0.18.1
 

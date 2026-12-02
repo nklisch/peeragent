@@ -424,14 +424,27 @@ then ends agy, and any command it left running. `--sandbox` precedes
 `--sandbox` resets the approval mode. Each attempt's agy log is kept in the job
 folder and named by `metadata.agent_log_path`.
 
-How a turn ended is read from the prompt's stop reason, the error report agy
-streams as a failed turn's last message (`RESOURCE_EXHAUSTED (code 429): ...`,
-`⚠ Third-party quota reached. ... Resets in ...`), JSON-RPC errors, stderr and
-agy's log: a quota stop is `usage_limited`; `Authentication required` (JSON-RPC
-`-32000`), a 401 or Google's account verification is `auth_required`; a 429
-without a quota reason, a 5xx, a 403 or an overloaded model is
-`capacity_exhausted`; `max_tokens` is `output_limit`; anything else is
-`failed`. An agent reply that only quotes such an error stays a success.
+How a turn ended is read from the prompt's stop reason, JSON-RPC errors, the
+report agy appends to a failed turn as its last message (`⚠ Third-party quota
+reached. ... Resets in ...`), agy's log of the attempt (its `agent executor
+error` line), and stderr: a quota stop is `usage_limited`; `Authentication
+required` (JSON-RPC `-32000`), a 401 or Google's account verification is
+`auth_required`; a 429 without a quota reason, a 5xx, a 403 or an overloaded
+model is `capacity_exhausted`; `max_tokens` is `output_limit`; anything else is
+`failed`. A turn that answered `end_turn` is a stop only when agy's log records
+the failure or the answer reports no usage, as agy's failed turns do: an agent
+reply that quotes or resembles such an error stays a success. Summaries,
+`failure_reason` and `details` never carry an account address, a credential or
+a link's query; a verification stop names where the link is (agy's log or the
+transcript), and the transcript at `metadata.log_path` is private to the user.
+A `--resume` prompt agy refused or never took leaves the replies it carried
+unread. Gemini stops resume with `peeragent --agent gemini --resume <session>`.
+A request before the prompt that agy leaves unanswered with no output for two
+minutes, or a turn in which agy stays silent for five minutes and then gives no
+answer when asked, ends `failed` and agy is stopped; a turn itself has no time
+limit. On Windows Gemini jobs fail at once unless
+`PEERAGENT_GEMINI_ON_WINDOWS=1`, because `--cancel` cannot reach a Windows
+worker there.
 
 A Gemini job on the Antigravity account pool starts agy on the account's folder:
 

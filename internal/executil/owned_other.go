@@ -10,3 +10,5 @@ func ownProcess(cmd *exec.Cmd) (*ownedCommand, error) {
 	var waitErr error
 	return &ownedCommand{stop: cmd.Process.Kill, waitExit: func() error { waitErr = cmd.Wait(); return nil }, reap: func() error { return waitErr }, release: func() {}}, nil
 }
+
+func ownProcessTree(cmd *exec.Cmd) (*ownedCommand, error) { return ownProcess(cmd) }

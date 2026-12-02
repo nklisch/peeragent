@@ -123,16 +123,47 @@ func TestGeminiTurnRunsOverACP(t *testing.T) {
 	}
 }
 
+// overloaded is a busy stop as agy 1.5.21 streams and logs it.
+const (
+	overloaded    = "The model is overloaded. Please try again later."
+	overloadedLog = "transport error (Unavailable, HTTP 503): " + overloaded + ": UNAVAILABLE (code 503): " + overloaded
+)
+
 func TestGeminiTurnEndingInAnErrorIsNotASuccess(t *testing.T) {
-	cwd, _ := fakeAgyEnvironment(t, fakeagy.Script{Updates: []map[string]any{
-		fakeagy.Text("Reading the tree."), fakeagy.Tool("Read file"), fakeagy.Text("All done."),
-		fakeagy.Text("UNAVAILABLE (code 503): The model is overloaded. Please try again later."),
-	}})
-	res := geminiJob(t, cwd, "work")
-	if res.Status != result.StatusCapacity || res.FinalMessage != nil {
-		t.Fatalf("status=%s final=%q", res.Status, finalMessage(res))
+	for _, tc := range []struct {
+		name   string
+		script fakeagy.Script
+		status result.Status
+	}{
+		{"after a tool call", fakeagy.Script{Updates: []map[string]any{
+			fakeagy.Text("Reading the tree."), fakeagy.Tool("Read file"), fakeagy.Text("All done."),
+		}, Stop: overloaded, StopLog: overloadedLog}, result.StatusCapacity},
+		// The report follows the agent's words in chunks, as it streams.
+		{"split after words", fakeagy.Script{Updates: []map[string]any{fakeagy.Text("Let me look.")}, Stop: overloaded, StopLog: overloadedLog, SplitStop: true}, result.StatusCapacity},
+		// agy 1.5's other stops, in its own words: each is a stop, never a success.
+		{"low credits", fakeagy.Script{Stop: "Your AI credits balance is too low to continue."}, result.StatusUsageLimited},
+		{"verification", fakeagy.Script{Stop: "Verify your account to continue."}, result.StatusAuthRequired},
+		{"login", fakeagy.Script{Stop: "Login required"}, result.StatusAuthRequired},
+		{"broken conversation", fakeagy.Script{Stop: "messages.1.content.0.thinking.signature: Field required"}, result.StatusFailed},
+		// Negative control: the same words as the agent's own reply, with the
+		// usage a finished turn reports and nothing in agy's log, are a reply.
+		{"the agent's own words", fakeagy.Script{Reply: "\n⚠ " + overloaded + "\n"}, result.StatusSuccess},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd, _ := fakeAgyEnvironment(t, tc.script)
+			res := geminiJob(t, cwd, "work")
+			if res.Status != tc.status || (tc.status == result.StatusSuccess) != (res.FinalMessage != nil) {
+				t.Fatalf("status=%s final=%q summary=%q", res.Status, finalMessage(res), res.Summary)
+			}
+			if tc.status != result.StatusSuccess && strings.Contains(res.Summary, "Codex") {
+				t.Fatalf("a Gemini stop speaks of Codex: %q", res.Summary)
+			}
+		})
 	}
 }
+
+// thirdPartyQuota is the Opus quota stop agy 1.5.21 streamed in a real run.
+const thirdPartyQuota = "Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h22m24s."
 
 func TestGeminiQuotaStopNamesTheReset(t *testing.T) {
 	const quota = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m42s."
@@ -144,11 +175,11 @@ func TestGeminiQuotaStopNamesTheReset(t *testing.T) {
 	}{
 		{"in the reply", fakeagy.Script{StopReason: "refusal", Reply: quota}, result.StatusUsageLimited, 4*time.Minute + 42*time.Second},
 		// An Opus stop as agy 1.5.21 streams it: its own words, then end_turn.
-		{"as agy streams it", fakeagy.Script{Reply: "\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h22m24s.\n"}, result.StatusUsageLimited, 123*time.Hour + 22*time.Minute + 24*time.Second},
+		{"as agy streams it", fakeagy.Script{Stop: thirdPartyQuota, StopLog: "transport error (ResourceExhausted, HTTP 429): " + thirdPartyQuota + ": RESOURCE_EXHAUSTED (code 429): " + thirdPartyQuota}, result.StatusUsageLimited, 123*time.Hour + 22*time.Minute + 24*time.Second},
 		{"in the log", fakeagy.Script{StopReason: "refusal", Log: "E1201 agent executor error: Individual quota reached. Resets in 2h0m1s.\n"}, result.StatusUsageLimited, 2*time.Hour + time.Second},
 		{"nowhere", fakeagy.Script{StopReason: "refusal"}, result.StatusUsageLimited, time.Hour},
 		// Negative control: a 429 without a quota reason is the service being busy.
-		{"rate limit", fakeagy.Script{Reply: "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)."}, result.StatusCapacity, 0},
+		{"rate limit", fakeagy.Script{Stop: "Resource has been exhausted (e.g. check quota).", StopLog: "transport error (ResourceExhausted, HTTP 429): Resource has been exhausted (e.g. check quota).: RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)."}, result.StatusCapacity, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd, _ := fakeAgyEnvironment(t, tc.script)
@@ -213,7 +244,8 @@ func TestGeminiResumeUsesSessionResumeThenLoad(t *testing.T) {
 }
 
 func TestGeminiCancelReachesSessionCancel(t *testing.T) {
-	cwd, record := fakeAgyEnvironment(t, fakeagy.Script{HoldPrompt: true, Updates: []map[string]any{fakeagy.Text("Starting."), fakeagy.Tool("Run tests")}})
+	// A command the agent started holds agy's output; it ends with the job.
+	cwd, record := fakeAgyEnvironment(t, fakeagy.Script{HoldPrompt: true, Child: true, ChildHoldsOutput: true, Updates: []map[string]any{fakeagy.Text("Starting."), fakeagy.Tool("Run tests")}})
 	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "work")
 	id := launched.Metadata.JobID
 	store := jobs.NewStore(cwd)
@@ -242,6 +274,11 @@ func TestGeminiCancelReachesSessionCancel(t *testing.T) {
 		t.Fatalf("agy ran without its job identity: %q", entries[0].JobID)
 	}
 	assertAgentGone(t, entries[0].PID)
+	for _, entry := range entries {
+		if entry.ChildPID != 0 {
+			assertAgentGone(t, entry.ChildPID)
+		}
+	}
 
 	// The reply nobody read reaches the session's next prompt.
 	fakeagy.Use(t, cwd, fakeagy.Script{Reply: "resumed"})
@@ -258,5 +295,90 @@ func TestGeminiCancelReachesSessionCancel(t *testing.T) {
 	}
 	if !strings.Contains(string(prompt), "a reply for the running job") || !strings.Contains(string(prompt), "carry on") {
 		t.Fatalf("resumed prompt %s", prompt)
+	}
+}
+
+func TestGeminiResultsKeepAccountDataOut(t *testing.T) {
+	const (
+		address   = "marker.account@example.com"
+		token     = "ya29.MARKERtokenMARKERtoken0123456789"
+		challenge = "plt=MARKERchallenge"
+	)
+	stop := "Verify your account " + address + " to continue."
+	cwd, _ := fakeAgyEnvironment(t, fakeagy.Script{
+		Stop:    stop,
+		StopLog: `PERMISSION_DENIED (code 403): ` + stop + ` {"validation_url":"https://` + address + `@accounts.google.com/v3/signin/continue?` + challenge + `\u0026flowName=x"}`,
+		Stderr:  "I1201 server_oauth.go:221] applyAuthResult: email=" + address + "\nAuthorization: Bearer " + token + "\n",
+		Log:     "I1201 server_oauth.go:221] applyAuthResult: email=" + address + ", authMethod=consumer\n",
+	})
+	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "work")
+	res := cliResult(t, cwd, "--wait", launched.Metadata.JobID)
+	if res.Status != result.StatusAuthRequired {
+		t.Fatalf("status=%s summary=%q", res.Status, res.Summary)
+	}
+	text := runCLIOutput(t, cwd, "--text", "--result", launched.Metadata.JobID)
+	job, err := jobs.NewStore(cwd).Load(launched.Metadata.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := os.ReadFile(job.ResultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(res)
+	for _, shown := range []string{string(data), text, string(stored)} {
+		for _, secret := range []string{address, token, challenge, "MARKER"} {
+			if strings.Contains(shown, secret) {
+				t.Fatalf("a result shows %q:\n%s", secret, shown)
+			}
+		}
+	}
+	// The raw stream is kept, privately.
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(res.Metadata.LogPath)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("transcript %s: %v %v", res.Metadata.LogPath, info, err)
+		}
+	}
+}
+
+func TestGeminiOutputLimitResumesUnderGemini(t *testing.T) {
+	cwd, _ := fakeAgyEnvironment(t, fakeagy.Script{Reply: "partial", StopReason: "max_tokens"})
+	res := geminiJob(t, cwd, "work")
+	if res.Status != result.StatusOutputLimit || !strings.Contains(res.Summary, "peeragent --agent gemini --resume acp-session-1") || strings.Contains(res.Summary, "Codex") {
+		t.Fatalf("status=%s summary=%q", res.Status, res.Summary)
+	}
+}
+
+// A resumed prompt agy refused never reached the agent: the replies it
+// carried stay unread for the next one.
+func TestGeminiRefusedResumeKeepsUnreadReplies(t *testing.T) {
+	cwd, record := fakeAgyEnvironment(t, fakeagy.Script{HoldPrompt: true, Updates: []map[string]any{fakeagy.Text("Starting.")}})
+	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "work")
+	id := launched.Metadata.JobID
+	waitForObservation(t, cwd, id, "--status", func(res result.Result) bool { return res.Metadata.AgentSession == "acp-session-1" })
+	cliResultTell(t, cwd, id, "a reply nobody has read")
+	if cancelled := cliResult(t, cwd, "--cancel", id); cancelled.Status != result.StatusCancelled {
+		t.Fatalf("cancel: %#v", cancelled)
+	}
+
+	fakeagy.Use(t, cwd, fakeagy.Script{PromptError: &fakeagy.RPCError{Code: -32602, Message: "Invalid params"}})
+	refused := geminiJob(t, cwd, "--resume", "acp-session-1", "carry on")
+	if refused.Status == result.StatusSuccess {
+		t.Fatalf("refused prompt: %#v", refused)
+	}
+	fakeagy.Use(t, cwd, fakeagy.Script{Reply: "resumed"})
+	resumed := geminiJob(t, cwd, "--resume", "acp-session-1", "carry on")
+	if resumed.Status != result.StatusSuccess {
+		t.Fatalf("resume: status=%s summary=%q", resumed.Status, resumed.Summary)
+	}
+	var prompt []byte
+	for _, entry := range fakeagy.Read(t, record) {
+		if entry.Method == "session/prompt" {
+			prompt = entry.Params
+		}
+	}
+	if !strings.Contains(string(prompt), "a reply nobody has read") {
+		t.Fatalf("the reply was lost: %s", prompt)
 	}
 }

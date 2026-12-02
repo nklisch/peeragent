@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/executil"
 )
 
 // rpcError is a JSON-RPC error object.
@@ -42,13 +45,27 @@ type rpcMessage struct {
 
 var errAgentGone = errors.New("Antigravity's ACP server stopped answering")
 
+// silentError says agy sent nothing at all while a request waited.
+type silentError struct {
+	method string
+	quiet  time.Duration
+}
+
+func (e *silentError) Error() string {
+	return fmt.Sprintf("Antigravity sent nothing for %s while %s waited; it was stopped", e.quiet, e.method)
+}
+
 // acpConn is the client side of ACP over the agent's standard streams. Lines
 // arrive on one goroutine (handleLine) in order, so every update a response
-// follows has been handled before that response is delivered.
+// follows has been handled before that response is delivered. Every write is
+// queued (send never blocks), so the reading goroutine answers the agent's
+// requests without waiting on the agent to read.
 type acpConn struct {
-	writeLine func([]byte) error
-	// closed is closed when the agent's output ends.
-	closed <-chan struct{}
+	send func([]byte) error
+	// gone is closed when the agent can say nothing more.
+	gone <-chan struct{}
+	// activity is signalled for every message the agent sends.
+	activity chan struct{}
 	// onUpdate handles session/update notifications.
 	onUpdate func(params json.RawMessage)
 	// onRequest answers a request from the agent; a nil error with a nil
@@ -60,10 +77,22 @@ type acpConn struct {
 	pending map[int64]chan rpcMessage
 }
 
+// connect starts reading proc's stdout into a new connection. The connection
+// is complete before the first line is read.
+func connect(proc *executil.Interactive, onUpdate func(json.RawMessage), onRequest func(string, json.RawMessage) (any, *rpcError)) *acpConn {
+	conn := &acpConn{send: proc.Send, gone: proc.Gone(), activity: make(chan struct{}, 1), onUpdate: onUpdate, onRequest: onRequest}
+	proc.Read(conn.handleLine)
+	return conn
+}
+
 func (c *acpConn) handleLine(line []byte) {
 	var msg rpcMessage
 	if json.Unmarshal(line, &msg) != nil {
 		return
+	}
+	select {
+	case c.activity <- struct{}{}:
+	default:
 	}
 	hasID := len(msg.ID) > 0 && string(msg.ID) != "null"
 	switch {
@@ -97,11 +126,11 @@ func (c *acpConn) respond(id json.RawMessage, result any, rerr *rpcError) {
 		msg["result"] = result
 	}
 	if data, err := json.Marshal(msg); err == nil {
-		_ = c.writeLine(data)
+		_ = c.send(data)
 	}
 }
 
-// start sends a request and returns the channel its response arrives on.
+// start queues a request and returns the channel its response arrives on.
 func (c *acpConn) start(method string, params any) (int64, <-chan rpcMessage, error) {
 	reply := make(chan rpcMessage, 1)
 	c.mu.Lock()
@@ -114,7 +143,7 @@ func (c *acpConn) start(method string, params any) (int64, <-chan rpcMessage, er
 	c.mu.Unlock()
 	data, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err == nil {
-		err = c.writeLine(data)
+		err = c.send(data)
 	}
 	if err != nil {
 		c.forget(id)
@@ -130,26 +159,36 @@ func (c *acpConn) forget(id int64) {
 }
 
 // call sends a request and decodes its result into result (when non-nil). A
-// JSON-RPC error comes back as *rpcError.
-func (c *acpConn) call(ctx context.Context, method string, params any, result any) error {
+// JSON-RPC error comes back as *rpcError. When the agent sends nothing at all
+// for quiet, the call fails with *silentError.
+func (c *acpConn) call(ctx context.Context, method string, params any, result any, quiet time.Duration) error {
 	id, reply, err := c.start(method, params)
 	if err != nil {
 		return err
 	}
-	select {
-	case msg := <-reply:
-		return decodeReply(msg, result)
-	case <-ctx.Done():
-		c.forget(id)
-		return ctx.Err()
-	case <-c.closed:
-		// A response handled just before the output ended is still delivered.
+	timer := time.NewTimer(quiet)
+	defer timer.Stop()
+	for {
 		select {
 		case msg := <-reply:
 			return decodeReply(msg, result)
-		default:
+		case <-ctx.Done():
 			c.forget(id)
-			return errAgentGone
+			return ctx.Err()
+		case <-c.gone:
+			// A response handled just before the output ended is still delivered.
+			select {
+			case msg := <-reply:
+				return decodeReply(msg, result)
+			default:
+				c.forget(id)
+				return errAgentGone
+			}
+		case <-c.activity:
+			timer.Reset(quiet)
+		case <-timer.C:
+			c.forget(id)
+			return &silentError{method: method, quiet: quiet}
 		}
 	}
 }
@@ -169,5 +208,5 @@ func (c *acpConn) notify(method string, params any) error {
 	if err != nil {
 		return err
 	}
-	return c.writeLine(data)
+	return c.send(data)
 }

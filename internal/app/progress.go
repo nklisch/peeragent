@@ -88,13 +88,13 @@ func enrichJobResult(res *result.Result, job jobs.Job) error {
 	res.Metadata.MessagePath = job.MessagePath
 	res.Metadata.FinalReceived = job.FinalReceived
 	if res.Status == result.StatusCapacity {
-		res.Summary = result.CapacitySummary(res.Metadata.AgentSession)
+		res.Summary = result.CapacitySummary(job.Spec.Agent, res.Metadata.AgentSession)
 	}
 	if res.Status == result.StatusOutputLimit {
-		res.Summary = result.OutputLimitSummary(res.Metadata.AgentSession)
+		res.Summary = result.OutputLimitSummary(job.Spec.Agent, res.Metadata.AgentSession)
 	}
 	if (res.Status == result.StatusAuthRequired || res.Status == result.StatusInterrupted) && res.Metadata.UsageScope == "" {
-		res.Summary = result.RecoverySummary(res.Status, res.Metadata.AgentSession)
+		res.Summary = result.RecoverySummary(job.Spec.Agent, res.Status, res.Metadata.AgentSession)
 	}
 	// A running job's message file holds its final message once the target
 	// reported completion; terminal results carry their own final message.
