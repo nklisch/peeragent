@@ -81,10 +81,17 @@ type Script struct {
 	PromptDelayMS int `json:"prompt_delay_ms,omitempty"`
 	// EarlyRequest asks the client a permission before reading anything.
 	EarlyRequest bool `json:"early_request,omitempty"`
+	// Shell runs in agy's folder at the prompt, before the turn's updates, as
+	// an agent's command would (sh -c).
+	Shell string `json:"shell,omitempty"`
 	// LoginEmail is the Google account a --login names in its log, as agy
 	// 1.5.21 does ("applyAuthResult: email=...").
 	LoginEmail string `json:"login_email,omitempty"`
 }
+
+// LoginSentinel is a credential the fake's --login prints, which nobody may
+// see.
+const LoginSentinel = "ya29.FAKESENTINELcredential0123456789"
 
 // LoginLink is the link the fake's --login prints.
 const LoginLink = "https://accounts.google.com/o/oauth2/auth?client_id=fake&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s"
@@ -107,6 +114,10 @@ type Entry struct {
 	// the fake's own request.
 	ChildPID int             `json:"child_pid,omitempty"`
 	Answer   json.RawMessage `json:"answer,omitempty"`
+	// APIKey and AutoUpdateOff are the start's GEMINI_API_KEY and
+	// AGY_CLI_DISABLE_AUTO_UPDATE.
+	APIKey        string `json:"api_key,omitempty"`
+	AutoUpdateOff string `json:"auto_update_off,omitempty"`
 }
 
 // Text is an agent_message_chunk update.
@@ -304,7 +315,8 @@ func (s *server) update(update map[string]any) {
 }
 
 func startEntry() Entry {
-	return Entry{PID: os.Getpid(), Args: os.Args[1:], JobID: os.Getenv("PEERAGENT_JOB_ID"), SSHConnection: os.Getenv("SSH_CONNECTION"), Display: os.Getenv("DISPLAY")}
+	return Entry{PID: os.Getpid(), Args: os.Args[1:], JobID: os.Getenv("PEERAGENT_JOB_ID"), SSHConnection: os.Getenv("SSH_CONNECTION"), Display: os.Getenv("DISPLAY"),
+		APIKey: os.Getenv("GEMINI_API_KEY"), AutoUpdateOff: os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE")}
 }
 
 // login is `agy acp --login`: it prints Google's link, waits for the code on
@@ -318,6 +330,9 @@ func login(script Script, dir string) {
 	fmt.Print("Enter the authorization code: ")
 	code, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	code = strings.TrimSpace(code)
+	// What a careless agy might print: the code it read, and a credential.
+	fmt.Println("Received code " + code)
+	fmt.Fprintln(os.Stderr, "access_token: "+LoginSentinel)
 	if code == "" || script.LoginCode != "" && code != script.LoginCode {
 		fmt.Fprintln(os.Stderr, "Failed to authenticate: invalid authorization code")
 		os.Exit(1)
@@ -453,6 +468,11 @@ func (s *server) handle(id json.RawMessage, method string, params json.RawMessag
 		s.current[p.ConfigID] = p.Value
 		s.answer(id, map[string]any{"configOptions": s.configOptions()}, nil)
 	case "session/prompt":
+		if s.script.Shell != "" {
+			cmd := exec.Command("sh", "-c", s.script.Shell)
+			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+			_ = cmd.Run()
+		}
 		if s.script.Child {
 			s.startChild()
 		}

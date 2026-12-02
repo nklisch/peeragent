@@ -126,7 +126,10 @@ meets one account's quota continues on the next account by itself, and
 `metadata.account` names the account that served it. It ends `usage_limited`
 only when every account is spent for that model (`metadata.usage_scope:
 "pool"`, `usage_resets_at` the first account's return). `--account NAME` pins
-a job to one account (`usage_scope: "account"` when it has no room).
+a job to one account (`usage_scope: "account"` when it has no room). A
+`--resume` whose session's account is spent, and whose first task peeragent no
+longer has, also ends `usage_scope: "account"`: resume it after
+`usage_resets_at`, or start a new job with the whole task.
 
 No other Gemini models are accepted. `agy` runs as its ACP server (`agy acp`,
 1.5.15 or later) with the prompt over stdin, so session IDs and live progress

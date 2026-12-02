@@ -66,7 +66,9 @@ func (s *Service) JobStatus(ctx context.Context, raw JobRequest) (res result.Res
 		}
 		if exists {
 			res.Failure = stored.Failure
-			if job.Status == jobs.StatusFailed || job.Status == jobs.StatusUsageLimited {
+			// An account pool's stop keeps its own words: the accounts and
+			// what to run.
+			if job.Status == jobs.StatusFailed || job.Status == jobs.StatusUsageLimited || stored.Metadata.UsageScope != "" {
 				res.Summary = stored.Summary
 			}
 			res.FailureReason = stored.FailureReason

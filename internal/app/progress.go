@@ -90,7 +90,7 @@ func enrichJobResult(res *result.Result, job jobs.Job) error {
 	}
 	res.Metadata.MessagePath = job.MessagePath
 	res.Metadata.FinalReceived = job.FinalReceived
-	if res.Status == result.StatusCapacity {
+	if res.Status == result.StatusCapacity && res.Metadata.UsageScope == "" {
 		res.Summary = result.CapacitySummary(job.Spec.Agent, res.Metadata.AgentSession)
 	}
 	if res.Status == result.StatusOutputLimit {

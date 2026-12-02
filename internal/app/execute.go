@@ -101,6 +101,10 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 	if execResult.CapacityExhausted {
 		status = result.StatusCapacity
 		summary = result.CapacitySummary(delegation.Agent, agentSession(delegation, execResult))
+		if execResult.UsageScope != "" {
+			// The account pool's own words name the accounts and what to run.
+			summary = "stopped: " + string(status) + "; " + execResult.FailureMessage
+		}
 		if execResult.ExitCode == 0 {
 			execResult.ExitCode = 1
 		}
@@ -134,7 +138,8 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 		status = result.StatusUsageLimited
 		summary = result.UsageLimitSummary(execResult.FailureMessage)
 		if execResult.UsageResetsIn > 0 {
-			at := time.Now().UTC().Add(execResult.UsageResetsIn).Truncate(time.Second)
+			// Rounded up: a caller waking at the second named finds the hold gone.
+			at := time.Now().UTC().Add(execResult.UsageResetsIn + time.Second - 1).Truncate(time.Second)
 			usageResetsAt = &at
 			summary += "; resets at " + at.Format(time.RFC3339)
 		}

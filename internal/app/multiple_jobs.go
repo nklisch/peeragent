@@ -85,6 +85,7 @@ func (s *Service) jobStatuses(ctx context.Context, requests []JobRequest, skipMi
 			return nil, fmt.Errorf("read job %s progress: %w", job.ID, err)
 		}
 		summary, failure, failureReason := "", "", ""
+		poolStop := false
 		var finishedAt *time.Time
 		if jobs.IsTerminalStatus(job.Status) {
 			finishedAt = &job.UpdatedAt
@@ -95,18 +96,20 @@ func (s *Service) jobStatuses(ctx context.Context, requests []JobRequest, skipMi
 			if exists {
 				failure, summary = stored.Failure, stored.Summary
 				failureReason = stored.FailureReason
+				poolStop = stored.Metadata.UsageScope != ""
 				if stored.Metadata.FinishedAt != nil {
 					finishedAt = stored.Metadata.FinishedAt
 				}
 			}
 		}
-		if job.Status == jobs.StatusCapacity {
+		switch {
+		case poolStop:
+			// An account pool's stop keeps its own words.
+		case job.Status == jobs.StatusCapacity:
 			summary = result.CapacitySummary(job.Spec.Agent, job.Session())
-		}
-		if job.Status == jobs.StatusOutputLimit {
+		case job.Status == jobs.StatusOutputLimit:
 			summary = result.OutputLimitSummary(job.Spec.Agent, job.Session())
-		}
-		if job.Status == jobs.StatusAuthRequired || job.Status == jobs.StatusInterrupted {
+		case job.Status == jobs.StatusAuthRequired || job.Status == jobs.StatusInterrupted:
 			summary = result.RecoverySummary(job.Spec.Agent, ResultStatusFromJob(string(job.Status)), job.Session())
 		}
 		mailbox, err := jobs.MailboxSnapshot(ctx, jobs.NewStore(req.CWD), job.ID)

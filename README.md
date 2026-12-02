@@ -339,10 +339,13 @@ Opus) goes to that group's one active account while it has room, so the prompt
 cache stays warm; when it is spent the group moves to the account whose quota
 is known to reset soonest, then by priority. A job that meets an account's
 quota continues on the next account under the same job id (with the same prompt
-before any work, otherwise in a fresh conversation told to read the working
-tree's changes), and ends `usage_limited` with `metadata.usage_scope: "pool"`
-only when every account is spent for its model. `metadata.account` names the
-account that served it and `metadata.attempts` lists each attempt.
+before any work, otherwise in a fresh conversation told where the work began
+and what to check before repeating anything), and ends `usage_limited` with
+`metadata.usage_scope: "pool"` only when every account is spent for its model.
+A resumed session goes back to the account it was opened on
+(`metadata.session_account`); it continues elsewhere only when its first task
+is still on disk, and otherwise waits for that account. `metadata.account`
+names the account that served it and `metadata.attempts` lists each attempt.
 `--account NAME` pins a job to one account. `peeragent agy-pool login NAME`
 signs an account in again, `test NAME` checks it without spending quota, and
 `enable`, `disable`, `priority NAME N` and `remove NAME --yes` (which deletes

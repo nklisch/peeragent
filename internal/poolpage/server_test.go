@@ -306,7 +306,7 @@ func mixedPool(t *testing.T, store agypool.Store, now time.Time) {
 			{Name: "c", Priority: 2, Enabled: true, Automatic: true},
 		}
 		st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
-		*st, _ = agypool.Observe(*st, "b", "gemini-4-neon", gemini.Outcome{Kind: gemini.KindQuota, ResetsAt: now.Add(2 * time.Hour), QuotaGroup: gemini.QuotaGroupGemini, Message: "Individual quota reached. Resets in 2h0m0s.", ResetNamed: true}, "", now)
+		*st, _ = agypool.Observe(*st, "b", "gemini-4-neon", gemini.Outcome{Kind: gemini.KindQuota, ResetsAt: now.Add(2 * time.Hour), QuotaGroup: gemini.QuotaGroupGemini, Message: "Individual quota reached. Resets in 2h0m0s.", ResetFrom: gemini.ResetFromStop}, "", now)
 		*st, _ = agypool.Observe(*st, "b", "claude-opus-5-5", gemini.Outcome{Kind: gemini.KindBusy, RetryDelay: 3 * time.Minute, Message: "busy (429)"}, "", now)
 		*st, _ = agypool.Observe(*st, "c", "", gemini.Outcome{Kind: gemini.KindSignIn, Message: "sign-in rejected (401)"}, "", now)
 		// b ran out of Gemini quota an hour ago; the reset before was 6

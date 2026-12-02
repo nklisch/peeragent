@@ -124,6 +124,10 @@ func compareNext(st State, group string, a, b Account, now time.Time) int {
 	return strings.Compare(a.Name, b.Name)
 }
 
+// ceilSecond rounds a time up to the second it is shown in: a caller waking
+// at the time a refusal names finds the hold gone.
+func ceilSecond(at time.Time) time.Time { return at.Add(time.Second - 1).Truncate(time.Second) }
+
 func sameReset(a, b time.Time) bool {
 	gap := a.Sub(b)
 	return gap < resetSameWithin && gap > -resetSameWithin
@@ -192,9 +196,9 @@ func refusal(st State, accounts []Account, group string, now time.Time, scope st
 	}
 	if len(signIn) == 0 && len(rest) == 0 {
 		at, first := firstBack(st, spent, group, now)
-		message := fmt.Sprintf("every account in the pool is spent for %s; the first back is %s at %s", GroupLabel(group), first, at.Format(time.RFC3339))
+		message := fmt.Sprintf("every account in the pool is spent for %s; the first back is %s at %s", GroupLabel(group), first, ceilSecond(at).Format(time.RFC3339))
 		if pinned {
-			message = fmt.Sprintf("account %s is spent for %s until %s", first, GroupLabel(group), at.Format(time.RFC3339))
+			message = fmt.Sprintf("account %s is spent for %s until %s", first, GroupLabel(group), ceilSecond(at).Format(time.RFC3339))
 		}
 		if stop := st.account(first).Groups[group].Stop; stop != "" {
 			message += " (" + stop + ")"
@@ -229,7 +233,7 @@ func refusal(st State, accounts []Account, group string, now time.Time, scope st
 	}
 	message := fmt.Sprintf("the accounts with room for %s were already tried in this job (%s); start it again", GroupLabel(group), names(rest))
 	if len(cooling) > 0 {
-		message = fmt.Sprintf("Antigravity is turning away %s for a while, until %s", strings.Join(cooling, ", "), until.Format(time.RFC3339))
+		message = fmt.Sprintf("Antigravity is turning away %s for a while, until %s", strings.Join(cooling, ", "), ceilSecond(until).Format(time.RFC3339))
 	}
 	if len(signIn) > 0 {
 		message += fmt.Sprintf("; %s needs signing in (`peeragent agy-pool login %s`)", names(signIn), signIn[0].Name)

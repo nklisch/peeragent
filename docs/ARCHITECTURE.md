@@ -315,21 +315,30 @@ quota group's active account and the resets each account was told) and
 Gemini models; all non-Google models) has one active account that every job of
 the group takes while it has room, so the provider's prompt cache stays warm;
 when it stops being a candidate the group moves to the account whose known
-reset is soonest, resets the pool was told being carried forward by the period
-two of them show, then priority, then least recently used. Nothing runs between
+reset is soonest, resets agy named being carried forward only by a period three
+of them show, then priority, then least recently used. `pool.json` is the
+commit point of every update: `state.json` is written first, so an account the
+config names has its state, and readers take the lock for one consistent view.
+Stops of parallel jobs merge by keeping the later live deadline. Nothing runs between
 jobs: the worker asks the pool for an account before each attempt, under the
 lock, and names it in the job record and index entry in the same step; running
-jobs per account and a session's account are read back from the job index, so
-there is no lease table. The Gemini runner owns the failover loop through a
+jobs per account are read back from the job index, so there is no lease table.
+A session's account is the one agy opened it on, recorded with the session in
+the job record, the index and the result, apart from the account an attempt
+runs on. The Gemini runner owns the failover loop through a
 small accounts port the pool implements: a quota, sign-in or capacity stop
 records its state change and moves the job to the next account, with the same
 prompt when the stop came before any work and otherwise in a fresh conversation
-told that an earlier one's work is in the working tree. The pool learns about
+whose prompt opens with what to check before repeating anything (the revision
+the work began at, steps outside the tree, the job's messages, the earlier
+conversation's last words). A resumed session whose first task is not on disk
+is never continued blind: it waits for its own account. The pool learns about
 quota only from its own jobs' stops; it calls no Google API and never opens
 agy's credential. The account commands (add, sign in, test, enable, priority,
 remove) live in the store, so the terminal and the page run the same code; a
-sign-in takes agy's input from a reader, the terminal's or a pipe the page
-writes the pasted code to. Whichever process records a notable event (every
+sign-in reads the code once Google's link is out, from the terminal (without
+echo) or a pipe the page writes to, and passes it to agy through a pipe of its
+own; agy's own output is never shown. Whichever process records a notable event (every
 account spent for a group, an account needing sign-in) tells the desktop once,
 reading the recent events to skip one already told.
 

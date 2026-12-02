@@ -403,3 +403,20 @@ func TestCreatedJobsRecordMessagingSupport(t *testing.T) {
 		}
 	}
 }
+
+// A holder that died between creating the lock file and writing its identity
+// leaves it empty; while the guard is held, that file is recovered.
+func TestAnEmptyLockFileIsRecovered(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "pool.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	started := time.Now()
+	if err := WithFileLock(lock, func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("lock: %v ran %v", err, ran)
+	}
+	if took := time.Since(started); took > 3*time.Second {
+		t.Fatalf("recovery took %s", took)
+	}
+}

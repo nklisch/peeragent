@@ -178,7 +178,11 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 		case "needs_sign_in":
 			flags = append(flags, "needs sign-in: peeragent agy-pool login "+account.Name)
 		case "needs_verification":
-			flags = append(flags, "Google asks to verify it at "+account.VerificationURL+", then peeragent agy-pool login "+account.Name)
+			step := "Google asks to verify it"
+			if account.VerificationURL != "" {
+				step += " at " + account.VerificationURL
+			}
+			flags = append(flags, step+", then peeragent agy-pool login "+account.Name)
 		default:
 			flags = append(flags, "signed in")
 		}

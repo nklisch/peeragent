@@ -268,10 +268,13 @@ cause rather than being overwritten by an interim message. `--result`, `--wait` 
 details, so it adds no separate section.
 
 A Gemini job on the account pool adds `metadata.account` (the account that
-served its last attempt), `metadata.attempts` (each attempt's `account`,
-`agent_session`, `outcome`, `message`, `before_work`, `resets_at`, `started_at`
-and `finished_at`) and, on a stop the pool decided, `metadata.usage_scope`
-(`pool` or `account`). A running job's `--status` shows the account it is on.
+served its last attempt), `metadata.session_account` (the account
+`metadata.agent_session` was opened on, where a `--resume` goes),
+`metadata.attempts` (each attempt's `account`, `agent_session`, `outcome`,
+`message`, `before_work`, `resets_at`, `started_at` and `finished_at`) and, on a
+stop the pool decided, `metadata.usage_scope` (`pool` or `account`), with the
+pool's own words in `summary`. A running job's `--status` shows the account it
+is on. `usage_resets_at` is rounded up to the second.
 
 When available, `metadata.agent_session` contains the target-agent session id
 that can be passed back with `--resume`. Every CLI launch, including blocking
@@ -456,6 +459,9 @@ agy acp --gemini-dir <pool>/accounts/<name> --app-data-dir antigravity-acp \
 
 `SSH_CONNECTION` is what makes agy 1.5.21 keep a Google sign-in in the folder;
 without it agy uses the desktop's keyring account whatever `--gemini-dir` says.
+Every start on a pool account also sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` and
+drops `GEMINI_API_KEY`, `GOOGLE_API_KEY` and `GOOGLE_APPLICATION_CREDENTIALS`,
+which would take precedence over the account's sign-in.
 
 ## Antigravity Account Pool
 
@@ -480,9 +486,12 @@ does a resumed session with no pool account in its job history.
   only the account. `login NAME` signs an account in again. Sign-in runs
   `agy acp --gemini-dir DIR --app-data-dir antigravity-acp --login` with
   `SSH_CONNECTION` set and no display: peeragent prints Google's link, opens
-  it in the browser unless `--no-browser` or there is no display, and agy reads
-  the code that page shows from the terminal. A finished sign-in clears the
-  account's sign-in and verification flags and runs `test`.
+  it in the browser unless `--no-browser` or there is no display, reads the
+  code that page shows (without echo from a terminal) and passes it to agy
+  through a pipe. agy's own output is never shown: it can carry the code or a
+  credential. A finished sign-in clears the account's sign-in and verification
+  flags and runs `test`. An account enters `pool.json` together with its
+  state, and `status` reads both from one update.
 - `test NAME` starts agy on the account and opens a session without a prompt,
   proving the sign-in without spending quota; exit `1` when it is not signed in.
 - `status [--json]` shows each quota group's active account and how many
@@ -541,19 +550,32 @@ group, every non-Google model (Opus) the other. Each group has one active
 account that every job of the group takes while it is a candidate, parallel
 jobs included; a resumed session takes its own account first. Otherwise the
 group moves to the account whose known reset for the group is soonest (resets
-told by earlier stops, carried forward by the period two of them show; unknown
-last), then lower priority, then least recently used, then name. The choice
-and the write that names the job's account happen under `pool.lock`.
+agy named in earlier stops, or in its diagnostics of them, never the one-hour
+default; once passed, carried forward only by the period three of them show
+with equal gaps; unknown last; resets within five minutes count as one), then
+lower priority, then least recently used, then name. The choice and the write
+that names the job's account happen under `pool.lock`.
 
 How an attempt ended changes the pool: a quota stop holds the account's group
 until its reset; `Authentication required` or a 401 marks it for sign-in, and
 Google's verification for verifying, until `login`; a busy stop cools it for
 its retry delay up to 30 minutes, or 30 seconds doubling with each busy stop in
-a row up to 30 minutes, and a success clears the streak. After a quota,
-sign-in or busy stop the job continues on the next account under the same job
-id: with the same prompt when the stop came before any tool call or agent text,
-otherwise in a fresh conversation whose prompt adds that an earlier
-conversation's work is in the working tree. A saved conversation agy can no
+a row up to 30 minutes, and a success clears the streak. Stops of jobs running
+together arrive in any order: a hold or cooldown that ends later stands, with
+its own reason. After a quota, sign-in or busy stop the job continues on the
+next account under the same job id: with the same prompt when the stop came
+before any tool call or agent text, otherwise in a fresh conversation whose
+prompt opens with what to check first: the revision the work began at (`git
+log --oneline REV..HEAD`, then `git status`, `git diff --staged`, `git diff`),
+any step outside the working tree that may already have happened, the job's
+messages (`peeragent messages JOB`) and the earlier conversation's last words,
+then the task. A resumed session continues elsewhere only when its first job's
+task is still on disk, which the fresh conversation is given before the new
+instruction; otherwise the job waits for the session's own account and stops
+`usage_limited` with `usage_scope: "account"`, resumable once it has room. A
+session belongs to the account agy opened it on, kept through the job index and
+archived results, so a resume from a replacement worktree finds it; a job agy
+never opened the session in changes nothing. A saved conversation agy can no
 longer send gets one fresh conversation on the same account. Each account is
 tried at most once a job; with none left the job stops as `usage_limited`,
 `auth_required` or `capacity_exhausted` above.

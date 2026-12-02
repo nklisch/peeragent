@@ -133,3 +133,46 @@ func TestPrepareMakesThePrivateFolderAndLinksTheUserConfig(t *testing.T) {
 		t.Fatal("an account name left the pool")
 	}
 }
+
+// pool.json is the commit point: an account it names has its state already,
+// and an update that fails leaves no half-added account to run on.
+func TestAnAccountIsCommittedWithItsState(t *testing.T) {
+	store := Store{Root: t.TempDir()}
+	signedOut := gemini.Outcome{Kind: gemini.KindSignIn, Message: "Authentication required"}
+	add := func(name string) error {
+		return store.Update(t0, func(cfg *Config, st *State) ([]Event, error) {
+			cfg.Accounts = append(cfg.Accounts, Account{Name: name, Enabled: true, Automatic: true})
+			*st, _ = Observe(*st, name, "", signedOut, "", t0)
+			return nil, nil
+		})
+	}
+	for _, failing := range []string{"pool.json.tmp", "state.json.tmp"} {
+		blocker := filepath.Join(store.Root, failing)
+		// A folder with a file in it, where the write puts its temporary file.
+		if err := os.MkdirAll(filepath.Join(blocker, "keep"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := add("x"); err == nil {
+			t.Fatalf("%s: the update succeeded", failing)
+		}
+		if err := os.RemoveAll(blocker); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, _, err := store.Load(); err != nil || cfg.Has("x") {
+			t.Fatalf("%s: x was added without its state: %+v %v", failing, cfg, err)
+		}
+		// The next update drops state left for an account the pool lacks.
+		if err := store.Update(t0, func(*Config, *State) ([]Event, error) { return nil, nil }); err != nil {
+			t.Fatal(err)
+		}
+		if _, st, _ := store.Load(); len(st.Accounts) != 0 {
+			t.Fatalf("%s: stray state %+v", failing, st.Accounts)
+		}
+	}
+	if err := add("x"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, st, _ := store.Load(); !cfg.Has("x") || st.Accounts["x"].NeedsSignIn.IsZero() {
+		t.Fatalf("committed without its sign-in block: %+v %+v", cfg, st)
+	}
+}
