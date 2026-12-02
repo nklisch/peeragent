@@ -101,13 +101,13 @@ func (s *Service) jobStatuses(ctx context.Context, requests []JobRequest, skipMi
 			}
 		}
 		if job.Status == jobs.StatusCapacity {
-			summary = result.CapacitySummary(job.Session())
+			summary = result.CapacitySummary(job.Spec.Agent, job.Session())
 		}
 		if job.Status == jobs.StatusOutputLimit {
-			summary = result.OutputLimitSummary(job.Session())
+			summary = result.OutputLimitSummary(job.Spec.Agent, job.Session())
 		}
 		if job.Status == jobs.StatusAuthRequired || job.Status == jobs.StatusInterrupted {
-			summary = result.RecoverySummary(ResultStatusFromJob(string(job.Status)), job.Session())
+			summary = result.RecoverySummary(job.Spec.Agent, ResultStatusFromJob(string(job.Status)), job.Session())
 		}
 		mailbox, err := jobs.MailboxSnapshot(ctx, jobs.NewStore(req.CWD), job.ID)
 		if err != nil {

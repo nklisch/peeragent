@@ -80,14 +80,9 @@ type PoolOptions struct {
 }
 
 // ResetNamed reports whether a quota stop's own words named its reset, as
-// against the hold peeragent assumes when agy names none.
-func ResetNamed(outcome Outcome) bool {
-	if outcome.Kind != KindQuota {
-		return false
-	}
-	_, named := resetAt(outcome.Message, time.Now())
-	return named
-}
+// against a reset read only from agy's log or stderr, or the hold peeragent
+// assumes when agy names none.
+func ResetNamed(outcome Outcome) bool { return outcome.Kind == KindQuota && outcome.ResetNamed }
 
 // ContinuationPrompt is the prompt a job continues with on another account.
 func ContinuationPrompt(prompt string) string { return prompt + "\n\n" + continuationNote }

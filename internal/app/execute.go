@@ -87,6 +87,11 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 	} else if execResult.ExitCode != 0 {
 		status = result.StatusFailed
 		summary = fmt.Sprintf("%s exited with non-zero status %d", agentDisplayName(delegation), execResult.ExitCode)
+		// agy's exit status says nothing of a turn that failed; the runner's
+		// verdict does.
+		if delegation.Agent == string(agent.GeminiID) && execResult.FailureMessage != "" {
+			summary = execResult.FailureMessage
+		}
 	}
 
 	if status == result.StatusSuccess && strings.TrimSpace(execResult.Stdout) != "" {
@@ -95,14 +100,14 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 
 	if execResult.CapacityExhausted {
 		status = result.StatusCapacity
-		summary = result.CapacitySummary(agentSession(delegation, execResult))
+		summary = result.CapacitySummary(delegation.Agent, agentSession(delegation, execResult))
 		if execResult.ExitCode == 0 {
 			execResult.ExitCode = 1
 		}
 	}
 	if execResult.OutputLimit {
 		status = result.StatusOutputLimit
-		summary = result.OutputLimitSummary(agentSession(delegation, execResult))
+		summary = result.OutputLimitSummary(delegation.Agent, agentSession(delegation, execResult))
 		if execResult.ExitCode == 0 {
 			execResult.ExitCode = 1
 		}
@@ -112,7 +117,7 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 		if execResult.AuthRequired {
 			status = result.StatusAuthRequired
 		}
-		summary = result.RecoverySummary(status, agentSession(delegation, execResult))
+		summary = result.RecoverySummary(delegation.Agent, status, agentSession(delegation, execResult))
 		if execResult.UsageScope != "" {
 			summary = "stopped: " + string(status) + "; " + execResult.FailureMessage
 		}

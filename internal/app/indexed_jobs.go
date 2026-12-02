@@ -166,7 +166,7 @@ func indexedJobStatus(entry jobs.IndexedJob) result.JobStatus {
 func reconcileIndexedWorker(entry jobs.IndexedJob) jobs.IndexedJob {
 	if entry.Status == jobs.StatusRunning && entry.Worker != nil && entry.Worker.Gone() {
 		entry.Status = jobs.StatusInterrupted
-		entry.Summary = result.RecoverySummary(result.StatusInterrupted, entry.AgentSession)
+		entry.Summary = result.RecoverySummary(entry.Agent, result.StatusInterrupted, entry.AgentSession)
 		entry.ExitCode = 1
 		entry.StopReason = "worker_interrupted"
 	}

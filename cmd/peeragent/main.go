@@ -681,7 +681,9 @@ func writeExecutionLog(req input.Request, execResult executil.Result, logPath st
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return "", err
 	}
-	if err := jobs.AtomicWriteFile(logPath, []byte(content+"\n"), 0o644); err != nil {
+	// The raw stream holds tool payloads (files read, commands run): it is
+	// private, as the job's prompt is not.
+	if err := jobs.AtomicWriteFile(logPath, []byte(content+"\n"), 0o600); err != nil {
 		return "", err
 	}
 	return logPath, nil

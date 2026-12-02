@@ -81,13 +81,13 @@ func TestWorkerExitPreservesTerminalWinner(t *testing.T) {
 			}
 			want := result.Result{Status: status, Summary: "original terminal result", Metadata: result.Metadata{JobID: job.ID, CWD: cwd, AgentSession: "same", ExitCode: 7}}
 			if status == result.StatusCapacity {
-				want.Summary = result.CapacitySummary("same")
+				want.Summary = result.CapacitySummary("codex", "same")
 			}
 			if status == result.StatusOutputLimit {
-				want.Summary = result.OutputLimitSummary("same")
+				want.Summary = result.OutputLimitSummary("codex", "same")
 			}
 			if status == result.StatusAuthRequired || status == result.StatusInterrupted {
-				want.Summary = result.RecoverySummary(status, "same")
+				want.Summary = result.RecoverySummary("codex", status, "same")
 			}
 			if err := FinishJob(store, job, want); err != nil {
 				t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,7 +49,9 @@ type Attempt struct {
 	// BeforeWork says the attempt streamed no tool call and no agent text
 	// besides the error itself: the same prompt can start again elsewhere.
 	BeforeWork bool
-	// TurnStarted says the prompt reached a session.
+	// TurnStarted says agy took the prompt: it streamed the turn's first
+	// update, or answered the prompt with a stop reason. A prompt agy refused,
+	// never read, or died before answering did not start a turn.
 	TurnStarted bool
 	// Message is the final message on success, else the agent's last words.
 	Message string
@@ -61,16 +64,48 @@ type Attempt struct {
 // the agent awaited still ran, and closing agy would cut the job short.
 var minimumVersion = [3]int{1, 5, 15}
 
-const (
-	// finishGrace is how long agy gets to shut down after its stdin closes,
+// limits bound every wait on agy. All are starting values.
+var limits = struct {
+	// finish is how long agy gets to shut down after its stdin closes,
 	// saving the conversation, before its group is stopped.
-	finishGrace = 30 * time.Second
-	// cancelGrace is how long a cancelled prompt gets to answer. Cancellation
-	// stops the worker 5 s after asking it to stop; this ends well inside that.
-	cancelGrace = 2 * time.Second
-)
+	finish time.Duration
+	// cancel is how long a cancelled prompt gets to answer, and cancelExit
+	// how long agy then gets to exit. Cancellation stops the worker 5 s after
+	// asking it to stop; agy's group is stopped well inside that.
+	cancel, cancelExit time.Duration
+	// setupQuiet is how long agy may send nothing while a request before the
+	// prompt waits. initialize answers in a quarter of a second offline, and
+	// a session opens in seconds.
+	setupQuiet time.Duration
+	// A turn has no time limit: a long command keeps agy quiet for as long as
+	// it runs. After turnQuiet with no word from agy, peeragent asks whether
+	// agy still answers; with no answer, and nothing else, within
+	// aliveWithin, the turn has stalled and agy is stopped.
+	turnQuiet, aliveWithin time.Duration
+}{
+	finish:      30 * time.Second,
+	cancel:      2 * time.Second,
+	cancelExit:  1500 * time.Millisecond,
+	setupQuiet:  2 * time.Minute,
+	turnQuiet:   5 * time.Minute,
+	aliveWithin: time.Minute,
+}
 
 var lookPath = exec.LookPath
+
+// windowsOverride lets Gemini jobs run on Windows, accepting what
+// windowsRefusal names.
+const windowsOverride = "PEERAGENT_GEMINI_ON_WINDOWS"
+
+// windowsRefusal refuses Gemini jobs on Windows unless windowsOverride is 1:
+// there `peeragent --cancel` cannot reach a job's worker, so a cancelled
+// Gemini job would keep agy running and spending its account's quota.
+func windowsRefusal(goos string, getenv func(string) string) *Outcome {
+	if goos != "windows" || getenv(windowsOverride) == "1" {
+		return nil
+	}
+	return &Outcome{Kind: KindFailed, Message: "Gemini jobs do not run on Windows yet: `peeragent --cancel` cannot reach a Windows job's worker, so a cancelled job would keep agy running; set " + windowsOverride + "=1 to run them anyway"}
+}
 
 // Exec runs one attempt and returns the job's execution result.
 func Exec(ctx context.Context, opts Options) (Result, error) {
@@ -82,47 +117,59 @@ func Exec(ctx context.Context, opts Options) (Result, error) {
 // it ended. The error is non-nil only when the attempt could not run or ctx
 // was cancelled.
 func RunAttempt(ctx context.Context, opts Options) (Attempt, Result, error) {
+	if refused := windowsRefusal(runtime.GOOS, os.Getenv); refused != nil {
+		attempt := Attempt{BeforeWork: true, Outcome: *refused}
+		return attempt, attempt.result("", ""), nil
+	}
 	path, err := lookPath("agy")
 	if err != nil {
 		attempt := Attempt{BeforeWork: true, Outcome: Outcome{Kind: KindFailed, Message: "Antigravity CLI not found in PATH"}}
 		return attempt, Result{ExitCode: 127}, errors.New("Antigravity CLI not found in PATH")
 	}
-	logPath := claimLogPath(executil.JobDir(ctx))
+	logPath, keep := claimLogPath(executil.JobDir(ctx))
+	if !keep && logPath != "" {
+		defer os.Remove(logPath)
+	}
+	kept := logPath
+	if !keep {
+		kept = ""
+	}
 	t := &turn{ctx: ctx}
-	conn := &acpConn{onUpdate: t.update, onRequest: answerRequest}
 	proc, err := executil.StartInteractive(ctx, executil.InteractiveOptions{
 		Name:            path,
 		Args:            buildArgs(opts, logPath),
 		CWD:             opts.CWD,
 		KeepTerminalEnv: opts.KeepTerminalEnv,
 		Env:             opts.Env,
-		OnStdoutLine:    conn.handleLine,
 	})
 	if err != nil {
-		attempt := Attempt{BeforeWork: true, LogPath: logPath, Outcome: Outcome{Kind: KindFailed, Message: err.Error()}}
-		return attempt, Result{ExitCode: 1, AgentLogPath: logPath}, err
+		attempt := Attempt{BeforeWork: true, LogPath: kept, Outcome: Outcome{Kind: KindFailed, Message: err.Error()}}
+		return attempt, Result{ExitCode: 1, AgentLogPath: kept}, err
 	}
-	conn.writeLine, conn.closed = proc.WriteLine, proc.OutputClosed()
-
-	c := &conversation{ctx: ctx, conn: conn, opts: opts, turn: t}
+	c := &conversation{ctx: ctx, conn: connect(proc, t.update, answerRequest), opts: opts, turn: t}
 	evidence, direct, runErr := c.run()
 	evidence.LogPath, evidence.Model = logPath, opts.Model
-	grace := finishGrace
-	if runErr != nil {
+
+	finishCtx, grace := ctx, limits.finish
+	switch {
+	case runErr != nil:
+		// Cancelled: agy was told; it gets a moment to exit, inside the
+		// worker's own termination window, whatever ctx says now.
+		finishCtx, grace = context.WithoutCancel(ctx), limits.cancelExit
+	case c.stalled:
 		grace = 0
-	} else if direct == nil {
-		// A finished turn's message is the job's while agy shuts down; a
-		// success never turns on stderr, which is complete only after.
-		evidence.Stderr = proc.Stderr()
-		if classify(evidence, time.Now()).Kind == KindSuccess {
+	case direct == nil && evidence.StopReason == "end_turn" && evidence.Usage && evidence.ErrorReport == "":
+		// A turn that finished with usage and no report is a success whatever
+		// agy logs while it shuts down, so its message is the job's now.
+		if outcome := classify(evidence, time.Now()); outcome.Kind == KindSuccess {
 			message := t.message()
 			t.report(executil.Progress{Event: "result", AgentSession: c.session, Message: message, LastMessage: executil.MessagePreview(message), FinalReceived: true})
 		}
 	}
-	exitCode, waitErr := proc.Finish(grace)
+	exitCode, waitErr := proc.Finish(finishCtx, grace)
 	stderr := proc.Stderr()
 
-	attempt := Attempt{Session: c.session, TurnStarted: t.started(), LogPath: logPath, Message: t.message()}
+	attempt := Attempt{Session: c.session, TurnStarted: t.started(), LogPath: kept}
 	evidence.Stderr = stderr
 	switch {
 	case runErr != nil:
@@ -132,7 +179,12 @@ func RunAttempt(ctx context.Context, opts Options) (Attempt, Result, error) {
 	default:
 		attempt.Outcome = classify(evidence, time.Now())
 	}
-	attempt.BeforeWork = evidence.beforeWork()
+	if attempt.Outcome.Kind == KindSuccess {
+		attempt.Message = t.message()
+	} else {
+		attempt.Message = t.lastWords()
+		attempt.BeforeWork = evidence.beforeWork()
+	}
 
 	result := attempt.result(proc.Stdout(), stderr)
 	if attempt.Outcome.Kind == KindFailed && exitCode > 0 {
@@ -149,9 +201,11 @@ func RunAttempt(ctx context.Context, opts Options) (Attempt, Result, error) {
 
 func (a Attempt) result(stdout, stderr string) Result {
 	r := Result{
-		ExitCode:       1,
-		Stdout:         a.Message,
-		Stderr:         stderr,
+		ExitCode: 1,
+		Stdout:   a.Message,
+		// Details are shown and kept in results; the raw stream stays in the
+		// job's private transcript.
+		Stderr:         safeText(stderr),
 		RawStdout:      stdout,
 		RawStderr:      stderr,
 		AgentSession:   a.Session,
@@ -200,24 +254,31 @@ func buildArgs(opts Options, logPath string) []string {
 	return append(args, "--dangerously-skip-permissions", "--add-dir", opts.CWD)
 }
 
-// claimLogPath names this attempt's agy log in the job folder: the first
-// agy-acp-N.log not yet taken.
-func claimLogPath(dir string) string {
+// claimLogPath names this attempt's agy log: the first agy-acp-N.log not yet
+// taken in the job folder, kept with the job. A run outside a job gets a
+// private temporary log, read to classify the attempt and then removed (keep
+// is false). The log names the signed-in account: it is created private.
+func claimLogPath(dir string) (path string, keep bool) {
 	if dir == "" {
-		return ""
+		file, err := os.CreateTemp("", "peeragent-agy-acp-*.log")
+		if err != nil {
+			return "", false
+		}
+		_ = file.Close()
+		return file.Name(), false
 	}
 	for n := 1; n <= 1000; n++ {
 		path := filepath.Join(dir, fmt.Sprintf("agy-acp-%d.log", n))
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
 			_ = file.Close()
-			return path
+			return path, true
 		}
 		if !errors.Is(err, fs.ErrExist) {
-			return ""
+			return "", false
 		}
 	}
-	return ""
+	return "", false
 }
 
 // conversation drives one attempt's requests.
@@ -227,6 +288,8 @@ type conversation struct {
 	opts    Options
 	turn    *turn
 	session string
+	// stalled says agy stopped answering; it gets no grace to shut down.
+	stalled bool
 }
 
 type initializeResult struct {
@@ -311,63 +374,71 @@ func findOption(options []configOption, match func(configOption) bool) (configOp
 	return configOption{}, false
 }
 
+func (c *conversation) call(method string, params any, result any) error {
+	return c.conn.call(c.ctx, method, params, result, limits.setupQuiet)
+}
+
+var initializeParams = map[string]any{
+	"protocolVersion": 1,
+	"clientInfo":      map[string]any{"name": "peeragent", "title": "peeragent", "version": version.Version},
+	"clientCapabilities": map[string]any{
+		"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
+		"terminal": false,
+	},
+}
+
 // run initializes, opens the session, chooses mode, model and effort, and
 // sends the prompt. It returns what the turn left, or an outcome decided
 // before any prompt, or ctx's error.
 func (c *conversation) run() (turnEvidence, *Outcome, error) {
 	var init initializeResult
-	err := c.conn.call(c.ctx, "initialize", map[string]any{
-		"protocolVersion": 1,
-		"clientInfo":      map[string]any{"name": "peeragent", "title": "peeragent", "version": version.Version},
-		"clientCapabilities": map[string]any{
-			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
-			"terminal": false,
-		},
-	}, &init)
-	if evidence, stop := c.stopped(err); stop {
-		return evidence, nil, c.ctx.Err()
+	if err := c.call("initialize", initializeParams, &init); err != nil {
+		return c.failed(err)
 	}
 	if outcome := versionRefusal(init.AgentInfo.Version); outcome != nil {
 		return turnEvidence{}, outcome, nil
 	}
 
 	session, err := c.openSession()
-	if evidence, stop := c.stopped(err); stop {
-		return evidence, nil, c.ctx.Err()
+	if err != nil {
+		return c.failed(err)
 	}
 	c.session = session.SessionID
 	c.turn.report(executil.Progress{Event: "session", AgentSession: c.session})
 
-	if outcome, err := c.choose(session); outcome != nil || err != nil {
-		if evidence, stop := c.stopped(err); stop {
-			return evidence, nil, c.ctx.Err()
-		}
+	if outcome, err := c.choose(session); err != nil {
+		return c.failed(err)
+	} else if outcome != nil {
 		return turnEvidence{}, outcome, nil
 	}
 	return c.prompt()
 }
 
-// stopped turns a failed request into evidence: a JSON-RPC error, or the
-// agent having gone. It reports false for a nil error.
-func (c *conversation) stopped(err error) (turnEvidence, bool) {
-	if err == nil {
-		return turnEvidence{}, false
-	}
+// failed turns a request that failed into evidence: a JSON-RPC error, agy
+// gone (stderr and its log say why), agy silent, or ctx ended.
+func (c *conversation) failed(err error) (turnEvidence, *Outcome, error) {
 	var rerr *rpcError
-	if errors.As(err, &rerr) {
-		return turnEvidence{RPCError: rerr}, true
+	var silent *silentError
+	switch {
+	case c.ctx.Err() != nil:
+		return turnEvidence{}, nil, c.ctx.Err()
+	case errors.As(err, &rerr):
+		return turnEvidence{RPCError: rerr}, nil, nil
+	case errors.As(err, &silent):
+		c.stalled = true
+		return turnEvidence{}, &Outcome{Kind: KindFailed, Message: silent.Error()}, nil
+	default:
+		return turnEvidence{}, nil, nil
 	}
-	// The agent went away, or ctx ended: stderr is what is left to read.
-	return turnEvidence{}, true
 }
 
 var versionPattern = regexp.MustCompile(`^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)`)
 
 // versionRefusal refuses an agy whose ACP server is too old; a version it
-// cannot read is let through.
+// cannot read, or a development build's 0.0.0, is let through.
 func versionRefusal(reported string) *Outcome {
 	match := versionPattern.FindStringSubmatch(strings.TrimSpace(reported))
-	if match == nil {
+	if match == nil || match[1]+match[2]+match[3] == "000" {
 		return nil
 	}
 	for i, want := range minimumVersion {
@@ -393,20 +464,23 @@ func (c *conversation) sessionParams(id string) map[string]any {
 }
 
 // openSession starts a conversation, or resumes the job's one: session/resume
-// restores it without replaying history, and session/load is the fallback.
+// restores it without replaying history, and session/load is the fallback
+// when resume cannot restore it. A resume that met a stop of the account or
+// the service (sign-in, quota, verification, busy) reports that stop: loading
+// would meet it too, and fail less clearly.
 func (c *conversation) openSession() (sessionResult, error) {
 	var session sessionResult
 	if c.opts.Resume == "" {
-		err := c.conn.call(c.ctx, "session/new", c.sessionParams(""), &session)
+		err := c.call("session/new", c.sessionParams(""), &session)
 		return session, err
 	}
-	err := c.conn.call(c.ctx, "session/resume", c.sessionParams(c.opts.Resume), &session)
+	err := c.call("session/resume", c.sessionParams(c.opts.Resume), &session)
 	var rerr *rpcError
-	if err != nil && errors.As(err, &rerr) && rerr.Code != authRequiredCode {
+	if err != nil && errors.As(err, &rerr) && resumeFallsBack(rerr) {
 		// load replays the history as updates; the turn ignores them until
 		// the prompt is sent.
 		session = sessionResult{}
-		err = c.conn.call(c.ctx, "session/load", c.sessionParams(c.opts.Resume), &session)
+		err = c.call("session/load", c.sessionParams(c.opts.Resume), &session)
 	}
 	if err == nil && session.SessionID == "" {
 		session.SessionID = c.opts.Resume
@@ -414,11 +488,15 @@ func (c *conversation) openSession() (sessionResult, error) {
 	return session, err
 }
 
+func resumeFallsBack(rerr *rpcError) bool {
+	return classify(turnEvidence{RPCError: rerr}, time.Now()).Kind == KindFailed
+}
+
 // choose sets accept-edits, the model and the effort, from what the session
 // offers: model and effort ids are only listed signed in with network.
 func (c *conversation) choose(session sessionResult) (*Outcome, error) {
 	if offersMode(session, "accept-edits") {
-		if err := c.conn.call(c.ctx, "session/set_mode", map[string]any{"sessionId": c.session, "modeId": "accept-edits"}, nil); err != nil {
+		if err := c.call("session/set_mode", map[string]any{"sessionId": c.session, "modeId": "accept-edits"}, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -430,7 +508,7 @@ func (c *conversation) choose(session sessionResult) (*Outcome, error) {
 		var reply struct {
 			ConfigOptions []configOption `json:"configOptions"`
 		}
-		err := c.conn.call(c.ctx, "session/set_config_option", map[string]any{"sessionId": c.session, "configId": option.ID, "value": value}, &reply)
+		err := c.call("session/set_config_option", map[string]any{"sessionId": c.session, "configId": option.ID, "value": value}, &reply)
 		if err == nil && len(reply.ConfigOptions) > 0 {
 			options = reply.ConfigOptions
 		}
@@ -477,8 +555,9 @@ func offersMode(session sessionResult, mode string) bool {
 	return ok && option.match(mode) != ""
 }
 
-// prompt sends the task as one text block and waits for the turn to end.
-// Cancellation asks agy to cancel the turn and waits briefly for its answer.
+// prompt sends the task as one text block and waits for the turn to end:
+// for the prompt's answer, for agy to go, for cancellation, or for agy to
+// stop answering altogether.
 func (c *conversation) prompt() (turnEvidence, *Outcome, error) {
 	c.turn.begin(c.session)
 	id, reply, err := c.conn.start("session/prompt", map[string]any{
@@ -486,39 +565,88 @@ func (c *conversation) prompt() (turnEvidence, *Outcome, error) {
 		"prompt":    []any{map[string]any{"type": "text", "text": c.opts.Prompt}},
 	})
 	if err != nil {
-		evidence, _ := c.stopped(err)
-		return c.turn.evidence(evidence), nil, nil
+		// agy's input is closed: it has gone, or stopped reading.
+		return c.turn.evidence(turnEvidence{}), nil, nil
 	}
-	var msg rpcMessage
-	select {
-	case msg = <-reply:
-	case <-c.ctx.Done():
-		_ = c.conn.notify("session/cancel", map[string]any{"sessionId": c.session})
-		timer := time.NewTimer(cancelGrace)
-		select {
-		case <-reply:
-		case <-c.conn.closed:
-		case <-timer.C:
+	quiet := time.NewTimer(limits.turnQuiet)
+	defer quiet.Stop()
+	var (
+		aliveID    int64
+		aliveReply <-chan rpcMessage
+		aliveBy    <-chan time.Time
+	)
+	heard := func() {
+		quiet.Reset(limits.turnQuiet)
+		if aliveReply != nil {
+			c.conn.forget(aliveID)
+			aliveReply, aliveBy = nil, nil
 		}
-		timer.Stop()
-		c.conn.forget(id)
-		return c.turn.evidence(turnEvidence{}), nil, c.ctx.Err()
-	case <-c.conn.closed:
+	}
+	for {
 		select {
-		case msg = <-reply:
-		default:
+		case msg := <-reply:
+			heard()
+			return c.answered(msg), nil, nil
+		case <-c.ctx.Done():
+			return c.cancel(id, reply)
+		case <-c.conn.gone:
+			select {
+			case msg := <-reply:
+				return c.answered(msg), nil, nil
+			default:
+				c.conn.forget(id)
+				return c.turn.evidence(turnEvidence{}), nil, nil
+			}
+		case <-c.conn.activity:
+			heard()
+		case <-aliveReply:
+			heard()
+		case <-quiet.C:
+			// An unknown method's "Method not found" is an answer: agy's
+			// reading loop runs.
+			aliveID, aliveReply, err = c.conn.start("peeragent/alive", map[string]any{})
+			if err != nil {
+				aliveReply = nil
+			}
+			aliveBy = time.After(limits.aliveWithin)
+		case <-aliveBy:
 			c.conn.forget(id)
-			return c.turn.evidence(turnEvidence{}), nil, nil
+			c.conn.forget(aliveID)
+			_ = c.conn.notify("session/cancel", map[string]any{"sessionId": c.session})
+			c.stalled = true
+			silent := limits.turnQuiet + limits.aliveWithin
+			return c.turn.evidence(turnEvidence{}), &Outcome{Kind: KindFailed, Message: fmt.Sprintf("Antigravity stopped answering: nothing for %s during the turn, and no answer when asked; it was stopped", silent)}, nil
 		}
 	}
+}
+
+// answered reads the prompt's answer.
+func (c *conversation) answered(msg rpcMessage) turnEvidence {
 	if msg.Error != nil {
-		return c.turn.evidence(turnEvidence{RPCError: msg.Error}), nil, nil
+		return c.turn.evidence(turnEvidence{RPCError: msg.Error})
 	}
 	var answer struct {
-		StopReason string `json:"stopReason"`
+		StopReason string          `json:"stopReason"`
+		Usage      json.RawMessage `json:"usage"`
 	}
 	_ = json.Unmarshal(msg.Result, &answer)
-	return c.turn.evidence(turnEvidence{StopReason: answer.StopReason}), nil, nil
+	c.turn.accept()
+	usage := len(answer.Usage) > 0 && string(answer.Usage) != "null"
+	return c.turn.evidence(turnEvidence{StopReason: answer.StopReason, Usage: usage})
+}
+
+// cancel asks agy to cancel the turn and waits briefly for its answer.
+func (c *conversation) cancel(id int64, reply <-chan rpcMessage) (turnEvidence, *Outcome, error) {
+	_ = c.conn.notify("session/cancel", map[string]any{"sessionId": c.session})
+	timer := time.NewTimer(limits.cancel)
+	defer timer.Stop()
+	select {
+	case <-reply:
+	case <-c.conn.gone:
+	case <-timer.C:
+	}
+	c.conn.forget(id)
+	return c.turn.evidence(turnEvidence{}), nil, c.ctx.Err()
 }
 
 // answerRequest answers what the agent asks the client. A job has nobody to
@@ -565,13 +693,16 @@ type turn struct {
 	mu      sync.Mutex
 	active  bool
 	session string
-	tools   int
+	// accepted says agy took the prompt (Attempt.TurnStarted).
+	accepted bool
+	tools    int
 	// text is all agent text this turn; segment the text since the last tool
-	// call; chunk the last chunk since then.
+	// call; lastSegment the last non-blank segment a tool call ended.
 	text        strings.Builder
 	segment     strings.Builder
-	chunk       string
 	lastSegment string
+	// chunkStart is where in segment the last chunk with any text began.
+	chunkStart  int
 	progressErr error
 }
 
@@ -581,21 +712,26 @@ func (t *turn) begin(session string) {
 	t.mu.Unlock()
 }
 
+func (t *turn) accept() {
+	t.mu.Lock()
+	t.accepted = true
+	t.mu.Unlock()
+}
+
 func (t *turn) started() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.active
+	return t.accepted
 }
 
+// sessionUpdate is one session/update. Content is an object on a message
+// chunk and an array (text, diffs, terminals) on a tool call.
 type sessionUpdate struct {
 	Update struct {
-		Kind    string `json:"sessionUpdate"`
-		Content struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		Title    string `json:"title"`
-		ToolKind string `json:"kind"`
+		Kind     string          `json:"sessionUpdate"`
+		Content  json.RawMessage `json:"content"`
+		Title    string          `json:"title"`
+		ToolKind string          `json:"kind"`
 	} `json:"update"`
 }
 
@@ -613,13 +749,22 @@ func (t *turn) update(params json.RawMessage) {
 	var progress *executil.Progress
 	switch update.Update.Kind {
 	case "agent_message_chunk":
-		if update.Update.Content.Type == "text" {
-			text := update.Update.Content.Text
-			t.text.WriteString(text)
-			t.segment.WriteString(text)
-			t.chunk = text
+		t.accepted = true
+		var content struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
 		}
+		if json.Unmarshal(update.Update.Content, &content) == nil && content.Type == "text" {
+			if strings.TrimSpace(content.Text) != "" {
+				t.chunkStart = t.segment.Len()
+			}
+			t.text.WriteString(content.Text)
+			t.segment.WriteString(content.Text)
+		}
+	case "agent_thought_chunk", "tool_call_update", "plan":
+		t.accepted = true
 	case "tool_call":
+		t.accepted = true
 		t.tools++
 		title := strings.TrimSpace(update.Update.Title)
 		if title == "" {
@@ -632,7 +777,7 @@ func (t *turn) update(params json.RawMessage) {
 		}
 		progress.LastMessage = executil.MessagePreview(t.lastSegment)
 		t.segment.Reset()
-		t.chunk = ""
+		t.chunkStart = 0
 	}
 	t.mu.Unlock()
 	if progress != nil {
@@ -640,33 +785,36 @@ func (t *turn) update(params json.RawMessage) {
 	}
 }
 
-// evidence completes e with what the turn streamed: its error report, kept
-// apart from the agent's own text.
+// evidence completes e with what the turn streamed: the report agy appended,
+// kept apart from the agent's own text.
 func (t *turn) evidence(e turnEvidence) turnEvidence {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	all, segment := t.text.String(), t.segment.String()
+	_, report := trailingReport(t.segment.String(), t.chunkStart)
 	e.ToolCalls = t.tools
-	e.Text = all
-	if report := errorReport("", segment); report != "" {
-		e.ErrorReport, e.Text = report, strings.TrimSuffix(all, segment)
-		t.segment.Reset()
-	} else if report := errorReport(t.chunk, ""); report != "" {
-		e.ErrorReport, e.Text = report, strings.TrimSuffix(all, t.chunk)
-		trimmed := strings.TrimSuffix(segment, t.chunk)
-		t.segment.Reset()
-		t.segment.WriteString(trimmed)
-	}
+	e.Text = strings.TrimSuffix(t.text.String(), report)
+	e.ErrorReport = strings.TrimSpace(report)
 	return e
 }
 
 // message is the agent text after the last tool call, or the last text
-// before it when the turn ended on a tool call.
+// before it when the turn ended on a tool call: a finished turn's reply.
 func (t *turn) message() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if segment := t.segment.String(); strings.TrimSpace(segment) != "" {
 		return segment
+	}
+	return t.lastSegment
+}
+
+// lastWords is message without the report agy appended: a stopped turn's
+// last words.
+func (t *turn) lastWords() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if words, _ := trailingReport(t.segment.String(), t.chunkStart); strings.TrimSpace(words) != "" {
+		return words
 	}
 	return t.lastSegment
 }

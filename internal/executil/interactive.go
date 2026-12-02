@@ -7,13 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
 )
 
-// outputDrainGrace bounds how long a finished target's output may stay open,
-// held by a descendant, before its owned group is stopped.
+// outputDrainGrace bounds how long a target's output may stay open after the
+// target exits, held by a descendant, before the conversation counts it gone
+// and Finish closes the output itself.
 const outputDrainGrace = 2 * time.Second
 
 // InteractiveOptions starts a target that talks over its standard streams for
@@ -26,32 +28,46 @@ type InteractiveOptions struct {
 	// Env is added after the job environment; a later entry replaces an
 	// earlier one with the same name.
 	Env []string
-	// OnStdoutLine receives each complete stdout line, without its newline,
-	// on the one reading goroutine, in order.
-	OnStdoutLine func([]byte)
 }
 
-// Interactive is a started target. The adapter writes to Stdin while one
-// goroutine reads stdout; the process runs in its own group (a Job Object on
-// Windows), owned exactly as observed runs are: it is stopped as a group and
-// reaped only by Finish.
+// Interactive is a started target. One goroutine writes its stdin from a
+// queue and one reads its stdout, so neither the caller nor the reader ever
+// blocks on the target: a target that stops reading cannot hold a request, a
+// reply or a cancellation, and Finish can always close its stdin. The process
+// runs in its own group (a Job Object on Windows), owned as observed runs are:
+// it is stopped as a group, and reaped only by Finish, after its group is
+// stopped, so nothing it started outlives it.
 type Interactive struct {
-	Stdin io.WriteCloser
+	cmd    *exec.Cmd
+	owned  *ownedCommand
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	stderr lockedBuffer
+	// output is written only by the reader, and read after outputDone.
+	output bytes.Buffer
 
-	cmd        *exec.Cmd
-	owned      *ownedCommand
-	stderr     lockedBuffer
-	stdout     bytes.Buffer
-	stdoutDone chan struct{}
+	inputMu   sync.Mutex
+	inputWake *sync.Cond
+	queue     [][]byte
+	inputEnd  bool
+	inputErr  error
+	inputDone chan struct{}
+	stdinOnce sync.Once
+
+	readOnce   sync.Once
+	outputDone chan struct{}
 	exited     chan struct{}
-	writeMu    sync.Mutex
+	exitErr    error
+	gone       chan struct{}
+
 	finishOnce sync.Once
 	exitCode   int
 	finishErr  error
 }
 
 // StartInteractive starts the target with the job environment and the
-// terminal-control variables removed, as OSRunner does.
+// terminal-control variables removed, as OSRunner does. Nothing is read from
+// its stdout until Read.
 func StartInteractive(ctx context.Context, opts InteractiveOptions) (*Interactive, error) {
 	// Cancellation is the adapter's: it may need to tell the target first.
 	cmd, err := commandContext(context.Background(), opts.Name, opts.Args)
@@ -63,7 +79,8 @@ func StartInteractive(ctx context.Context, opts InteractiveOptions) (*Interactiv
 	prepareOwnedCommand(cmd)
 	// A descendant holding stderr cannot hold the reap past this.
 	cmd.WaitDelay = outputDrainGrace
-	p := &Interactive{cmd: cmd, stdoutDone: make(chan struct{}), exited: make(chan struct{})}
+	p := &Interactive{cmd: cmd, inputDone: make(chan struct{}), outputDone: make(chan struct{}), exited: make(chan struct{}), gone: make(chan struct{})}
+	p.inputWake = sync.NewCond(&p.inputMu)
 	cmd.Stderr = &p.stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -76,27 +93,36 @@ func StartInteractive(ctx context.Context, opts InteractiveOptions) (*Interactiv
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("run %s: %w", opts.Name, err)
 	}
-	owned, err := ownProcess(cmd)
+	owned, err := ownProcessTree(cmd)
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return nil, fmt.Errorf("own target process: %w", err)
 	}
-	p.Stdin, p.owned = stdin, owned
+	p.stdin, p.stdout, p.owned = stdin, stdout, owned
 	go func() {
-		_ = owned.waitExit()
+		// An exit that could not be observed counts as exited; Finish then
+		// stops the group before it reaps, so the reap cannot wait forever.
+		p.exitErr = owned.waitExit()
 		close(p.exited)
 	}()
-	go p.readStdout(stdout, opts.OnStdoutLine)
+	go p.write()
+	go p.watchGone()
 	return p, nil
 }
 
-func (p *Interactive) readStdout(stdout io.Reader, onLine func([]byte)) {
-	defer close(p.stdoutDone)
-	reader := bufio.NewReaderSize(stdout, 64*1024)
+// Read starts reading stdout. onLine receives each complete line, without its
+// newline, on the one reading goroutine, in order. Only the first call counts.
+func (p *Interactive) Read(onLine func([]byte)) {
+	p.readOnce.Do(func() { go p.read(onLine) })
+}
+
+func (p *Interactive) read(onLine func([]byte)) {
+	defer close(p.outputDone)
+	reader := bufio.NewReaderSize(p.stdout, 64*1024)
 	for {
 		line, err := reader.ReadBytes('\n')
-		p.stdout.Write(line)
+		p.output.Write(line)
 		line = bytes.TrimRight(line, "\r\n")
 		if len(line) > 0 && onLine != nil {
 			onLine(line)
@@ -107,53 +133,156 @@ func (p *Interactive) readStdout(stdout io.Reader, onLine func([]byte)) {
 	}
 }
 
-// WriteLine writes one line to the target's stdin; concurrent callers do not
-// interleave.
-func (p *Interactive) WriteLine(line []byte) error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	_, err := p.Stdin.Write(append(line, '\n'))
-	return err
+// watchGone closes gone once the conversation can say nothing more: its
+// output ended, or the target exited and a descendant kept its output open
+// past outputDrainGrace.
+func (p *Interactive) watchGone() {
+	defer close(p.gone)
+	select {
+	case <-p.outputDone:
+		return
+	case <-p.exited:
+	}
+	timer := time.NewTimer(outputDrainGrace)
+	defer timer.Stop()
+	select {
+	case <-p.outputDone:
+	case <-timer.C:
+	}
 }
 
-// OutputClosed is closed once the target's stdout has ended.
-func (p *Interactive) OutputClosed() <-chan struct{} { return p.stdoutDone }
+// Send queues one line for the target's stdin and returns at once; lines are
+// written in order. It fails once input has ended or a write failed.
+func (p *Interactive) Send(line []byte) error {
+	data := make([]byte, len(line)+1)
+	copy(data, line)
+	data[len(line)] = '\n'
+	p.inputMu.Lock()
+	defer p.inputMu.Unlock()
+	if p.inputErr != nil {
+		return p.inputErr
+	}
+	if p.inputEnd {
+		return errInputClosed
+	}
+	p.queue = append(p.queue, data)
+	p.inputWake.Signal()
+	return nil
+}
+
+var errInputClosed = errors.New("target input is closed")
+
+func (p *Interactive) write() {
+	defer close(p.inputDone)
+	defer p.closeStdin()
+	for {
+		p.inputMu.Lock()
+		for len(p.queue) == 0 && !p.inputEnd {
+			p.inputWake.Wait()
+		}
+		if len(p.queue) == 0 {
+			p.inputMu.Unlock()
+			return
+		}
+		data := p.queue[0]
+		p.queue = p.queue[1:]
+		p.inputMu.Unlock()
+		if _, err := p.stdin.Write(data); err != nil {
+			p.inputMu.Lock()
+			p.inputErr, p.inputEnd, p.queue = fmt.Errorf("write to target: %w", err), true, nil
+			p.inputMu.Unlock()
+			return
+		}
+	}
+}
+
+// closeInput ends input once the queued lines are written.
+func (p *Interactive) closeInput() {
+	p.inputMu.Lock()
+	p.inputEnd = true
+	p.inputWake.Signal()
+	p.inputMu.Unlock()
+}
+
+// abortInput drops queued lines and closes stdin at once; on Unix closing it
+// also ends a write the target is not reading.
+func (p *Interactive) abortInput() {
+	p.inputMu.Lock()
+	p.inputEnd, p.queue = true, nil
+	p.inputWake.Signal()
+	p.inputMu.Unlock()
+	p.closeStdin()
+}
+
+func (p *Interactive) closeStdin() { p.stdinOnce.Do(func() { _ = p.stdin.Close() }) }
+
+// Gone is closed once the target can say nothing more: its output ended, or
+// it exited and a descendant held its output open past outputDrainGrace.
+func (p *Interactive) Gone() <-chan struct{} { return p.gone }
 
 // Exited is closed once the target process has exited; it is not yet reaped.
 func (p *Interactive) Exited() <-chan struct{} { return p.exited }
 
-// Stop ends the target's whole owned group. It is a no-op once Finish reaps.
-func (p *Interactive) Stop() error { return p.owned.stop() }
+// Stop ends the target's whole owned group and its input. It is a no-op once
+// Finish reaps.
+func (p *Interactive) Stop() error {
+	p.abortInput()
+	return p.owned.stop()
+}
 
-// Finish closes stdin, which ends a well-behaved target, and waits up to grace
-// for it to exit before stopping its group. Output a descendant still holds is
-// given outputDrainGrace, then the group is stopped. It reaps the target and
-// returns its exit code; later calls return the first result.
-func (p *Interactive) Finish(grace time.Duration) (int, error) {
-	p.finishOnce.Do(func() { p.exitCode, p.finishErr = p.finish(grace) })
+// Finish ends the target and reaps it, and returns its exit code; later calls
+// return the first result. It closes stdin once queued lines are written,
+// which ends a well-behaved target, and waits up to grace for the target to
+// exit; past grace, or as soon as ctx ends, it stops the group. Once the
+// target has exited it stops the group again, so no descendant outlives it,
+// gives output a descendant still holds outputDrainGrace, then closes it.
+func (p *Interactive) Finish(ctx context.Context, grace time.Duration) (int, error) {
+	p.finishOnce.Do(func() { p.exitCode, p.finishErr = p.finish(ctx, grace) })
 	return p.exitCode, p.finishErr
 }
 
-func (p *Interactive) finish(grace time.Duration) (int, error) {
-	p.writeMu.Lock()
-	_ = p.Stdin.Close()
-	p.writeMu.Unlock()
-	timer := time.NewTimer(grace)
-	select {
-	case <-p.exited:
-	case <-timer.C:
-		_ = p.owned.stop()
-		<-p.exited
+func (p *Interactive) finish(ctx context.Context, grace time.Duration) (int, error) {
+	// Read before the reap: Wait closes the pipe, and an unread pipe could
+	// hold a target that is still writing.
+	p.Read(nil)
+	var stopErr error
+	stop := func() {
+		p.abortInput()
+		if err := p.owned.stop(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			stopErr = err
+			_ = p.cmd.Process.Kill()
+		}
 	}
-	timer.Stop()
-	select {
-	case <-p.stdoutDone:
-	case <-time.After(outputDrainGrace):
-		_ = p.owned.stop()
+	p.closeInput()
+	if grace <= 0 || ctx.Err() != nil {
+		stop()
+	} else {
+		timer := time.NewTimer(grace)
+		select {
+		case <-p.exited:
+		case <-timer.C:
+			stop()
+		case <-ctx.Done():
+			stop()
+		}
+		timer.Stop()
 	}
+	<-p.exited
+	// Whatever the target left running in its group ends with it. The
+	// unreaped leader keeps the group's number reserved, so this reaches only
+	// the target's own group.
+	stop()
+	drain := time.NewTimer(outputDrainGrace)
+	select {
+	case <-p.outputDone:
+	case <-drain.C:
+		// A descendant that left the group holds the output: stop reading it.
+		_ = p.stdout.Close()
+		<-p.outputDone
+	}
+	drain.Stop()
 	err := p.owned.reap()
 	p.owned.release()
-	<-p.stdoutDone
 	code := 0
 	var exitErr *exec.ExitError
 	switch {
@@ -164,14 +293,20 @@ func (p *Interactive) finish(grace time.Duration) (int, error) {
 	default:
 		code = 1
 	}
+	if err == nil && p.exitErr != nil {
+		err = fmt.Errorf("observe target exit: %w", p.exitErr)
+	}
+	if err == nil && stopErr != nil {
+		err = fmt.Errorf("stop target group: %w", stopErr)
+	}
 	return code, err
 }
 
 // Stdout is everything the target wrote to stdout; complete after Finish.
 func (p *Interactive) Stdout() string {
 	select {
-	case <-p.stdoutDone:
-		return p.stdout.String()
+	case <-p.outputDone:
+		return p.output.String()
 	default:
 		return ""
 	}

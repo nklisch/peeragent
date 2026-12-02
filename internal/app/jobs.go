@@ -247,13 +247,13 @@ func jobStatusResult(req JobRequest, job jobs.Job) result.Result {
 	}
 	res.Metadata.FinalReceived = job.FinalReceived
 	if job.Status == jobs.StatusCapacity {
-		res.Summary = result.CapacitySummary(job.Session())
+		res.Summary = result.CapacitySummary(job.Spec.Agent, job.Session())
 	}
 	if job.Status == jobs.StatusOutputLimit {
-		res.Summary = result.OutputLimitSummary(job.Session())
+		res.Summary = result.OutputLimitSummary(job.Spec.Agent, job.Session())
 	}
 	if job.Status == jobs.StatusAuthRequired || job.Status == jobs.StatusInterrupted {
-		res.Summary = result.RecoverySummary(res.Status, job.Session())
+		res.Summary = result.RecoverySummary(job.Spec.Agent, res.Status, job.Session())
 	}
 	setResultJobMetadata(&res, job)
 	return res
