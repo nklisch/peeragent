@@ -1,7 +1,7 @@
 ---
 id: agy-account-pool-acp-runner
 kind: feature
-stage: review
+stage: done
 tags: [infra, tests, docs, security]
 parent: agy-account-pool
 depends_on: []
@@ -112,3 +112,7 @@ The print runner and its tests; the `agy --print` text in `docs/SPEC.md`, `docs/
 ## Size
 
 About 1,500 to 2,500 lines written with tests; about 850 deleted.
+
+## Owed after deploy
+
+The next live quota stop on the deployed build ends `usage_limited` with its reset; it decides nothing unless it fails.

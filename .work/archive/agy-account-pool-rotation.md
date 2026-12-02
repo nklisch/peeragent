@@ -1,7 +1,7 @@
 ---
 id: agy-account-pool-rotation
 kind: feature
-stage: review
+stage: done
 tags: [infra, security, tests, docs]
 parent: agy-account-pool
 depends_on: [agy-account-pool-acp-runner]
@@ -129,3 +129,7 @@ changelog).
 ## Size
 
 About 2,000 to 3,000 lines written with tests.
+
+## Owed after deploy
+
+One `agy-pool add` sign-in on the deployed build shows Google's link, accepts the pasted code without echo, and adds the account; it decides nothing unless it fails.

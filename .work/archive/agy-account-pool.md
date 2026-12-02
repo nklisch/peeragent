@@ -1,7 +1,7 @@
 ---
 id: agy-account-pool
 kind: epic
-stage: implementing
+stage: done
 tags: [infra, security]
 parent: null
 depends_on: []
