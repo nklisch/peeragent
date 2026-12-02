@@ -24,7 +24,14 @@ type PoolRequest struct {
 	NoBrowser   bool
 	Yes         bool
 	JSON        bool
+	// Port is serve's and install-service's --port; Open is serve's --open.
+	Port   int
+	Open   bool
+	DryRun bool
 }
+
+// DefaultPagePort is the page's loopback port.
+const DefaultPagePort = 4319
 
 const PoolUsage = `Usage:
   peeragent agy-pool add [NAME] [--priority N] [--manual] [--no-browser]
@@ -33,13 +40,15 @@ const PoolUsage = `Usage:
   peeragent agy-pool status [--json]
   peeragent agy-pool enable|disable NAME
   peeragent agy-pool priority NAME N
-  peeragent agy-pool remove NAME --yes`
+  peeragent agy-pool remove NAME --yes
+  peeragent agy-pool serve [--port N] [--open]
+  peeragent agy-pool install-service [--port N] [--dry-run]`
 
 func parsePool(args []string) (Request, error) {
 	if len(args) == 0 {
 		return Request{}, errors.New("agy-pool needs a command\n" + PoolUsage)
 	}
-	pool := &PoolRequest{Command: args[0]}
+	pool := &PoolRequest{Command: args[0], Port: DefaultPagePort}
 	var positionals []string
 	allowed := map[string][]string{
 		"add":      {"--priority", "--manual", "--no-browser"},
@@ -50,6 +59,9 @@ func parsePool(args []string) (Request, error) {
 		"disable":  {},
 		"priority": {},
 		"remove":   {"--yes"},
+		"serve":    {"--port", "--open", "--no-browser"},
+		// install-service writes and enables a user service running serve.
+		"install-service": {"--port", "--dry-run"},
 	}
 	options, known := allowed[pool.Command]
 	if !known {
@@ -72,6 +84,19 @@ func parsePool(args []string) (Request, error) {
 			i++
 			pool.Priority, _ = strconv.Atoi(args[i])
 			pool.PrioritySet = true
+		case "--port":
+			if i+1 >= len(args) || !isInteger(args[i+1]) {
+				return Request{}, errors.New("--port needs a port number")
+			}
+			i++
+			pool.Port, _ = strconv.Atoi(args[i])
+			if pool.Port < 1 || pool.Port > 65535 {
+				return Request{}, errors.New("--port needs a port number from 1 to 65535")
+			}
+		case "--open":
+			pool.Open = true
+		case "--dry-run":
+			pool.DryRun = true
 		case "--manual":
 			pool.Manual = true
 		case "--no-browser":
@@ -86,7 +111,7 @@ func parsePool(args []string) (Request, error) {
 	}
 	want := 1
 	switch pool.Command {
-	case "status":
+	case "status", "serve", "install-service":
 		want = 0
 	case "priority":
 		want = 2

@@ -1,0 +1,340 @@
+// Package poolpage is the account pool's local page: a loopback HTTP server
+// with one embedded page that shows the Antigravity accounts and signs them
+// in, the JSON the page polls, and a quota feed in T3 Code's HTTP source
+// shape.
+//
+// Its guards: it listens on 127.0.0.1 only (asked for, then checked on the
+// listener); it answers only a loopback Host, so a page elsewhere cannot
+// reach it through a name that resolves to 127.0.0.1; every write needs the
+// per-run CSRF value the page was served with, in a header no other site
+// can set without CORS, and it sends no CORS headers; a strict content
+// security policy keeps the page to its own files. No response carries a
+// credential or a credential's path: the pool's view names accounts and
+// their folders' root, never what is in them.
+package poolpage
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/agypool"
+)
+
+//go:embed static
+var static embed.FS
+
+// csrfHeader carries the per-run value every write needs.
+const csrfHeader = "X-Peeragent-Csrf"
+
+// eventsShown is how many recent events the page lists.
+const eventsShown = 40
+
+// Options configure a Server.
+type Options struct {
+	Store agypool.Store
+	// OpenLink opens Google's sign-in link in the designer's browser; nil
+	// leaves it to the page's Open button.
+	OpenLink func(link string) error
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+}
+
+// Server is the page's HTTP handler.
+type Server struct {
+	opts    Options
+	csrf    string
+	port    int
+	signIns *relay
+	spend   *agypool.SpendReader
+	mux     *http.ServeMux
+}
+
+// New makes the handler for a server listening on port.
+func New(opts Options, port int) (*Server, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil, err
+	}
+	s := &Server{opts: opts, csrf: hex.EncodeToString(raw[:]), port: port, signIns: newRelay(opts.Store, opts.OpenLink), spend: agypool.NewSpendReader()}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.page)
+	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /app.css", s.asset("static/app.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /api/pool", s.pool)
+	mux.HandleFunc("GET /t3/quota.json", s.t3)
+	mux.HandleFunc("POST /api/accounts/{name}/{action}", s.write(s.account))
+	mux.HandleFunc("POST /api/sign-in", s.write(s.startSignIn))
+	mux.HandleFunc("POST /api/sign-in/{id}/code", s.write(s.signInCode))
+	mux.HandleFunc("POST /api/sign-in/{id}/cancel", s.write(s.cancelSignIn))
+	s.mux = mux
+	return s, nil
+}
+
+// Listen binds 127.0.0.1:port and checks the bound address is loopback.
+func Listen(port int) (net.Listener, error) {
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return nil, fmt.Errorf("listen on 127.0.0.1:%d: %w", port, err)
+	}
+	if addr, ok := listener.Addr().(*net.TCPAddr); !ok || !addr.IP.IsLoopback() {
+		listener.Close()
+		return nil, fmt.Errorf("refusing to serve on %s: not a loopback address", listener.Addr())
+	}
+	return listener, nil
+}
+
+// Serve answers on listener until ctx ends, then stops sign-ins in flight.
+func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
+	server := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	select {
+	case err := <-done:
+		s.signIns.stopAll()
+		return err
+	case <-ctx.Done():
+		s.signIns.stopAll()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+		return nil
+	}
+}
+
+func (s *Server) now() time.Time {
+	if s.opts.Now != nil {
+		return s.opts.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// ServeHTTP refuses a foreign Host, sets the headers every answer carries and
+// routes.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.loopbackHost(r.Host) {
+		http.Error(w, "this server answers only at 127.0.0.1 or localhost", http.StatusMisdirectedRequest)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Cache-Control", "no-store")
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) loopbackHost(host string) bool {
+	port := strconv.Itoa(s.port)
+	return host == "127.0.0.1:"+port || host == "localhost:"+port
+}
+
+func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
+	data, err := static.ReadFile("static/index.html")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	page := strings.ReplaceAll(string(data), "{{CSRF}}", s.csrf)
+	page = strings.ReplaceAll(page, "{{HOST}}", "127.0.0.1:"+strconv.Itoa(s.port))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, page)
+}
+
+func (s *Server) asset(path, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		data, err := static.ReadFile(path)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		_, _ = w.Write(data)
+	}
+}
+
+// PoolView is what the page polls: the pool's status, recent events newest
+// first, the sign-ins in flight, and each account's token spend per quota
+// group read from its own conversation stores.
+type PoolView struct {
+	agypool.Status
+	Events  []agypool.Event                 `json:"events"`
+	SignIns []SignInView                    `json:"sign_ins"`
+	Spend   map[string][]agypool.GroupSpend `json:"spend"`
+	// SpendProblems names accounts some of whose stores could not be read.
+	SpendProblems []string `json:"spend_problems,omitempty"`
+}
+
+func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
+	status, err := s.opts.Store.Snapshot(s.now())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	events, err := s.opts.Store.Events()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if len(events) > eventsShown {
+		events = events[len(events)-eventsShown:]
+	}
+	slices.Reverse(events)
+	if events == nil {
+		events = []agypool.Event{}
+	}
+	view := PoolView{Status: status, Events: events, SignIns: s.signIns.views(), Spend: map[string][]agypool.GroupSpend{}}
+	_, st, _ := s.opts.Store.Load()
+	for _, account := range status.Accounts {
+		records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), time.Time{})
+		if err != nil {
+			view.SpendProblems = append(view.SpendProblems, account.Name)
+		}
+		view.Spend[account.Name] = agypool.AccountSpend(records, st.Accounts[account.Name], status.Now)
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// write guards a route that changes something: the CSRF header must match,
+// and an Origin, when the browser sends one, must be this server.
+func (s *Server) write(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(csrfHeader)), []byte(s.csrf)) != 1 {
+			writeError(w, http.StatusForbidden, errors.New("this change needs the page's CSRF value; reload the page"))
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+			writeError(w, http.StatusForbidden, errors.New("this change came from another site"))
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+		next(w, r)
+	}
+}
+
+type accountRequest struct {
+	Priority *int   `json:"priority"`
+	Confirm  string `json:"confirm"`
+}
+
+// account runs one account command: enable, disable, priority, test or
+// remove, each through the code `agy-pool` runs.
+func (s *Server) account(w http.ResponseWriter, r *http.Request) {
+	name, action := r.PathValue("name"), r.PathValue("action")
+	var req accountRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	store := s.opts.Store
+	var said string
+	var err error
+	switch action {
+	case "enable", "disable":
+		said, err = store.SetEnabled(name, action == "enable")
+	case "priority":
+		if req.Priority == nil {
+			writeError(w, http.StatusBadRequest, errors.New("priority needs a whole number"))
+			return
+		}
+		said, err = store.SetPriority(name, *req.Priority)
+	case "test":
+		outcome, testErr := store.Test(r.Context(), name)
+		err = testErr
+		if err == nil {
+			if problem := agypool.ProbeError(name, outcome); problem != nil {
+				said = problem.Error()
+			} else {
+				said = name + " works: agy opened a session on it"
+			}
+		}
+	case "remove":
+		if req.Confirm != name {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("type %s to remove it", name))
+			return
+		}
+		err = store.Remove(name)
+		said = "Removed " + name + " and deleted its folder"
+	default:
+		writeError(w, http.StatusNotFound, fmt.Errorf("no account action %q", action))
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": said})
+}
+
+type signInRequest struct {
+	// Account is the account to sign in again; empty adds a new one.
+	Account string `json:"account"`
+	Code    string `json:"code"`
+}
+
+func (s *Server) startSignIn(w http.ResponseWriter, r *http.Request) {
+	var req signInRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := s.signIns.start(req.Account)
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) signInCode(w http.ResponseWriter, r *http.Request) {
+	var req signInRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := s.signIns.code(r.PathValue("id"), req.Code)
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) cancelSignIn(w http.ResponseWriter, r *http.Request) {
+	s.signIns.cancel(r.PathValue("id"))
+	writeJSON(w, http.StatusOK, map[string]string{"message": "Sign-in cancelled"})
+}
+
+func decode(r *http.Request, into any) error {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return nil
+	}
+	return json.Unmarshal(data, into)
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeError(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}

@@ -136,7 +136,12 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 				return err
 			}
 		}
-		return s.appendEvents(events)
+		prior, err := s.appendEvents(events)
+		if err != nil {
+			return err
+		}
+		notify(cfg, prior, events)
+		return nil
 	})
 }
 
@@ -148,31 +153,39 @@ func writeJSON(path string, value any) error {
 	return jobs.AtomicWriteFile(path, append(data, '\n'), 0o600)
 }
 
-// appendEvents adds lines to events.jsonl and keeps the last eventsKept.
-func (s Store) appendEvents(events []Event) error {
+// appendEvents adds lines to events.jsonl and keeps the last eventsKept. It
+// returns the events that were there before, which notifications read.
+func (s Store) appendEvents(events []Event) ([]Event, error) {
 	if len(events) == 0 {
-		return nil
+		return nil, nil
 	}
 	path := s.path("events.jsonl")
 	old, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return nil, err
 	}
 	lines := bytes.Split(bytes.TrimRight(old, "\n"), []byte("\n"))
 	if len(old) == 0 {
 		lines = nil
 	}
+	prior := make([]Event, 0, len(lines))
+	for _, line := range lines {
+		var event Event
+		if json.Unmarshal(line, &event) == nil {
+			prior = append(prior, event)
+		}
+	}
 	for _, event := range events {
 		line, err := json.Marshal(event)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		lines = append(lines, line)
 	}
 	if len(lines) > eventsKept {
 		lines = lines[len(lines)-eventsKept:]
 	}
-	return jobs.AtomicWriteFile(path, append(bytes.Join(lines, []byte("\n")), '\n'), 0o600)
+	return prior, jobs.AtomicWriteFile(path, append(bytes.Join(lines, []byte("\n")), '\n'), 0o600)
 }
 
 // Events returns the recent events, oldest first.

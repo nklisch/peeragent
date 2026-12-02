@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf" content="{{CSRF}}">
+<title>Antigravity accounts</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Antigravity accounts</h1><span class="host">peeragent agy-pool · {{HOST}}</span>
+  <span class="sp"></span>
+  <span id="stale" class="stale" hidden>cannot reach the server</span>
+  <button id="add" class="pri" type="button">Add account</button>
+</header>
+<main>
+  <div id="note" class="note" hidden></div>
+  <section id="strip" class="strip" aria-label="Quota groups"></section>
+  <section id="cards" class="cards" aria-label="Accounts"></section>
+  <section class="events"><h2>Recent</h2><div id="events"></div></section>
+</main>
+<div id="dialog" class="modal" hidden>
+  <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <h3 id="dlg-title"></h3>
+    <div id="dlg-body"></div>
+    <div class="acts" id="dlg-acts"></div>
+  </div>
+</div>
+</body>
+</html>

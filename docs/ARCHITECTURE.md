@@ -52,6 +52,7 @@ internal/
   gemini/
   input/
   jobs/
+  poolpage/  # the account pool's loopback page, its JSON and the T3 feed
   prompt/
   result/
   zai/
@@ -325,7 +326,23 @@ records its state change and moves the job to the next account, with the same
 prompt when the stop came before any work and otherwise in a fresh conversation
 told that an earlier one's work is in the working tree. The pool learns about
 quota only from its own jobs' stops; it calls no Google API and never opens
-agy's credential.
+agy's credential. The account commands (add, sign in, test, enable, priority,
+remove) live in the store, so the terminal and the page run the same code; a
+sign-in takes agy's input from a reader, the terminal's or a pipe the page
+writes the pasted code to. Whichever process records a notable event (every
+account spent for a group, an account needing sign-in) tells the desktop once,
+reading the recent events to skip one already told.
+
+The page (`internal/poolpage`, `agy-pool serve`) is a loopback HTTP server with
+one embedded page that polls the pool's status and ticks its countdowns in the
+browser. It answers only a loopback Host, needs a per-run CSRF value on every
+write, and serves T3 Code's HTTP quota shape beside its own JSON. Each
+account's token spend comes from agy's own conversation stores in the
+account's folder, opened read-only through a pure-Go SQLite (no cgo, so every
+platform builds the same way): the generation and step blobs are decoded with
+a small protobuf reader, copies of one generation merged, and each store's
+records kept until its size or modification time changes, so a poll decodes
+only stores that changed. It is spend history, never quota left.
 
 The runner keeps stdin copying and stdout/stderr draining inside its cancellable
 lifecycle, independently of leader exit. It passes a file-backed stdin to

@@ -102,6 +102,8 @@ type Account struct {
 // Config is pool.json: the accounts the designer set up.
 type Config struct {
 	Accounts []Account `json:"accounts"`
+	// NotificationsOff stops the desktop notifications.
+	NotificationsOff bool `json:"notifications_off,omitempty"`
 }
 
 func (c Config) find(name string) (Account, bool) {

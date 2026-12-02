@@ -1,7 +1,7 @@
 ---
 id: agy-account-pool-page
 kind: feature
-stage: implementing
+stage: done
 tags: [infra, security, docs]
 parent: agy-account-pool
 depends_on: [agy-account-pool-rotation]
