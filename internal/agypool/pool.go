@@ -142,6 +142,9 @@ type AccountState struct {
 	// QuotaProbedAt when an agy was last started only to ask.
 	QuotaAskedAt  time.Time `json:"quota_asked_at,omitzero"`
 	QuotaProbedAt time.Time `json:"quota_probed_at,omitzero"`
+	// QuotaProbing is when the probe in flight ends at the latest: until then
+	// no job takes the account, so a probe's agy and a job's never meet.
+	QuotaProbing time.Time `json:"quota_probing,omitzero"`
 	// Groups holds each quota group's hold and the resets the account was
 	// told for it.
 	Groups map[string]GroupState `json:"groups,omitempty"`
@@ -229,6 +232,9 @@ func Tidy(cfg Config, st State, now time.Time) State {
 		}
 		if !now.Before(account.CooldownUntil) {
 			account.CooldownUntil, account.CooldownReason = time.Time{}, ""
+		}
+		if !now.Before(account.QuotaProbing) {
+			account.QuotaProbing = time.Time{}
 		}
 		for group, state := range account.Groups {
 			if !now.Before(state.HeldUntil) {

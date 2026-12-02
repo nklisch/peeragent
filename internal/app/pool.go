@@ -37,7 +37,7 @@ func execGemini(ctx context.Context, delegation input.Delegation, opts gemini.Op
 		return gemini.Exec(ctx, opts)
 	}
 	pooled := gemini.PoolOptions{Pin: delegation.Account, ResumeAccount: delegation.ResumeAccount, Handoff: handoffFor(ctx, delegation)}
-	return gemini.ExecAccounts(ctx, opts, pooled, agypool.JobPort{Store: store, OnChoose: jobAccountRecorder(ctx, delegation.CWD), Probe: store.ProbeQuota})
+	return gemini.ExecAccounts(ctx, opts, pooled, agypool.JobPort{Store: store, OnChoose: jobAccountRecorder(ctx, delegation.CWD), Probe: store.ProbeQuotaFor})
 }
 
 // handoffFor is what a fresh conversation continuing this job's work is

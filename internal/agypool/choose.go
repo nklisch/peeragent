@@ -43,9 +43,10 @@ type Decision struct {
 //
 // Candidates are enabled, automatic, signed in, not cooling, not holding the
 // model's quota group (a stop's hold, or a fresh reading of none left), and
-// not yet tried by this job. While some candidate has room, one whose fresh
-// reading is below the low threshold is passed over, so a group moves on
-// before it runs dry. The group's active account is kept while it is a
+// not yet tried by this job. A resumed session's account is taken first
+// while it is a candidate, low or not. Otherwise, while some candidate has
+// room, one whose fresh reading is below the low threshold is passed over, so
+// a group moves on before it runs dry. The group's active account is kept while it is a
 // candidate, however many jobs run on it; otherwise the next account is the
 // candidate whose known reset for the group is soonest (unknown last), then
 // lower priority, then least recently used, then name. A pinned attempt takes
@@ -79,6 +80,13 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 	if len(candidates) == 0 {
 		return Decision{Refusal: refusal(st, scope, group, now, gemini.ScopePool)}
 	}
+	// A resumed session keeps its own account while it has any room: moving
+	// it would start a fresh conversation and lose the saved one.
+	for _, account := range candidates {
+		if req.Prefer != "" && account.Name == req.Prefer {
+			return Decision{Account: account.Name, Reason: ReasonResumed}
+		}
+	}
 	active := st.Active[group]
 	var roomy []Account
 	for _, account := range candidates {
@@ -94,14 +102,9 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 		}
 		candidates = roomy
 	}
-	for _, want := range []struct{ name, reason string }{{req.Prefer, ReasonResumed}, {active, ReasonActive}} {
-		if want.name == "" {
-			continue
-		}
-		for _, account := range candidates {
-			if account.Name == want.name {
-				return Decision{Account: account.Name, Reason: want.reason}
-			}
+	for _, account := range candidates {
+		if active != "" && account.Name == active {
+			return Decision{Account: account.Name, Reason: ReasonActive}
 		}
 	}
 	slices.SortStableFunc(candidates, func(a, b Account) int { return compareNext(st, group, a, b, now) })

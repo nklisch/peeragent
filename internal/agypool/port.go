@@ -19,9 +19,9 @@ type JobPort struct {
 	// OnChoose names the job's account in its record and index entry. It
 	// runs under pool.lock with the choice, so the pool and the job agree.
 	OnChoose func(account string) error
-	// Probe reads an idle account's quota before a choice (Store.ProbeQuota);
-	// nil decides on what the pool already knows.
-	Probe func(ctx context.Context, account string) (bool, error)
+	// Probe reads an idle account's quota for groups before a choice
+	// (Store.ProbeQuotaFor); nil decides on what the pool already knows.
+	Probe func(ctx context.Context, account string, groups []string) (bool, error)
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -35,16 +35,46 @@ func (p JobPort) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Next chooses the account for the job's next attempt, under pool.lock.
+// Next chooses the account for the job's next attempt, under pool.lock. When
+// the choice falls on an account a quota probe is reading, it waits for the
+// probe to end and chooses again: the probe's agy and the job's never run at
+// once on one account.
 func (p JobPort) Next(ctx context.Context, ask gemini.Ask) (gemini.Account, *gemini.Refusal, error) {
 	if err := ctx.Err(); err != nil {
 		return gemini.Account{}, nil, err
 	}
 	p.probeBeforeChoice(ctx, ask)
+	for {
+		account, refusal, probing, err := p.next(ask)
+		if err != nil || probing.IsZero() {
+			return account, refusal, err
+		}
+		wait := time.NewTimer(min(probeWaitStep, max(time.Until(probing), time.Millisecond)))
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return gemini.Account{}, nil, ctx.Err()
+		case <-wait.C:
+		}
+	}
+}
+
+// probeWaitStep is how often a job waiting on a probe looks again.
+const probeWaitStep = 200 * time.Millisecond
+
+// next is one locked choice; probing is set, and nothing taken, when the
+// choice is an account a probe is reading.
+func (p JobPort) next(ask gemini.Ask) (gemini.Account, *gemini.Refusal, time.Time, error) {
 	var decision Decision
+	var probing time.Time
 	now := p.now()
 	err := p.Store.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		decision = Choose(*cfg, *st, Request{Model: ask.Model, Tried: ask.Tried, Prefer: ask.Prefer, Only: ask.Only}, now)
+		if decision.Refusal == nil {
+			if probing = st.account(decision.Account).probing(now); !probing.IsZero() {
+				return nil, nil
+			}
+		}
 		group := gemini.QuotaGroup(ask.Model)
 		if decision.Refusal != nil {
 			if decision.Refusal.Kind != gemini.KindQuota || decision.Refusal.Scope != gemini.ScopePool {
@@ -64,10 +94,10 @@ func (p JobPort) Next(ctx context.Context, ask gemini.Ask) (gemini.Account, *gem
 		}
 		return events, nil
 	})
-	if err != nil || decision.Refusal != nil {
-		return gemini.Account{}, decision.Refusal, err
+	if err != nil || decision.Refusal != nil || !probing.IsZero() {
+		return gemini.Account{}, decision.Refusal, probing, err
 	}
-	return gemini.Account{Name: decision.Account, GeminiDir: p.Store.AccountDir(decision.Account)}, nil, nil
+	return gemini.Account{Name: decision.Account, GeminiDir: p.Store.AccountDir(decision.Account)}, nil, time.Time{}, nil
 }
 
 // Record changes the pool's state by how an attempt ended. Outcomes the pool
@@ -112,52 +142,63 @@ func RunningJobs() (map[string][]RunningJob, error) {
 }
 
 // probeBeforeChoice reads the quota of the accounts a choice turns on, when
-// they are idle and what the pool knows of them is stale: the account the
-// choice keeps (so a group leaves it before it runs dry), or, when the group
-// moves, every account it could move to (so the move goes by agy's resets).
-// Each probe keeps to its own rate; together they wait at most choose.
+// they are idle and the pool has no reading of the job's group that counts:
+// the account the choice keeps (so a group leaves it before it runs dry), or,
+// when the group moves, every account it could move to (so the move goes by
+// agy's resets). A probe can change the choice, so it is made again after
+// each round, until no account it turns on is due, each probed at most once,
+// all within choose. Each probe keeps to its own rate and claims its account
+// under the lock (Store.ProbeQuotaFor).
 func (p JobPort) probeBeforeChoice(ctx context.Context, ask gemini.Ask) {
 	if p.Probe == nil || !QuotaReadable() {
 		return
 	}
-	cfg, st, err := p.Store.Load()
-	if err != nil {
-		return
-	}
-	now := p.now()
-	req := Request{Model: ask.Model, Tried: ask.Tried, Prefer: ask.Prefer, Only: ask.Only}
-	decision := Choose(cfg, st, req, now)
-	if decision.Refusal != nil {
-		return
-	}
-	targets := []string{decision.Account}
-	if decision.Reason == ReasonNext {
-		tried := map[string]bool{}
-		for _, name := range ask.Tried {
-			tried[name] = true
-		}
-		_, candidates := automaticCandidates(cfg, st, gemini.QuotaGroup(ask.Model), tried, now)
-		targets = targets[:0]
-		for _, account := range candidates {
-			targets = append(targets, account.Name)
-		}
-	}
-	running, err := runningJobs()
-	if err != nil {
-		return
-	}
 	ctx, cancel := context.WithTimeout(ctx, quotaLimits.choose)
 	defer cancel()
-	var wg sync.WaitGroup
-	for _, name := range targets {
-		if len(running[name]) > 0 || !probeDue(st, name, now) {
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, _ = p.Probe(ctx, name)
-		}()
+	group := gemini.QuotaGroup(ask.Model)
+	groups := []string{group}
+	req := Request{Model: ask.Model, Tried: ask.Tried, Prefer: ask.Prefer, Only: ask.Only}
+	tried := map[string]bool{}
+	for _, name := range ask.Tried {
+		tried[name] = true
 	}
-	wg.Wait()
+	probed := map[string]bool{}
+	for ctx.Err() == nil {
+		cfg, st, err := p.Store.Load()
+		if err != nil {
+			return
+		}
+		now := p.now()
+		decision := Choose(cfg, st, req, now)
+		if decision.Refusal != nil {
+			return
+		}
+		targets := []string{decision.Account}
+		if decision.Reason == ReasonNext {
+			_, candidates := automaticCandidates(cfg, st, group, tried, now)
+			targets = targets[:0]
+			for _, account := range candidates {
+				targets = append(targets, account.Name)
+			}
+		}
+		var due []string
+		for _, name := range targets {
+			if !probed[name] && probeDue(st, name, groups, now) {
+				due = append(due, name)
+			}
+		}
+		if len(due) == 0 {
+			return
+		}
+		var wg sync.WaitGroup
+		for _, name := range due {
+			probed[name] = true
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = p.Probe(ctx, name, groups)
+			}()
+		}
+		wg.Wait()
+	}
 }

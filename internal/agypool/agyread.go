@@ -32,7 +32,12 @@ func QuotaReadable() bool { return runtime.GOOS == "linux" }
 // language server listens on two loopback ports, one plain HTTP and one HTTPS
 // with a certificate it made itself; each is tried both ways. The call names
 // no credential, and nothing but the quota fields is decoded from the answer.
+// The whole read, every port and scheme, is bounded by ask; the readings are
+// stamped with when it began.
 func ReadQuota(ctx context.Context, pid int) (Readings, error) {
+	began := time.Now().UTC()
+	ctx, cancel := context.WithTimeout(ctx, quotaLimits.ask)
+	defer cancel()
 	ports, err := listeningPorts(pid)
 	if err != nil {
 		return Readings{}, err
@@ -40,7 +45,9 @@ func ReadQuota(ctx context.Context, pid int) (Readings, error) {
 	if len(ports) == 0 {
 		return Readings{}, errors.New("agy is not listening on any loopback port yet")
 	}
-	return readStatus(ctx, ports)
+	readings, err := readStatus(ctx, ports)
+	readings.At = began
+	return readings, err
 }
 
 // readStatus asks each port, over HTTP and then HTTPS, until one answers with
@@ -149,34 +156,43 @@ func (s Store) keepReadings(name string, readings Readings, source string, now t
 // WatchQuota reads the account's quota from the agy a job's attempt runs on:
 // at most once per jobEvery per account while it runs, across every job on
 // the account, and once more as the attempt ends (unless it was cancelled).
-// A read that fails changes nothing.
+// Ending the watch never waits on a read in flight: it is abandoned, so a
+// cancel reaches agy's group as fast as without the watch; the read as an
+// attempt ends gives way to the job's own cancellation. A read that fails
+// changes nothing.
 func (p JobPort) WatchQuota(ctx context.Context, account string, pid int) func(final bool) {
 	if !QuotaReadable() {
 		return func(bool) {}
 	}
-	stop, done := make(chan struct{}), make(chan struct{})
+	watching, stop := context.WithCancel(ctx)
+	every := quotaLimits.jobEvery
 	go func() {
-		defer close(done)
-		ticker := time.NewTicker(quotaLimits.jobEvery)
+		ticker := time.NewTicker(every)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stop:
-				return
-			case <-ctx.Done():
+			case <-watching.Done():
 				return
 			case <-ticker.C:
-				p.readJob(ctx, account, pid, false)
+				p.readJob(watching, account, pid, false)
 			}
 		}
 	}()
 	var once sync.Once
 	return func(final bool) {
 		once.Do(func() {
-			close(stop)
-			<-done
-			if final {
+			stop()
+			if !final || ctx.Err() != nil {
+				return
+			}
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
 				p.readJob(ctx, account, pid, true)
+			}()
+			select {
+			case <-finished:
+			case <-ctx.Done():
 			}
 		})
 	}
@@ -202,11 +218,11 @@ func (p JobPort) readJob(ctx context.Context, account string, pid int, ending bo
 		*st, claimed = claimJobRead(*st, account, now)
 		return nil, nil
 	})
-	if err != nil || !claimed {
+	if err != nil || !claimed || ctx.Err() != nil {
 		return
 	}
-	readings, err := readAgyQuota(context.WithoutCancel(ctx), pid)
-	if err != nil {
+	readings, err := readAgyQuota(ctx, pid)
+	if err != nil || ctx.Err() != nil {
 		return
 	}
 	_ = p.Store.keepReadings(account, readings, QuotaFromJob, p.now())
@@ -220,21 +236,36 @@ func (p JobPort) readJob(ctx context.Context, account string, pid int, ending bo
 // whether it probed. A sign-in the probe finds lapsed is recorded as a
 // test's would be.
 func (s Store) ProbeQuota(ctx context.Context, name string) (bool, error) {
+	return s.ProbeQuotaFor(ctx, name, Groups)
+}
+
+// ProbeQuotaFor is ProbeQuota for a job that needs only groups read.
+func (s Store) ProbeQuotaFor(ctx context.Context, name string, groups []string) (bool, error) {
+	return s.probeQuota(ctx, name, groups)
+}
+
+// probeQuota probes when one of groups lacks a reading that counts. The
+// claim is one decision under pool.lock with the job index read in the same
+// step, and it marks the account as probing: a job choosing it waits for the
+// probe to end (JobPort.Next), so a probe's agy and a job's never run at once
+// on one account.
+func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bool, error) {
 	if !QuotaReadable() {
-		return false, nil
-	}
-	running, err := runningJobs()
-	if err != nil {
-		return false, err
-	}
-	if len(running[name]) > 0 {
 		return false, nil
 	}
 	now := s.now()
 	claimed := false
-	err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
-		if account, ok := cfg.find(name); ok && account.Enabled {
-			*st, claimed = claimProbe(*st, name, now)
+	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		account, ok := cfg.find(name)
+		if !ok || !account.Enabled || !probeDue(*st, name, groups, now) {
+			return nil, nil
+		}
+		running, err := runningJobs()
+		if err != nil {
+			return nil, err
+		}
+		if len(running[name]) == 0 {
+			*st, claimed = claimProbe(*st, name, groups, now)
 		}
 		return nil, nil
 	})
@@ -250,17 +281,32 @@ func (s Store) ProbeQuota(ctx context.Context, name string) (bool, error) {
 		defer cancel()
 		readings, readErr = readWhenUp(up, pid)
 	})
+	// agy is stopped: the account is free for jobs again, whatever the probe
+	// found.
+	var prior []Event
+	if readErr == nil && len(readings.Unknown) > 0 {
+		prior, _ = s.Events()
+	}
 	now = s.now()
-	if outcome.Kind == gemini.KindSignIn || outcome.Kind == gemini.KindVerification {
-		return true, s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
-			if !cfg.Has(name) {
-				return nil, nil
-			}
+	err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		if !cfg.Has(name) {
+			return nil, nil
+		}
+		*st = st.clone()
+		account := st.account(name)
+		account.QuotaProbing = time.Time{}
+		st.Accounts[name] = account
+		if outcome.Kind == gemini.KindSignIn || outcome.Kind == gemini.KindVerification {
 			return recordProbe(st, name, outcome, now), nil
-		})
+		}
+		if readErr != nil {
+			return nil, nil
+		}
+		*st = ApplyQuota(*st, name, readings, QuotaFromProbe, now)
+		return unknownModelEvents(prior, readings.Unknown, name, now), nil
+	})
+	if err == nil && readErr != nil && outcome.Kind != gemini.KindSignIn && outcome.Kind != gemini.KindVerification {
+		err = fmt.Errorf("read %s's quota: %w", name, readErr)
 	}
-	if readErr != nil {
-		return true, fmt.Errorf("read %s's quota: %w", name, readErr)
-	}
-	return true, s.keepReadings(name, readings, QuotaFromProbe, now)
+	return true, err
 }

@@ -52,6 +52,10 @@ var quotaLimits = struct {
 	ask, up, probe time.Duration
 	// choose bounds the probes the chooser waits for before it decides.
 	choose time.Duration
+	// probing is how long a probe keeps its account from jobs at most: the
+	// probe's own bound and a margin for its stop. A probe that ends clears
+	// it at once; one whose process died leaves it to lapse.
+	probing time.Duration
 }{
 	jobEvery:   time.Minute,
 	probeEvery: 10 * time.Minute,
@@ -61,6 +65,7 @@ var quotaLimits = struct {
 	up:         8 * time.Second,
 	probe:      45 * time.Second,
 	choose:     45 * time.Second,
+	probing:    60 * time.Second,
 }
 
 // Quota is one quota group's reading on one account.
@@ -81,10 +86,12 @@ type GroupQuota struct {
 }
 
 // Readings are one GetUserStatus answer by quota group, with the labels of
-// models that fit no group.
+// models that fit no group. At is when the read began: readings are ordered
+// by it, never by when they reach the store.
 type Readings struct {
 	Groups  map[string]GroupQuota
 	Unknown []string
+	At      time.Time
 }
 
 // errNoQuota says agy answered without any model's quota: its language
@@ -171,12 +178,19 @@ func labelGroup(label string) string {
 	return ""
 }
 
-// ApplyQuota keeps a reading of account name. A reset a used window names is
-// a reset agy named, kept as a quota stop's is; an unused window's reset is
-// only a window from now and is not kept. A reading never lifts a hold a
+// ApplyQuota keeps a reading of account name, stamped with when it was read
+// (readings.At, else now). A group's reading taken before the one it holds is
+// dropped: jobs and probes finish in any order. A reset a used window names
+// is a reset agy named, kept as a quota stop's is; an unused window's reset
+// is only a window from now and is not kept. A reading never lifts a hold a
 // stop set: Antigravity's limit on non-Google models can stop an account
 // whose models still read full.
 func ApplyQuota(st State, name string, readings Readings, source string, now time.Time) State {
+	at := readings.At
+	if at.IsZero() {
+		at = now
+	}
+	at = at.UTC()
 	st = st.clone()
 	account := st.account(name)
 	for _, group := range Groups {
@@ -185,9 +199,12 @@ func ApplyQuota(st State, name string, readings Readings, source string, now tim
 			continue
 		}
 		state := account.Groups[group]
-		state.Quota = &Quota{Fraction: reading.Fraction, ResetAt: reading.ResetAt, ReadAt: now, Source: source}
-		if reading.Fraction < 1 && reading.ResetAt.After(now) {
-			state.Resets = addReset(state.Resets, Reset{At: reading.ResetAt, Told: now})
+		if state.Quota != nil && state.Quota.ReadAt.After(at) {
+			continue
+		}
+		state.Quota = &Quota{Fraction: reading.Fraction, ResetAt: reading.ResetAt, ReadAt: at, Source: source}
+		if reading.Fraction < 1 && reading.ResetAt.After(at) {
+			state.Resets = addReset(state.Resets, Reset{At: reading.ResetAt, Told: at})
 		}
 		account.Groups[group] = state
 	}
@@ -195,11 +212,12 @@ func ApplyQuota(st State, name string, readings Readings, source string, now tim
 	return st
 }
 
-// reading is the group's reading while it counts: fresh, and for a window
-// that has not reset since.
+// reading is the group's reading while it counts: fresh, for a window that
+// has not reset since, and on a host that reads quota (a state file carried
+// from another machine steers nothing here).
 func (a AccountState) reading(group string, now time.Time) (Quota, bool) {
 	q := a.Groups[group].Quota
-	if q == nil || now.Sub(q.ReadAt) > quotaLimits.fresh || !q.ResetAt.IsZero() && !now.Before(q.ResetAt) {
+	if q == nil || !QuotaReadable() || now.Sub(q.ReadAt) > quotaLimits.fresh || !q.ResetAt.IsZero() && !now.Before(q.ResetAt) {
 		return Quota{}, false
 	}
 	return *q, true
@@ -245,14 +263,23 @@ func (a AccountState) holdReason(group string, now time.Time) string {
 	return state.Stop
 }
 
-// freshReading says some group has a reading that counts.
-func (a AccountState) freshReading(now time.Time) bool {
-	for _, group := range Groups {
-		if q := a.Groups[group].Quota; q != nil && now.Sub(q.ReadAt) <= quotaLimits.fresh {
+// lacksReading says some of groups has no reading that counts.
+func (a AccountState) lacksReading(groups []string, now time.Time) bool {
+	for _, group := range groups {
+		if _, ok := a.reading(group, now); !ok {
 			return true
 		}
 	}
 	return false
+}
+
+// probing is when the probe in flight on the account ends at the latest;
+// zero when none is.
+func (a AccountState) probing(now time.Time) time.Time {
+	if now.Before(a.QuotaProbing) {
+		return a.QuotaProbing
+	}
+	return time.Time{}
 }
 
 // claimJobRead takes the turn to ask a running job's agy, at most once per
@@ -270,24 +297,27 @@ func claimJobRead(st State, name string, now time.Time) (State, bool) {
 }
 
 // probeDue says an idle account may have an agy started to read its quota:
-// it is signed in, has no reading that counts, and was not probed within
-// probeEvery.
-func probeDue(st State, name string, now time.Time) bool {
+// it is signed in, one of groups has no reading that counts, no probe is in
+// flight, and it was not probed within probeEvery.
+func probeDue(st State, name string, groups []string, now time.Time) bool {
 	account := st.account(name)
-	if account.signInBlocked() || account.freshReading(now) {
+	if account.signInBlocked() || !account.lacksReading(groups, now) || !account.probing(now).IsZero() {
 		return false
 	}
 	return account.QuotaProbedAt.IsZero() || now.Sub(account.QuotaProbedAt) >= quotaLimits.probeEvery
 }
 
-// claimProbe takes the turn to probe an idle account.
-func claimProbe(st State, name string, now time.Time) (State, bool) {
-	if !probeDue(st, name, now) {
+// claimProbe takes the turn to probe an idle account, under pool.lock with
+// the job index read in the same step: no job runs on it, and until the
+// probe ends (or probing lapses) no job takes it.
+func claimProbe(st State, name string, groups []string, now time.Time) (State, bool) {
+	if !probeDue(st, name, groups, now) {
 		return st, false
 	}
 	st = st.clone()
 	account := st.account(name)
 	account.QuotaProbedAt = now
+	account.QuotaProbing = now.Add(quotaLimits.probing)
 	st.Accounts[name] = account
 	return st, true
 }

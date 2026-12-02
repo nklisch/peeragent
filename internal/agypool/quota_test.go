@@ -205,19 +205,19 @@ func TestQuotaReadsKeepToTheirRates(t *testing.T) {
 	if _, ok := claimJobRead(st, "a", t0.Add(quotaLimits.jobEvery)); !ok {
 		t.Fatal("a job read after the bound refused")
 	}
-	st, ok = claimProbe(State{}, "a", t0)
+	st, ok = claimProbe(State{}, "a", Groups, t0)
 	if !ok {
 		t.Fatal("first probe refused")
 	}
-	if _, ok := claimProbe(st, "a", t0.Add(quotaLimits.probeEvery-time.Second)); ok {
+	if _, ok := claimProbe(st, "a", Groups, t0.Add(quotaLimits.probeEvery-time.Second)); ok {
 		t.Fatal("a second probe within the bound")
 	}
-	if _, ok := claimProbe(st, "a", t0.Add(quotaLimits.probeEvery)); !ok {
+	if _, ok := claimProbe(st, "a", Groups, t0.Add(quotaLimits.probeEvery)); !ok {
 		t.Fatal("a probe after the bound refused")
 	}
 	// A fresh reading from a job leaves nothing to probe.
 	read := dryAt(0.5, t0.Add(time.Hour), t0)
-	if probeDue(read, "a", t0.Add(time.Minute)) {
+	if probeDue(read, "a", []string{gemini.QuotaGroupGemini}, t0.Add(time.Minute)) {
 		t.Fatal("probe due with a fresh reading")
 	}
 }

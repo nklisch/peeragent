@@ -337,16 +337,22 @@ quota from its own jobs' stops and from agy itself. Every `agy acp` runs agy's
 language server in the same process, on two loopback ports (one plain HTTP,
 one HTTPS with a certificate it made itself); on Linux the pool finds them
 from the process's socket inodes in `/proc/PID/fd` and the listening sockets
-in `/proc/PID/net/tcp{,6}`, and asks `GetUserStatus` on each both ways. The
+in `/proc/PID/net/tcp{,6}` bound to 127.0.0.1, the one address it dials,
+and asks `GetUserStatus` on each both ways, the whole read bounded at once. The
 answer gives every model's remaining fraction and reset; the pool decodes only
 those fields (the answer also names the Google account) and keeps each quota
 group's lowest model, by label, logging once a model that fits neither group.
 A running job's agy is asked through the runner's watch hook at most once a
-minute per account and again as each attempt ends; an idle account is read,
+minute per account and again as each attempt ends; ending the watch abandons
+a read in flight, so a cancel reaches agy's group at once. Readings are
+ordered by when they were taken, and an older one never replaces a newer. An
+idle account is read,
 when the page is open or a choice turns on it, by a short-lived agy started in
 its folder the way a job starts one, which opens a session without a prompt,
 is asked once and is stopped with its process group, at most once every ten
-minutes. A reading counts for ten minutes: while it counts, an empty group
+minutes. Its claim is one decision under `pool.lock` with the job index, and
+marks the account as probing: a job whose choice falls there waits for the
+probe to end. A reading counts for ten minutes: while it counts, an empty group
 holds the account until its reset and a group below a tenth left passes the
 active account over while another has room; a used window's reset is kept as
 a reset agy named; a reading never lifts a stop's hold. Other platforms read

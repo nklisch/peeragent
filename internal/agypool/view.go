@@ -93,7 +93,7 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 		state := st.account(account.Name)
 		view := AccountStatus{
 			Name: account.Name, Priority: account.Priority, Enabled: account.Enabled, Automatic: account.Automatic,
-			SignIn: "signed_in", LastUsedAt: state.LastUsedAt, QuotaProbedAt: state.QuotaProbedAt, QuotaProbeDue: QuotaReadable() && probeDue(st, account.Name, now), Running: running[account.Name],
+			SignIn: "signed_in", LastUsedAt: state.LastUsedAt, QuotaProbedAt: state.QuotaProbedAt, QuotaProbeDue: QuotaReadable() && probeDue(st, account.Name, Groups, now), Running: running[account.Name],
 		}
 		if view.Running == nil {
 			view.Running = []RunningJob{}

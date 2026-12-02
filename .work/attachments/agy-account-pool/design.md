@@ -144,17 +144,21 @@ agy fetches that status as its own client, as the desktop app does; the pool ask
 agy. The answer also names the Google account, its picture and its plan: only the quota fields are
 decoded, and nothing else is logged, stored or shown.
 
-- **Ports:** on Linux, the process's socket inodes (`/proc/PID/fd`) matched against the listening
-  loopback sockets in `/proc/PID/net/tcp` and `tcp6`; each port is asked over HTTP, then HTTPS.
+- **Ports:** on Linux, the process's socket inodes (`/proc/PID/fd`) matched against the sockets
+  listening on 127.0.0.1 (the one address dialled) in `/proc/PID/net/tcp` and `tcp6`; each port is
+  asked over HTTP, then HTTPS, the whole read bounded at once.
   Other platforms read no quota and say so on the page; the pool works from stops alone there.
 - **Groups:** a label starting `Gemini` is the Gemini group; `Claude` or `GPT` the non-Google group;
   anything else (agy's `Orchestrator (...)` entries) is logged once as an event and left out. A
   group's reading is its lowest model's. protobuf's JSON leaves a zero out, so a model with a reset
   and no fraction has none left.
 - **When:** a running job's agy through the runner's watch hook, at most once a minute per account
-  across every job, and once more as each attempt ends (not when it was cancelled). An idle account
-  (no job running) is probed when the page is polled, or before a choice that keeps it or moves the
-  group: agy starts in the account's folder as for a job (`SSH_CONNECTION` set, the credential
+  across every job, and once more as each attempt ends (not when it was cancelled); ending the watch
+  abandons a read in flight, never waits on it. An idle account is probed when the page or the T3
+  feed is polled, or before a choice that keeps it or moves the group (and again when a probe
+  changes that choice), for the groups it lacks a reading of. The claim reads the job index under
+  `pool.lock` and marks the account as probing; a job whose choice falls on it waits until the probe
+  ends, so a probe's agy and a job's never share an account. The probe: agy starts in the account's folder as for a job (`SSH_CONNECTION` set, the credential
   variables dropped), opens a session without a prompt (the language server starts with the first
   session), is asked once, and is stopped by its own pid with its process group; at most once every
   ten minutes per account. All three bounds are starting values.
@@ -162,7 +166,9 @@ decoded, and nothing else is logged, stored or shown.
   the account until its reset, as a stop's hold does; a group below a tenth left passes the account
   over while another candidate is above it, so the active account hands the group on before a job
   runs it dry mid-turn (a turn often spends a few hundredths of a five-hour window, and the jobs
-  already there keep running). A stale reading holds nothing and moves nothing; it only orders.
+  already there keep running). A resumed session keeps its own account while it has any room. A
+  stale reading holds nothing and moves nothing; it only orders. Readings are ordered by when they
+  were taken: an older one arriving late is dropped.
 - **Resets:** a used window's reset (fraction below one) is a reset agy named and is kept with the
   stops' resets, so the next account is still the one whose reset is soonest. A full window's reset
   moves with the clock (a window from now) and is not kept. A reading never lifts a stop's hold:

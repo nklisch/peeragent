@@ -539,7 +539,8 @@ does a resumed session with no pool account in its job history.
   `providerInstanceId` from the account's `t3_instance` in `pool.json` when
   set) and one window per quota group (`kind: "other"`): a spent or cooling
   group at `usedPercent: 100` with `resetsAt` its return; otherwise the share
-  agy last reported used, with `resetsAt` while its window is in use. A group
+  agy reported used while that reading counts (fresh, its window not yet
+  reset), with `resetsAt` while its window is in use. A group
   agy has not reported has no window.
 - `install-service` writes the systemd user unit
   `peeragent-agy-pool.service` (running `serve --no-browser` with this
@@ -563,13 +564,19 @@ The pool reads each account's quota from agy's own local language server
 (`GetUserStatus` on the loopback ports of an agy it started; never a Google
 endpoint, never a credential): every model's remaining fraction and reset,
 kept per group as its lowest model's, with when it was read and whether from
-a job's agy or a probe. A model whose fraction is left out with a reset has
-none left. A job's agy is read at most once a minute per account while it
-runs and as each attempt ends; an idle account (no job running) is probed, at
-most once every ten minutes, when the page is open or before a choice that
-keeps or moves to it: agy starts in the account's folder as for a job, opens a
-session without a prompt, is asked once, and is stopped with its process
-group. A reading counts for ten minutes. While it counts, a group read empty
+a job's agy or a probe; a reading taken before the one a group holds is
+dropped, whatever order they arrive in. A model whose fraction is left out
+with a reset has none left. A job's agy is read at most once a minute per
+account while it runs and as each attempt ends; a cancel never waits on a
+read. An idle account is probed, at most once every ten minutes, when the
+page or the T3 feed is polled or before a choice that keeps or moves to it,
+again after a probe changes that choice, for the group the job needs: agy
+starts in the account's folder as for a job, opens a session without a
+prompt, is asked once, and is stopped with its process group. A probe claims
+its account under `pool.lock` only while the job index shows no job on it,
+and until the probe ends a job whose choice falls on that account waits for
+it, so a probe's agy and a job's never run at once on one account. A reading
+counts for ten minutes. While it counts, a group read empty
 holds the account until its reset as a quota stop does, and an account below
 a tenth left is passed over, the active one included, while another candidate
 is above it; with none above it the low accounts still take jobs. A stale
@@ -577,9 +584,11 @@ reading holds nothing and moves nothing. A used window's reset is a reset agy
 named and orders the next account as a stop's does; an unused window's reset
 is a window from now and is not kept. A reading never lifts a stop's hold:
 Antigravity's limit on non-Google models can stop an account whose Opus still
-reads full. Hosts other than Linux read no quota. Each group has one active
+reads full. Hosts other than Linux read no quota, and readings carried in a
+state file from another host steer nothing. Each group has one active
 account that every job of the group takes while it is a candidate, parallel
-jobs included; a resumed session takes its own account first. Otherwise the
+jobs included; a resumed session takes its own account first, low or not,
+while it has any room: moving it would lose its saved conversation. Otherwise the
 group moves to the account whose known reset for the group is soonest (resets
 agy named in earlier stops, or in its diagnostics of them, never the one-hour
 default; once passed, carried forward only by the period three of them show

@@ -498,3 +498,24 @@ func TestListenIsLoopbackOnly(t *testing.T) {
 		t.Fatalf("listening on %s", listener.Addr())
 	}
 }
+
+// A reading too old to count, or whose window has reset, sends no window: T3
+// would show a used share nobody read lately.
+func TestTheT3FeedSendsOnlyReadingsThatCount(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stale   bool
+		windows int
+	}{{"stale", true, 0}, {"control: fresh", false, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := agypool.Status{Accounts: []agypool.AccountStatus{{Name: "a", Groups: []agypool.AccountGroupStatus{{
+				Group: gemini.QuotaGroupGemini, State: "ready",
+				Quota: &agypool.QuotaView{Quota: agypool.Quota{Fraction: 0, ResetAt: time.Now().Add(-time.Hour), ReadAt: time.Now().Add(-2 * time.Hour)}, Stale: tc.stale},
+			}}}}}
+			feed := T3Feed(agypool.Config{}, status)
+			if got := len(feed.Accounts[0].Windows); got != tc.windows {
+				t.Fatalf("windows %d, want %d", got, tc.windows)
+			}
+		})
+	}
+}

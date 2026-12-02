@@ -11,9 +11,11 @@ import (
 
 // T3 Code's HTTP quota source (HttpQuotaResponse, version 1): one account per
 // pool account and a window per quota group: a spent or cooling group at 100%
-// until it is back; otherwise the share agy last reported used, with its
-// reset while the window is in use. A group agy has not reported has no
-// window: a 0% bar would claim a usage nobody read.
+// until it is back; otherwise the share agy reported used while that reading
+// counts (fresh, its window not yet reset), with its reset while the window
+// is in use. A group with no reading that counts has no window: a bar would
+// claim a usage nobody read lately. A poll of the feed probes idle accounts
+// as the page's does.
 
 // T3Quota is the feed's body.
 type T3Quota struct {
@@ -55,7 +57,7 @@ func T3Feed(cfg agypool.Config, status agypool.Status) T3Quota {
 			case "cooling":
 				entry.Windows = append(entry.Windows, T3Window{ID: group.Group + "-cooling", Kind: "other", Label: name + " cooling", UsedPercent: 100, ResetsAt: iso(account.CooldownUntil)})
 			default:
-				if q := group.Quota; q != nil {
+				if q := group.Quota; q != nil && !q.Stale {
 					window := T3Window{ID: group.Group, Kind: "other", Label: name, UsedPercent: math.Round((1-q.Fraction)*1000) / 10}
 					if q.Fraction < 1 {
 						window.ResetsAt = iso(q.ResetAt)
@@ -95,5 +97,6 @@ func (s *Server) t3(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.probes.idle(status)
 	writeJSON(w, http.StatusOK, T3Feed(cfg, status))
 }
