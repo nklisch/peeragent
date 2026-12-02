@@ -30,3 +30,5 @@ The delegated prompt is visible through local process inspection on multi-user s
 
 ## Remediation direction
 Use stdin if Antigravity supports it; otherwise document the local argv exposure and its trust assumptions.
+
+The ACP runner (`agy-account-pool-acp-runner`) sends the prompt over stdin and closes this item.

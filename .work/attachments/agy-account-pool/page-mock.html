@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Antigravity accounts</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#16181d;--mute:#667085;--line:#e4e7ec;--ok:#1a7f4b;--okbg:#e7f6ee;--warn:#9a5b00;--warnbg:#fff4e0;--bad:#b42318;--badbg:#fdecea;--acc:#2f5bd3}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--ink:#e8eaef;--mute:#98a2b3;--line:#2a2f3a;--ok:#4cc38a;--okbg:#12291e;--warn:#f0b65a;--warnbg:#2c2210;--bad:#f97066;--badbg:#2d1414;--acc:#7c9cff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--card)}
+header h1{font-size:16px;margin:0}header .host{color:var(--mute);font-size:12px}
+header .sp{flex:1}button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;padding:5px 10px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}button.link{border:0;background:none;color:var(--acc);padding:2px 4px}
+main{max-width:1100px;margin:0 auto;padding:16px 20px}
+.strip{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.tile .m{font-weight:600}.tile .v{font-size:13px;color:var(--mute)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.card.off{opacity:.6}
+.top{display:flex;align-items:center;gap:8px}.name{font-weight:650;font-size:15px}.who{color:var(--mute);font-size:12px}
+.prio{margin-left:auto;color:var(--mute);font-size:12px}
+.row{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px dashed var(--line)}
+.row:first-of-type{border-top:0}.row .model{width:58px;font-weight:550}
+.pill{font-size:12px;border-radius:999px;padding:1px 8px}
+.ok{background:var(--okbg);color:var(--ok)}.warn{background:var(--warnbg);color:var(--warn)}.bad{background:var(--badbg);color:var(--bad)}
+.when{color:var(--mute);font-size:12px;margin-left:auto}
+.jobs{margin:8px 0 6px;display:flex;flex-wrap:wrap;gap:6px}.job{font:12px ui-monospace,monospace;border:1px solid var(--line);border-radius:6px;padding:1px 6px}
+.foot{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--mute)}.foot .sp{flex:1}
+.switch{display:inline-flex;align-items:center;gap:5px}
+.events{margin-top:18px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+.events h2{font-size:13px;margin:0 0 6px}.ev{font-size:13px;padding:3px 0;color:var(--mute)}.ev b{color:var(--ink);font-weight:550}
+.modal{position:fixed;inset:0;background:#0007;display:flex;align-items:center;justify-content:center}
+.dlg{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;width:min(460px,92vw)}
+.dlg h3{margin:0 0 8px;font-size:15px}.dlg ol{padding-left:18px;margin:6px 0 10px}.dlg input{width:100%;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink)}
+.dlg .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+@media (max-width:700px){.strip{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Antigravity accounts</h1><span class="host">peeragent agy-pool · 127.0.0.1:4319</span>
+  <span class="sp"></span><button>Refresh</button><button class="pri" onclick="document.getElementById('m').style.display='flex'">Add account</button>
+</header>
+<main>
+  <div class="strip">
+    <div class="tile"><div class="m">Neon</div><div class="v">1 of 3 ready · 1 cooling · 3 jobs running</div></div>
+    <div class="tile"><div class="m">Carbon</div><div class="v">3 of 3 ready · idle</div></div>
+    <div class="tile"><div class="m">Opus</div><div class="v"><span class="pill bad">all spent</span> first back Thu 09:05 (in 13h 20m)</div></div>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <div class="top"><span class="name">main</span><span class="who">signed in</span><span class="prio">priority 1</span></div>
+      <div class="row"><span class="model">Neon</span><span class="pill ok">ready</span><span class="when">2 running</span></div>
+      <div class="row"><span class="model">Carbon</span><span class="pill ok">ready</span></div>
+      <div class="row"><span class="model">Opus</span><span class="pill bad">spent</span><span class="when">back Thu 09:05 · in 13h 20m</span></div>
+      <div class="jobs"><span class="job">7f3a21 neon · voxlar-dngjen</span><span class="job">c04e9b neon · peeragent</span></div>
+      <div class="foot"><span>last used 2 min ago</span><span class="sp"></span><label class="switch"><input type="checkbox" checked> on</label><button class="link">↑</button><button class="link">↓</button><button class="link">Test</button><button class="link">⋯</button></div>
+    </div>
+
+    <div class="card">
+      <div class="top"><span class="name">alt1</span><span class="who">signed in</span><span class="prio">priority 2</span></div>
+      <div class="row"><span class="model">Neon</span><span class="pill bad">spent</span><span class="when">back 18:40 · in 2h 14m</span></div>
+      <div class="row"><span class="model">Carbon</span><span class="pill ok">ready</span></div>
+      <div class="row"><span class="model">Opus</span><span class="pill bad">spent</span><span class="when">back Fri 11:30 · in 1d 15h</span></div>
+      <div class="jobs"></div>
+      <div class="foot"><span>last used 40 min ago</span><span class="sp"></span><label class="switch"><input type="checkbox" checked> on</label><button class="link">↑</button><button class="link">↓</button><button class="link">Test</button><button class="link">⋯</button></div>
+    </div>
+
+    <div class="card">
+      <div class="top"><span class="name">alt2</span><span class="who" style="color:var(--bad)">needs sign-in</span><span class="prio">priority 3</span></div>
+      <div class="row"><span class="model">Neon</span><span class="pill warn">cooling 3m</span><span class="when">busy (429), retry 16:29</span></div>
+      <div class="row"><span class="model">Carbon</span><span class="pill ok">ready</span></div>
+      <div class="row"><span class="model">Opus</span><span class="pill bad">spent</span><span class="when">back Thu 22:10 · in 1d 2h</span></div>
+      <div class="jobs"><span class="job">9c1e44 neon · deepest-depths</span></div>
+      <div class="foot"><span>last used 5 min ago</span><span class="sp"></span><button class="pri" style="padding:3px 9px">Sign in again</button><label class="switch"><input type="checkbox" checked> on</label><button class="link">⋯</button></div>
+    </div>
+  </div>
+
+  <div class="events">
+    <h2>Recent</h2>
+    <div class="ev">16:26 · <b>alt1</b> Neon spent until 18:40 — job 4b77d0 moved to <b>main</b> before it started work</div>
+    <div class="ev">16:20 · <b>alt1</b> Opus spent until Fri 11:30 — job 51aa02 continued on <b>main</b> in a fresh conversation</div>
+    <div class="ev">15:58 · <b>alt2</b> sign-in rejected (401) — sign in again</div>
+    <div class="ev">15:41 · Opus: every account spent; jobs end usage_limited until Thu 09:05</div>
+  </div>
+</main>
+
+<div class="modal" id="m" style="display:none">
+  <div class="dlg">
+    <h3>Add an Antigravity account</h3>
+    <label>Name <input value="alt3"></label>
+    <ol>
+      <li>We opened Google's sign-in page in your browser. <button class="link">Open it again</button> <button class="link">Copy link</button></li>
+      <li>Sign in with the account you want to add.</li>
+      <li>The Antigravity page then shows a code. Paste it here:</li>
+    </ol>
+    <input placeholder="Code from the Antigravity page">
+    <div class="acts"><button onclick="document.getElementById('m').style.display='none'">Cancel</button><button class="pri">Connect</button></div>
+  </div>
+</div>
+</body>
+</html>

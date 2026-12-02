@@ -19,6 +19,10 @@ Releases are represented by version tags. Release items bind active work to a ve
 
 Use kebab-case slugs. Child items use parent-prefix slugs when it improves uniqueness and scanability, for example `codex-implement-wrapper-cli`.
 
+## Attachments
+
+`.work/attachments/<item-id>/` holds a design or other dense material an item links (an epic's design, a mock). It belongs to the item and is deleted or moved with it.
+
 ## Stage Overrides
 
 None. Use the standard agile-workflow stages:
