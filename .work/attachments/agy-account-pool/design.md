@@ -19,7 +19,7 @@ evidence.
   orchestrator or the designer doing anything. Only when every enabled account is spent for that
   model does the job stop `usage_limited`, with the time the first account comes back.
 - Gemini and Opus quotas are separate on Antigravity; an account spent on one still serves the
-  other. Holds are kept per model.
+  other. Holds are kept per quota group.
 - `peeragent agy-pool status` shows, per account and model, ready / spent until a time / cooling /
   needs sign-in, and the jobs running on it. `peeragent agy-pool serve` shows the same as a page
   with sign-in, enable, priority and test buttons, and feeds T3 Code's Usage → Limits view through
@@ -85,9 +85,10 @@ Stored in `state.json`, written atomically under `pool.lock`:
 
 - Per account: `needs_sign_in` (since), `needs_verification` (with Google's validation URL),
   `cooldown_until` and `streak`, `last_used_at`.
-- Per account and model (`gemini-4-neon`, `gemini-4-carbon`, `claude-opus-5-5`): `held_until`, and
-  the stop's text for the page. A hold past its time is no hold: every reader compares with now, so
-  nothing has to "recover"; a write drops past holds.
+- Per account and quota group (`gemini`, `non-google`): `held_until`, the stop's text for the page,
+  and the resets the account was told for the group. A hold past its time is no hold: every reader
+  compares with now, so nothing has to "recover"; a write drops past holds.
+- Per quota group: its active account.
 
 Derived, never stored:
 
@@ -199,8 +200,8 @@ uses by default, so they resume through the new runner.
 
 ## Commands
 
-- `peeragent agy-pool add NAME [--priority N] [--manual]`: makes the folder, registers it, signs it
-  in. `login NAME`: signs in again and clears `needs_sign_in`/`needs_verification`.
+- `peeragent agy-pool add NAME [--priority N] [--manual] [--no-browser]`: makes the folder,
+  registers it, signs it in. `login NAME`: signs in again and clears `needs_sign_in`/`needs_verification`.
 - Sign-in: `agy acp --gemini-dir DIR --app-data-dir antigravity-acp --login` with `SSH_CONNECTION`
   set and no display. agy prints a Google link (redirect `https://antigravity.google/oauth-callback`)
   and waits for the code that page shows. peeragent opens the link in the browser (or prints it),
@@ -288,13 +289,12 @@ Google account, and an Opus-on-agy stop marks `agy` down. With the pool:
    T3's reader does not read; and reading it would add the module's first dependency.
 7. **`session/load` is the fallback, `session/resume` the method.** The agent offers `resume`,
    `load`, `close` and `list`; T3 resumes with `resume`.
-8. **Buckets are per model, not per family.** Gemini and Opus are separate (settled). Whether Neon
-   and Carbon share is unknown; keying by model costs one quick failed attempt if they share, while
-   keying by family would idle a usable account if they do not. agy's quota error names the model.
+8. **Holds are per quota group.** Every Gemini model shares one group and every non-Google model
+   the other (settled): a stop on one model holds its whole group on that account.
 9. **No separate five-hour and weekly windows.** Antigravity's stops carry short resets (minutes) and
    long ones (about five days); each is a hold until a time.
-10. **Reset-first ordering is dropped** (above), and **leases are derived from the job index**, not
-    kept with process ids to reap.
+10. **Leases are derived from the job index**, not kept with process ids to reap; the reset-first
+    order comes from the resets the pool was told (above).
 11. **`--profile` is taken** (Codex's profile); pinning is `--account`.
 12. **Pre-work versus mid-work is read from the stream**, not from a planner-step query.
 13. **The account folders get the user's agy config by a link**, or pool jobs would lose the hooks,
@@ -358,8 +358,8 @@ claude-unlimited (`claude_unlimited/router.py`, `daemon.py`, `static/`):
 - Spreading new branches by fewest assigned: left out. One active account a quota group keeps the
   prompt cache warm; the next account takes over only when the active one has no room.
 - A 403 is never "needs re-auth": brought across.
-- Sticky current account and soonest-reset ordering: left out (no per-request routing; no known
-  reset for an unspent account).
+- Sticky current account and soonest-reset ordering: brought across as each quota group's active
+  account and the order of the next one, from the resets the pool was told.
 - The usage probe of the provider's usage endpoint: left out (forbidden for Antigravity).
 - Dashboard cards with status pills, reset countdowns, enable switch, priority, activity: brought
   across smaller, per model, with a cooldown countdown it lacks.
