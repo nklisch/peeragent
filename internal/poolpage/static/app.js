@@ -186,8 +186,9 @@ function renderStrip() {
     if (g.active) {
       parts.push(" · on ", el("b", {}, g.active));
       const active = view.accounts.find((a) => a.name === g.active);
-      const q = active && (active.groups.find((x) => x.group === g.group) || {}).quota;
-      if (q && !q.stale && q.lowest && g.ready > 0) parts.push(" (" + Math.floor(q.lowest.fraction * 100) + "% left)");
+      const ag = (active && active.groups.find((x) => x.group === g.group)) || {};
+      const q = ag.state === "ready" && ag.quota;
+      if (q && !q.stale && q.lowest) parts.push(" (" + Math.floor(q.lowest.fraction * 100) + "% left)");
     }
     parts.push(running ? " · " + running + (running === 1 ? " job" : " jobs") + " running" : " · idle");
     return el("div", { class: "tile" },
