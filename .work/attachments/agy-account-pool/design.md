@@ -125,6 +125,15 @@ jobs stay on it until a limit steps around it (one account until its limit, not 
 prompt cache), and new jobs return to an account with a sooner weekly reset as soon as it is eligible
 again. A resumed session stays on its own account while it has room.
 
+**The stagger [accepted]:** each quota group's weekly windows start at even slots across the week,
+7/N days apart for N enabled accounts, so that when every account is spent the wait for the next one
+is short. A week begins at first use, so the pool starts each week itself with a tiny job at its
+slot, and an account whose week ended before its slot waits out of that group until the slot comes.
+Five-hour windows are neither started early nor staggered, and use is not paced. Among accounts with
+a running week the order above holds unchanged. The simulation behind it is
+`../agy-pool-staggered-weekly-windows/report.md`: total work about the same, and the longest stretch
+with every Opus account spent falls from about 4½–5½ days to 1½–2.
+
 - `--account NAME` (Gemini only; `--profile` stays Codex's): that account only, automatic or not.
   Its stops are recorded so unpinned jobs route round it; nothing is substituted. When it has no
   room the job stops `usage_limited` with `usage_scope: "account"`.
