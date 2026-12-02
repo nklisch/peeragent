@@ -375,6 +375,30 @@ T3 Code (`apps/server/src/provider/acp/`, `antigravityAuthSupport.ts`, `Drivers/
   pool's token history itself by listing the account folders in an instance's
   `ANTIGRAVITY_DATA_DIR`; that needs no code here.
 
+## The designer's claude-unlimited fork, to follow
+
+His fork of claude-unlimited (`~/dev/claude-unlimited`, read only; its notes are `docs/FORK.md`)
+already carries the routing he wants here. Stages 2 and 3 read it before choosing their own shape:
+
+- **One sticky lane a constrained family, seeded from the general pointer** so the first request
+  after a split keeps its prompt cache (`feat/model-lanes`, commit `c9f1e97`, `router.py`). Here a
+  lane is a quota group's active account.
+- **Soonest reset first, priority breaking ties** (`rotation_key` and `model_reset_at` in `router.py`,
+  in the uncommitted work on `feat/per-account-five-hour-check`). There the reset comes from read-only
+  usage polling; here only from the stops the pool is told, carried forward by their period, since
+  Google's usage endpoints are not called.
+- **Separate windows held apart:** a five-hour reset never clears a still-spent weekly window, and
+  each has its own switch threshold (`docs/FORK.md`). Antigravity has named none yet; the state keeps
+  room for more than one window a group.
+- **A few attempts on the same account before another,** honouring a provider's retry wait up to a
+  cap, and accounts already tried excluded before any fallback (`docs/FORK.md`).
+- **The dashboard:** each window's reset countdown with its exact local time, a missing time shown
+  as "not reported", and an activity list explaining every lane move (`docs/FORK.md`, `static/`).
+  The page here follows the same shape.
+- **Credentials on disk first,** 0700 folder and 0600 files, with an encrypted export and import for
+  moving machines (`docs/FORK.md`, "Credentials and moving machines"). The pool's folders are
+  agy's own; export and import are a later idea, not a stage.
+
 ## What stops
 
 - The print runner (`agy --print`, stream-json) is deleted by the runner stage.
