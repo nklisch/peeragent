@@ -81,7 +81,7 @@ func NormalizeDelegation(raw Delegation, getwd func() (string, error)) (Delegati
 		if raw.Agent != "gemini" {
 			return Delegation{}, errors.New("--account selects an Antigravity pool account and needs --agent gemini; --profile is Codex's")
 		}
-		if !accountName.MatchString(raw.Account) {
+		if !validAccountName(raw.Account) {
 			return Delegation{}, fmt.Errorf("--account %q is not an account name; `peeragent agy-pool status` lists them", raw.Account)
 		}
 	}

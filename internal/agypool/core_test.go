@@ -309,3 +309,29 @@ func TestWithNoCandidateThePoolSaysWhyAndWhen(t *testing.T) {
 		t.Fatalf("cooling: %+v", d.Refusal)
 	}
 }
+
+func TestANewAccountIsNamedByItsEmail(t *testing.T) {
+	cfg := Config{Accounts: []Account{{Name: "nathan", Email: "nathan@gmail.com"}, {Name: "account1"}}}
+	for _, tc := range []struct {
+		email, want string
+		fromEmail   bool
+	}{
+		{"First.Last@Example.com", "first.last", true},
+		{"nathan@work.com", "nathan@work.com", true}, // the part before @ is taken
+		{"", "account2", false},
+		// Control: what is not an address names nothing.
+		{"not-an-email", "account2", false},
+	} {
+		if name, fromEmail := NameFor(cfg, tc.email); name != tc.want || fromEmail != tc.fromEmail {
+			t.Fatalf("NameFor(%q) = %q %v, want %q %v", tc.email, name, fromEmail, tc.want, tc.fromEmail)
+		}
+	}
+	if account, ok := cfg.WithEmail("Nathan@Gmail.com"); !ok || account.Name != "nathan" {
+		t.Fatalf("WithEmail: %+v %v", account, ok)
+	}
+	for _, name := range []string{"../x", "a/b", ".hidden", "x.", "a..b"} {
+		if ValidName(name) {
+			t.Fatalf("%q passed as a name", name)
+		}
+	}
+}

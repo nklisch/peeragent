@@ -3,13 +3,14 @@ package input
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/nklisch/peeragent/internal/agypool"
 )
 
-// accountName matches agypool.ValidName: an account name is also its folder.
-var accountName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+// validAccountName is agypool's rule: an account name is also its folder.
+func validAccountName(name string) bool { return agypool.ValidName(name) }
 
 // PoolRequest is one `peeragent agy-pool` command.
 type PoolRequest struct {
@@ -26,7 +27,7 @@ type PoolRequest struct {
 }
 
 const PoolUsage = `Usage:
-  peeragent agy-pool add NAME [--priority N] [--manual] [--no-browser]
+  peeragent agy-pool add [NAME] [--priority N] [--manual] [--no-browser]
   peeragent agy-pool login NAME [--no-browser]
   peeragent agy-pool test NAME
   peeragent agy-pool status [--json]
@@ -89,14 +90,17 @@ func parsePool(args []string) (Request, error) {
 		want = 0
 	case "priority":
 		want = 2
+	case "add":
+		// Without a name the account is named by its email after sign-in.
+		want = min(len(positionals), 1)
 	}
 	if len(positionals) != want {
 		return Request{}, fmt.Errorf("agy-pool %s takes %d argument(s)\n%s", pool.Command, want, PoolUsage)
 	}
 	if want > 0 {
 		pool.Name = positionals[0]
-		if !accountName.MatchString(pool.Name) {
-			return Request{}, fmt.Errorf("account name %q: use letters, digits, - and _, starting with a letter or digit", pool.Name)
+		if !validAccountName(pool.Name) {
+			return Request{}, fmt.Errorf("account name %q: use letters, digits and . _ @ + -, starting with a letter or digit", pool.Name)
 		}
 	}
 	if pool.Command == "priority" {

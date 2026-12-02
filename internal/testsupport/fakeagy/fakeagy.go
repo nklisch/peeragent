@@ -51,6 +51,9 @@ type Script struct {
 	// session/new with -32000 until a --login on the folder succeeded.
 	LoginCode     string `json:"login_code,omitempty"`
 	RequireSignIn bool   `json:"require_sign_in,omitempty"`
+	// LoginEmail is the Google account a --login names in its log, as agy
+	// 1.5.21 does ("applyAuthResult: email=...").
+	LoginEmail string `json:"login_email,omitempty"`
 }
 
 // LoginLink is the link the fake's --login prints.
@@ -140,7 +143,7 @@ func GeminiDir(args []string) string {
 func Serve(script Script) {
 	dir := GeminiDir(os.Args)
 	if override, ok := script.ByAccount[filepath.Base(dir)]; ok && dir != "" {
-		override.LoginCode, override.RequireSignIn = script.LoginCode, script.RequireSignIn
+		override.LoginCode, override.RequireSignIn, override.LoginEmail = script.LoginCode, script.RequireSignIn, script.LoginEmail
 		script = override
 	}
 	for _, arg := range os.Args {
@@ -203,6 +206,13 @@ func login(script Script, dir string) {
 	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(tokenFile)), []byte("fake sign-in"), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if script.LoginEmail != "" {
+		logDir := filepath.Join(dir, "antigravity-acp", "log")
+		line := fmt.Sprintf("I1201 20:05:54.127462      33 server_oauth.go:221] applyAuthResult: email=%s, authMethod=consumer, quotaProject=\n", script.LoginEmail)
+		if os.MkdirAll(logDir, 0o700) == nil {
+			_ = os.WriteFile(filepath.Join(logDir, fmt.Sprintf("acp-login-20261201_200554-%d.log", os.Getpid())), []byte(line), 0o600)
+		}
 	}
 	fmt.Println("Authentication successful.")
 }

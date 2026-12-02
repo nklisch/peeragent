@@ -74,15 +74,63 @@ func requireAccount(store agypool.Store, name string) error {
 	return nil
 }
 
+// poolAdd signs a new account in, then names it: by NAME when one is given,
+// else by the email agy says it signed in as. Adding a Google account the
+// pool already has changes nothing.
 func poolAdd(ctx context.Context, out io.Writer, store agypool.Store, pool *input.PoolRequest) error {
-	if err := store.Prepare(pool.Name); err != nil {
+	if pool.Name != "" {
+		cfg, _, err := store.Load()
+		if err != nil {
+			return err
+		}
+		if cfg.Has(pool.Name) {
+			return fmt.Errorf("%s is already in the pool; sign it in again with `peeragent agy-pool login %s`", pool.Name, pool.Name)
+		}
+	}
+	dir, err := store.PrepareNew()
+	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
-	err := store.Update(now, func(cfg *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
-		if cfg.Has(pool.Name) {
-			return nil, fmt.Errorf("%s is already in the pool; sign it in again with `peeragent agy-pool login %s`", pool.Name, pool.Name)
+	adopted := false
+	defer func() {
+		if !adopted {
+			_ = store.Discard(dir)
 		}
+	}()
+	who := pool.Name
+	if who == "" {
+		who = "the new account"
+	}
+	email, err := signIn(ctx, out, dir, who, pool.NoBrowser)
+	if err != nil {
+		return fmt.Errorf("%w; nothing was added", err)
+	}
+	fmt.Fprintln(out, "\nSigned in. Testing it without spending quota...")
+	outcome := gemini.Probe(ctx, dir)
+	if email == "" {
+		email = gemini.AccountEmail(dir)
+	}
+	now := time.Now().UTC()
+	var name string
+	var fromEmail bool
+	var existing agypool.Account
+	duplicate := false
+	err = store.Update(now, func(cfg *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
+		if prior, ok := cfg.WithEmail(email); ok {
+			existing, duplicate = prior, true
+			return nil, nil
+		}
+		name = pool.Name
+		if name == "" {
+			name, fromEmail = agypool.NameFor(*cfg, email)
+		}
+		if cfg.Has(name) {
+			return nil, fmt.Errorf("%s is already in the pool; nothing was added", name)
+		}
+		if err := store.Adopt(dir, name); err != nil {
+			return nil, err
+		}
+		adopted = true
 		priority := 0
 		for _, account := range cfg.Accounts {
 			priority = max(priority, account.Priority+1)
@@ -90,41 +138,56 @@ func poolAdd(ctx context.Context, out io.Writer, store agypool.Store, pool *inpu
 		if pool.PrioritySet {
 			priority = pool.Priority
 		}
-		cfg.Accounts = append(cfg.Accounts, agypool.Account{Name: pool.Name, Priority: priority, Enabled: true, Automatic: !pool.Manual})
-		if st.Accounts == nil {
-			st.Accounts = map[string]agypool.AccountState{}
-		}
-		state := st.Accounts[pool.Name]
-		state.NeedsSignIn = now
-		st.Accounts[pool.Name] = state
-		return []agypool.Event{{At: now, Kind: agypool.EventAdded, Account: pool.Name}}, nil
+		cfg.Accounts = append(cfg.Accounts, agypool.Account{Name: name, Priority: priority, Enabled: true, Automatic: !pool.Manual, Email: email})
+		*st = agypool.SignedIn(*st, name)
+		events := []agypool.Event{{At: now, Kind: agypool.EventAdded, Account: name}, {At: now, Kind: agypool.EventSignedIn, Account: name}}
+		return append(events, recordProbe(st, name, outcome, now)...), nil
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Added %s to the account pool (%s).\n", pool.Name, store.AccountDir(pool.Name))
-	return poolSignIn(ctx, out, store, pool.Name, pool.NoBrowser)
+	if duplicate {
+		fmt.Fprintf(out, "%s is already in the pool as %s; nothing changed.\n", email, existing.Name)
+		return nil
+	}
+	switch {
+	case pool.Name != "":
+		fmt.Fprintf(out, "Added %s to the account pool (%s).\n", name, store.AccountDir(name))
+	case fromEmail:
+		fmt.Fprintf(out, "Added %s to the account pool, named after its email (%s).\n", name, store.AccountDir(name))
+	default:
+		fmt.Fprintf(out, "agy did not say which Google account this is, so it is named %s (%s). Give a name with `peeragent agy-pool add NAME` next time.\n", name, store.AccountDir(name))
+	}
+	return reportProbe(out, name, outcome)
 }
 
-// poolSignIn runs agy's sign-in on the account's folder, relaying Google's
-// link and the code typed here, then proves the sign-in with a test.
+// signIn runs agy's sign-in on a folder, relaying Google's link and the code
+// typed here. It returns the account's email when agy's output named it.
+func signIn(ctx context.Context, out io.Writer, dir, who string, noBrowser bool) (string, error) {
+	fmt.Fprintf(out, "Starting Antigravity's sign-in for %s.\n", who)
+	return gemini.Login(ctx, gemini.LoginOptions{
+		GeminiDir: dir,
+		Code:      os.Stdin,
+		Output:    out,
+		OnLink: func(link string) {
+			fmt.Fprintf(out, "\npeeragent: sign %s in at this link: %s\n", who, link)
+			if !noBrowser && browserAvailable() && openBrowser(link) == nil {
+				fmt.Fprintln(out, "peeragent: opened it in your browser.")
+			}
+			fmt.Fprintln(out, "peeragent: sign in with the Google account you want, then paste the code the page shows here and press Enter.")
+			fmt.Fprintln(out)
+		},
+	})
+}
+
+// poolSignIn signs an account of the pool in again, then proves the sign-in
+// with a test and keeps the email agy names.
 func poolSignIn(ctx context.Context, out io.Writer, store agypool.Store, name string, noBrowser bool) error {
 	if err := store.Prepare(name); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Starting Antigravity's sign-in for %s.\n", name)
-	err := gemini.Login(ctx, gemini.LoginOptions{
-		GeminiDir: store.AccountDir(name),
-		Code:      os.Stdin,
-		Output:    out,
-		OnLink: func(link string) {
-			fmt.Fprintf(out, "\npeeragent: sign %s in at this link: %s\n", name, link)
-			if !noBrowser && browserAvailable() && openBrowser(link) == nil {
-				fmt.Fprintln(out, "peeragent: opened it in your browser.")
-			}
-			fmt.Fprintf(out, "peeragent: sign in with the Google account for %s, then paste the code the page shows here and press Enter.\n\n", name)
-		},
-	})
+	dir := store.AccountDir(name)
+	email, err := signIn(ctx, out, dir, name, noBrowser)
 	now := time.Now().UTC()
 	if err != nil {
 		_ = store.Update(now, func(*agypool.Config, *agypool.State) ([]agypool.Event, error) {
@@ -132,14 +195,31 @@ func poolSignIn(ctx context.Context, out io.Writer, store agypool.Store, name st
 		})
 		return fmt.Errorf("%w; try again with `peeragent agy-pool login %s`", err, name)
 	}
+	fmt.Fprintf(out, "\n%s is signed in. Testing it without spending quota...\n", name)
+	outcome := gemini.Probe(ctx, dir)
+	if email == "" {
+		email = gemini.AccountEmail(dir)
+	}
+	var twin string
 	if err := store.Update(now, func(cfg *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
+		if prior, ok := cfg.WithEmail(email); ok && prior.Name != name {
+			twin = prior.Name
+		}
+		for i := range cfg.Accounts {
+			if cfg.Accounts[i].Name == name && email != "" {
+				cfg.Accounts[i].Email = email
+			}
+		}
 		*st = agypool.SignedIn(*st, name)
-		return []agypool.Event{{At: now, Kind: agypool.EventSignedIn, Account: name}}, nil
+		events := []agypool.Event{{At: now, Kind: agypool.EventSignedIn, Account: name}}
+		return append(events, recordProbe(st, name, outcome, now)...), nil
 	}); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\n%s is signed in. Testing it without spending quota...\n", name)
-	return poolTest(ctx, out, store, name)
+	if twin != "" {
+		fmt.Fprintf(out, "Note: %s is now the same Google account as %s.\n", name, twin)
+	}
+	return reportProbe(out, name, outcome)
 }
 
 // poolTest opens a session on the account without a prompt and records what
@@ -148,19 +228,27 @@ func poolTest(ctx context.Context, out io.Writer, store agypool.Store, name stri
 	outcome := gemini.Probe(ctx, store.AccountDir(name))
 	now := time.Now().UTC()
 	if err := store.Update(now, func(cfg *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
-		event := agypool.Event{At: now, Kind: agypool.EventTested, Account: name, Text: outcome.Message}
-		switch outcome.Kind {
-		case gemini.KindSuccess:
-			*st = agypool.SignedIn(*st, name)
-		case gemini.KindSignIn, gemini.KindVerification:
-			var events []agypool.Event
-			*st, events = agypool.Observe(*st, name, "", outcome, "", now)
-			return events, nil
-		}
-		return []agypool.Event{event}, nil
+		return recordProbe(st, name, outcome, now), nil
 	}); err != nil {
 		return err
 	}
+	return reportProbe(out, name, outcome)
+}
+
+// recordProbe changes the state by what a test of the account showed.
+func recordProbe(st *agypool.State, name string, outcome gemini.Outcome, now time.Time) []agypool.Event {
+	switch outcome.Kind {
+	case gemini.KindSuccess:
+		*st = agypool.SignedIn(*st, name)
+	case gemini.KindSignIn, gemini.KindVerification:
+		var events []agypool.Event
+		*st, events = agypool.Observe(*st, name, "", outcome, "", now)
+		return events
+	}
+	return []agypool.Event{{At: now, Kind: agypool.EventTested, Account: name, Text: outcome.Message}}
+}
+
+func reportProbe(out io.Writer, name string, outcome gemini.Outcome) error {
 	switch outcome.Kind {
 	case gemini.KindSuccess:
 		fmt.Fprintf(out, "%s works: agy opened a session on it.\n", name)
