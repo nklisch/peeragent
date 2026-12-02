@@ -76,8 +76,9 @@ it.
 Pure-core cases with the clock passed in, each with its negative control:
 
 - one active account: three accounts, four parallel Neon jobs all land on the group's active account;
-  once its Gemini group is spent, the next job (and a job failing over) goes to the next account by
-  priority and that account becomes active; the spent one does not take the group back when its hold
+  once its Gemini group is spent, the next job (and a job failing over) goes to the account whose
+  known Gemini reset is soonest (unknown last, priority breaking ties) and that account becomes
+  active; a reset told once and seen again carries forward by its period; the spent one does not take the group back when its hold
   ends while the new one has room;
 - a hold from a Neon stop holds Carbon too on that account (one Gemini group) and leaves Opus
   choosable (the non-Google group); it lapses at its time;

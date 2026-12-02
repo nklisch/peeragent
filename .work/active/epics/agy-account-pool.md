@@ -42,8 +42,9 @@ Not in this epic: Codex or Claude accounts, the interactive `agy` CLI, reading u
   Claude or GPT model) shares the other. A stop on one model holds its whole group on that account.
 - Each quota group has one active account, and every job of the group goes to it, parallel jobs
   included, until its quota for the group is spent: no spreading, so the prompt cache stays warm.
-  The next account by priority, then least recently used, then takes over. No lease table; no
-  reset-first ordering.
+  The next account then takes over: the soonest known reset of the group's quota first (resets the
+  pool has been told, carried forward by their period; unknown last), then priority, then least
+  recently used. No lease table.
 - A turn's end is classified from the stop reason, the streamed text, stderr and agy's log; the
   conversation database is a fallback only.
 - `--account NAME` pins a job; `--profile` stays Codex's.

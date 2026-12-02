@@ -107,8 +107,12 @@ group, every non-Google model the other) has one active account, recorded in the
 job of the group takes it while it is a candidate, however many jobs already run there, because a
 warm prompt cache is worth more than spreading. Only when the active account stops being a candidate
 (its group is spent, it is cooling, it needs sign-in, or it was tried in this job) does the group's
-next account become active, in this order: priority (lower first), then least recently used, then
-name. A spent account rejoins in priority order once its hold ends; it does not take the group back
+next account become active, in this order: the soonest known reset of the group's quota on that
+account first, so quota that would refill anyway is spent before quota that would wait; an account
+with no known reset after every account with one; then priority (lower first), then least recently
+used, then name. Antigravity names a reset only when an account is spent, so the pool keeps each
+reset it is told for each account and group, and carries it forward by the window's period once two
+resets of the same window show one. A spent account rejoins in priority order once its hold ends; it does not take the group back
 from the account now active unless that one stops being a candidate.
 
 - `--account NAME` (Gemini only; `--profile` stays Codex's): that account only, automatic or not.
@@ -124,8 +128,10 @@ from the account now active unless that one stops being a candidate.
 The choice and the write that names the job's account in its index entry happen under `pool.lock`,
 so two jobs starting together see each other.
 
-claude-unlimited orders by the soonest known reset first. That key is dropped: Antigravity tells a
-reset only once an account is already spent, so for every candidate it is unknown.
+claude-unlimited orders by the soonest known reset first, and so does this pool, by the designer's
+ruling. Antigravity tells a reset only once an account is spent, so the key comes from the resets the
+pool has been told and carried forward by their period; where none is known the account sorts after
+those with one.
 
 ## Classifying how an attempt ended
 
