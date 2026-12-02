@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,21 @@ const RootEnv = "PEERAGENT_AGY_POOL_DIR"
 
 // eventsKept is how many lines events.jsonl keeps.
 const eventsKept = 500
+
+// quotaHistoryMaxBytes bounds quota-history.jsonl; when an append pushes it
+// past this limit, oldest entries are dropped to half the cap.
+var quotaHistoryMaxBytes int64 = 4 << 20
+
+// QuotaHistoryEntry is one line in quota-history.jsonl beside quota.json:
+// every quota reading of both windows, kept to measure the 5-hour-to-weekly
+// ratio, priming cost, and window behaviour.
+type QuotaHistoryEntry struct {
+	At      time.Time `json:"at"`
+	Account string    `json:"account"`
+	Group   string    `json:"group"`
+	Source  string    `json:"source,omitempty"`
+	Windows []Window  `json:"windows"`
+}
 
 // Store keeps the pool's files under Root: pool.json (the accounts),
 // state.json (what jobs learned), events.jsonl (recent events), pool.lock,
@@ -70,7 +86,16 @@ func (s Store) Load() (Config, State, error) {
 	return cfg, st, err
 }
 
-// load reads the pool's files; the caller holds pool.lock.
+// LoadReadOnly reads pool.json, state.json and quota.json without opening or
+// creating pool.lock, so it never writes to the store.
+func (s Store) LoadReadOnly() (Config, State, error) {
+	if _, err := os.Stat(s.Root); errors.Is(err, fs.ErrNotExist) {
+		return Config{}, State{}, nil
+	}
+	return s.load()
+}
+
+// load reads the pool's files; the caller holds pool.lock (or reads read-only).
 func (s Store) load() (Config, State, error) {
 	var cfg Config
 	var st State
@@ -104,8 +129,9 @@ type quotaAccount struct {
 }
 
 type quotaGroup struct {
-	Quota      *Quota    `json:"quota,omitempty"`
-	NewestRead time.Time `json:"newest_read,omitzero"`
+	Quota      *Quota       `json:"quota,omitempty"`
+	NewestRead time.Time    `json:"newest_read,omitzero"`
+	Prime      *PrimeRecord `json:"prime,omitempty"`
 }
 
 // quotaOf takes the quota fields out of st.
@@ -114,8 +140,8 @@ func quotaOf(st State) quotaFile {
 	for name, account := range st.Accounts {
 		q := quotaAccount{AskedAt: account.QuotaAskedAt, ProbedAt: account.QuotaProbedAt, Probing: account.QuotaProbing, Banked: account.BankedResets, Groups: map[string]quotaGroup{}}
 		for group, state := range account.Groups {
-			if state.Quota != nil || !state.NewestRead.IsZero() {
-				q.Groups[group] = quotaGroup{Quota: state.Quota, NewestRead: state.NewestRead}
+			if state.Quota != nil || !state.NewestRead.IsZero() || state.Prime != nil {
+				q.Groups[group] = quotaGroup{Quota: state.Quota, NewestRead: state.NewestRead, Prime: state.Prime}
 			}
 		}
 		if len(q.Groups) == 0 {
@@ -157,6 +183,9 @@ func (q quotaFile) overlay(st State) State {
 				state.Quota, newest = g.Quota, true
 			}
 			state.NewestRead = later(state.NewestRead, g.NewestRead)
+			if g.Prime != nil {
+				state.Prime = g.Prime.clone()
+			}
 			account.Groups[group] = state
 		}
 		if newest {
@@ -206,15 +235,20 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 		before, _ := json.Marshal(cfg)
 		beforeState, _ := json.Marshal(st)
 		beforeQuota, _ := json.Marshal(quotaOf(st))
+		beforeReads := quotaReadStamps(st)
 		events, err := fn(&cfg, &st)
 		if err != nil {
 			return err
 		}
+		history := newQuotaHistory(beforeReads, st)
 		st = Tidy(cfg, st, now)
 		if after, _ := json.Marshal(quotaOf(st)); !bytes.Equal(beforeQuota, after) {
 			if err := writeJSON(s.path("quota.json"), quotaOf(st)); err != nil {
 				return err
 			}
+		}
+		if err := s.appendQuotaHistory(history); err != nil {
+			return err
 		}
 		if after, _ := json.Marshal(st); !bytes.Equal(beforeState, after) {
 			if err := writeJSON(s.path("state.json"), st); err != nil {
@@ -298,6 +332,132 @@ func (s Store) Events() ([]Event, error) {
 		}
 	}
 	return events, scanner.Err()
+}
+
+type accountGroupKey struct{ account, group string }
+
+func quotaReadStamps(st State) map[accountGroupKey]time.Time {
+	out := map[accountGroupKey]time.Time{}
+	for name, acc := range st.Accounts {
+		for group, gs := range acc.Groups {
+			if gs.Quota != nil && !gs.Quota.ReadAt.IsZero() {
+				out[accountGroupKey{name, group}] = gs.Quota.ReadAt
+			}
+		}
+	}
+	return out
+}
+
+func newQuotaHistory(before map[accountGroupKey]time.Time, after State) []QuotaHistoryEntry {
+	var out []QuotaHistoryEntry
+	for name, acc := range after.Accounts {
+		for group, gs := range acc.Groups {
+			if gs.Quota == nil || len(gs.Quota.Windows) == 0 || gs.Quota.ReadAt.IsZero() {
+				continue
+			}
+			prev := before[accountGroupKey{name, group}]
+			if !prev.IsZero() && !gs.Quota.ReadAt.After(prev) {
+				continue
+			}
+			out = append(out, QuotaHistoryEntry{
+				At:      gs.Quota.ReadAt.UTC(),
+				Account: name,
+				Group:   group,
+				Source:  gs.Quota.Source,
+				Windows: slices.Clone(gs.Quota.Windows),
+			})
+		}
+	}
+	slices.SortFunc(out, func(a, b QuotaHistoryEntry) int {
+		if c := a.At.Compare(b.At); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Account, b.Account); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Group, b.Group)
+	})
+	return out
+}
+
+// appendQuotaHistory appends new quota readings to quota-history.jsonl beside
+// quota.json, trimming oldest lines when the file exceeds quotaHistoryMaxBytes.
+func (s Store) appendQuotaHistory(entries []QuotaHistoryEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	for _, entry := range entries {
+		line, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	path := s.path("quota-history.jsonl")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(buf.Bytes())
+	info, statErr := file.Stat()
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if statErr != nil || quotaHistoryMaxBytes <= 0 || info.Size() <= quotaHistoryMaxBytes {
+		return nil
+	}
+	return trimJSONL(path, quotaHistoryMaxBytes/2)
+}
+
+func trimJSONL(path string, targetBytes int64) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte("\n"))
+	if len(lines) <= 1 {
+		return nil
+	}
+	var kept [][]byte
+	var total int64
+	for i := len(lines) - 1; i >= 0; i-- {
+		lineBytes := int64(len(lines[i]) + 1)
+		if len(kept) > 0 && total+lineBytes > targetBytes {
+			break
+		}
+		kept = append(kept, lines[i])
+		total += lineBytes
+	}
+	slices.Reverse(kept)
+	return jobs.AtomicWriteFile(path, append(bytes.Join(kept, []byte("\n")), '\n'), 0o600)
+}
+
+// QuotaHistory returns the recorded quota readings, oldest first.
+func (s Store) QuotaHistory() ([]QuotaHistoryEntry, error) {
+	file, err := os.Open(s.path("quota-history.jsonl"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var entries []QuotaHistoryEntry
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		var entry QuotaHistoryEntry
+		if json.Unmarshal(scanner.Bytes(), &entry) == nil {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, scanner.Err()
 }
 
 // Prepare makes the account's folder ready for agy: the folders (0700), the

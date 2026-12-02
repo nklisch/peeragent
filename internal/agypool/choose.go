@@ -42,17 +42,18 @@ type Decision struct {
 // Choose picks the account for an attempt on req.Model.
 //
 // Candidates are enabled, automatic, signed in, not cooling, not holding the
-// model's quota group (a stop's hold, or a fresh reading of none left), and
-// not yet tried by this job; a limit read empty (weekly or 5-hour) holds the
-// account until that limit refills. A resumed session's account is taken
-// first while it is a candidate, low or not. Otherwise, while some candidate
-// has room, one whose fresh reading of either limit is below the low
-// threshold is passed over, so a group steps around it before it runs dry.
-// Of the rest, the first in compareNext's order takes the job and is the
-// group's active account: the one whose weekly limit resets soonest. Its
-// order is stable, so every job of the group stays on one account, for the
-// prompt cache, until a limit steps around it, and returns to it when that
-// limit refills. A pinned attempt takes only its account, automatic or not.
+// model's quota group (a stop's hold, or a fresh reading of none left), not
+// waiting for their stagger slot, and not yet tried by this job; a limit read
+// empty (weekly or 5-hour) holds the account until that limit refills. A
+// resumed session's account is taken first while it has any room (low or
+// waiting for its slot). Otherwise, while some candidate has room, one whose
+// fresh reading of either limit is below the low threshold is passed over, so
+// a group steps around it before it runs dry. Of the rest, the first in
+// compareNext's order takes the job and is the group's active account: the one
+// whose weekly limit resets soonest. Its order is stable, so every job of the
+// group stays on one account, for the prompt cache, until a limit steps around
+// it, and returns to it when that limit refills. A pinned attempt takes only
+// its account, automatic or not, ignoring stagger holds.
 func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 	group := gemini.QuotaGroup(req.Model)
 	tried := map[string]bool{}
@@ -72,22 +73,25 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 		case available(account):
 			return Decision{Account: account.Name, Reason: ReasonPinned}
 		}
-		return Decision{Refusal: refusal(st, []Account{account}, group, now, gemini.ScopeAccount)}
+		return Decision{Refusal: refusal(cfg, st, []Account{account}, group, now, gemini.ScopeAccount)}
 	}
 
 	scope, candidates := automaticCandidates(cfg, st, group, tried, now)
 	if len(scope) == 0 {
 		return refuse(gemini.KindFailed, "the account pool has no enabled automatic account; enable one with `peeragent agy-pool enable NAME`, or pin a job with --account NAME", gemini.ScopePool)
 	}
-	if len(candidates) == 0 {
-		return Decision{Refusal: refusal(st, scope, group, now, gemini.ScopePool)}
-	}
-	// A resumed session keeps its own account while it has any room: moving
-	// it would start a fresh conversation and lose the saved one.
-	for _, account := range candidates {
-		if req.Prefer != "" && account.Name == req.Prefer {
-			return Decision{Account: account.Name, Reason: ReasonResumed}
+	// A resumed session keeps its own account while it has any room (even while
+	// waiting for its stagger slot): moving it would start a fresh conversation
+	// and lose the saved one.
+	if req.Prefer != "" {
+		for _, account := range scope {
+			if account.Name == req.Prefer && available(account) {
+				return Decision{Account: account.Name, Reason: ReasonResumed}
+			}
 		}
+	}
+	if len(candidates) == 0 {
+		return Decision{Refusal: refusal(cfg, st, scope, group, now, gemini.ScopePool)}
 	}
 	active := st.Active[group]
 	var roomy []Account
@@ -113,12 +117,13 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 }
 
 // automaticCandidates are the enabled automatic accounts (scope) and those
-// of them that can take the group now and were not tried.
+// of them that can take the group now (not waiting for their stagger slot)
+// and were not tried.
 func automaticCandidates(cfg Config, st State, group string, tried map[string]bool, now time.Time) (scope, candidates []Account) {
 	for _, account := range cfg.Accounts {
 		if account.Enabled && account.Automatic {
 			scope = append(scope, account)
-			if !tried[account.Name] && st.account(account.Name).available(group, now) {
+			if !tried[account.Name] && st.account(account.Name).available(group, now) && slotHoldUntil(cfg, st, group, account.Name, now).IsZero() {
 				candidates = append(candidates, account)
 			}
 		}
@@ -215,23 +220,26 @@ func refuse(kind gemini.Kind, message, scope string) Decision {
 }
 
 // refusal says why none of accounts can take the group: every one is spent
-// (usage limited, until the first returns); or every one not spent needs
-// signing in (auth required); or what stands in the way is cooldowns, or that
-// this job already tried them (capacity).
-func refusal(st State, accounts []Account, group string, now time.Time, scope string) *gemini.Refusal {
+// or waiting for its stagger slot (usage limited, until the first returns); or
+// every one not spent needs signing in (auth required); or what stands in the
+// way is cooldowns, or that this job already tried them (capacity).
+func refusal(cfg Config, st State, accounts []Account, group string, now time.Time, scope string) *gemini.Refusal {
+	pinned := scope == gemini.ScopeAccount
 	var spent, signIn, rest []Account
 	for _, account := range accounts {
 		state := st.account(account.Name)
+		slotHeld := !pinned && !slotHoldUntil(cfg, st, group, account.Name, now).IsZero()
 		switch {
 		case state.held(group, now):
 			spent = append(spent, account)
 		case state.signInBlocked():
 			signIn = append(signIn, account)
+		case slotHeld:
+			spent = append(spent, account)
 		default:
 			rest = append(rest, account)
 		}
 	}
-	pinned := scope == gemini.ScopeAccount
 	// A held account that also needs signing in does not come back with time
 	// alone: when every held account does, the pool needs a sign-in.
 	waiting := 0
@@ -244,13 +252,15 @@ func refusal(st State, accounts []Account, group string, now time.Time, scope st
 		signIn, spent = append(signIn, spent...), nil
 	}
 	if len(signIn) == 0 && len(rest) == 0 {
-		at, first := firstBack(st, spent, group, now)
+		at, first := firstBack(cfg, st, spent, group, now, !pinned)
 		message := fmt.Sprintf("every account in the pool is spent for %s; the first back is %s at %s", GroupLabel(group), first, ceilSecond(at).Format(time.RFC3339))
 		if pinned {
 			message = fmt.Sprintf("account %s is spent for %s until %s", first, GroupLabel(group), ceilSecond(at).Format(time.RFC3339))
 		}
 		if stop := st.account(first).holdReason(group, now); stop != "" {
 			message += " (" + stop + ")"
+		} else if !pinned && !slotHoldUntil(cfg, st, group, first, now).IsZero() {
+			message += " (waiting for its slot until " + ceilSecond(at).Format(time.RFC3339) + ")"
 		}
 		return &gemini.Refusal{Kind: gemini.KindQuota, Message: message, ResetsAt: at, Scope: scope}
 	}
@@ -291,9 +301,14 @@ func refusal(st State, accounts []Account, group string, now time.Time, scope st
 }
 
 // firstBack is the earliest time an account takes the group again: the later
-// of its hold and its cooldown, minimised over the accounts. Accounts that
-// also need signing in count only when every one does.
-func firstBack(st State, accounts []Account, group string, now time.Time) (time.Time, string) {
+// of its hold, its stagger slot (when countSlots is true), and its cooldown,
+// minimised over the accounts. Accounts that also need signing in count only
+// when every one does.
+func firstBack(cfg Config, st State, accounts []Account, group string, now time.Time, countSlots bool) (time.Time, string) {
+	var plan SlotPlan
+	if countSlots && QuotaReadable() {
+		plan = PlanGroup(cfg, st, group, now)
+	}
 	var at time.Time
 	var first string
 	for _, wantSignedIn := range []bool{true, false} {
@@ -303,6 +318,19 @@ func firstBack(st State, accounts []Account, group string, now time.Time) (time.
 				continue
 			}
 			back := state.holdUntil(group, now)
+			if countSlots {
+				if slot := slotHoldUntil(cfg, st, group, account.Name, now); slot.After(back) {
+					back = slot
+				}
+				// If a running week is held all the way to its end (e.g. its
+				// weekly limit is empty), the account still waits for its next
+				// slot once that week ends.
+				if _, weekEnd, running := state.weeklyStart(group, now); running && !back.IsZero() && !back.Before(weekEnd) {
+					if s, ok := plan.slotFor(account.Name); ok && s.NextSlot.After(back) {
+						back = s.NextSlot
+					}
+				}
+			}
 			if state.CooldownUntil.After(back) {
 				back = state.CooldownUntil
 			}

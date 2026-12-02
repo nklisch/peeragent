@@ -257,7 +257,7 @@ func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
 	}
 	store := poolWith(t)
 	reset := time.Now().Add(2 * time.Hour).Truncate(time.Second)
-	_, asked := fakeServer(t, true, func() string { return fakeSummary(0.5, 0.07, reset.Add(5*24*time.Hour), reset) })
+	_, asked := fakeServer(t, true, func() string { return fakeSummary(0.5, 0.07, reset.Add(2*24*time.Hour), reset) })
 	var probes atomic.Int32
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return map[string][]RunningJob{"b": {{JobID: "j"}}}, nil })
 	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
@@ -307,7 +307,7 @@ func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
 		t.Fatalf("unknown model logged %d times", logged)
 	}
 	view, _ := json.Marshal(View(cfg, st, nil, time.Now()))
-	for _, file := range []string{"state.json", "events.jsonl", "pool.json"} {
+	for _, file := range []string{"state.json", "quota.json", "quota-history.jsonl", "events.jsonl", "pool.json"} {
 		data, _ := os.ReadFile(filepath.Join(store.Root, file))
 		view = append(view, data...)
 	}

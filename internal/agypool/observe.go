@@ -39,6 +39,8 @@ const (
 	EventRemoved      = "removed"
 	EventSignInFailed = "sign_in_failed"
 	EventUnknownModel = "unknown_model"
+	EventPrimed       = "primed"
+	EventPrimeFailed  = "prime_failed"
 )
 
 // Cooldowns after a busy stop: an explicit retry delay is honoured up to the
@@ -154,6 +156,15 @@ func SignedIn(st State, name string) State {
 	st = st.clone()
 	account := st.account(name)
 	account.NeedsSignIn, account.NeedsVerification = time.Time{}, nil
+	for group, gs := range account.Groups {
+		if gs.Prime != nil && (gs.Prime.Failures > 0 || gs.Prime.Error != "") {
+			gs.Prime.Failures, gs.Prime.FailedAt, gs.Prime.Error = 0, time.Time{}, ""
+			if gs.Prime.empty() {
+				gs.Prime = nil
+			}
+			account.Groups[group] = gs
+		}
+	}
 	st.Accounts[name] = account
 	return st
 }

@@ -172,15 +172,28 @@ func (p JobPort) probeBeforeChoice(ctx context.Context, ask gemini.Ask, probed m
 		}
 		now := p.now()
 		decision := Choose(cfg, st, req, now)
+		var targets []string
 		if decision.Refusal != nil {
-			return
-		}
-		targets := []string{decision.Account}
-		if decision.Reason == ReasonNext {
-			_, candidates := automaticCandidates(cfg, st, group, tried, now)
-			targets = targets[:0]
-			for _, account := range candidates {
-				targets = append(targets, account.Name)
+			if req.Only == "" {
+				// Before refusing on a stagger hold, probe any unread slot-held
+				// account in case its weekly window already started outside peeragent.
+				for _, account := range enabledAutomatic(cfg) {
+					if !tried[account.Name] && !slotHoldUntil(cfg, st, group, account.Name, now).IsZero() {
+						targets = append(targets, account.Name)
+					}
+				}
+			}
+			if len(targets) == 0 {
+				return
+			}
+		} else {
+			targets = []string{decision.Account}
+			if decision.Reason == ReasonNext {
+				_, candidates := automaticCandidates(cfg, st, group, tried, now)
+				targets = targets[:0]
+				for _, account := range candidates {
+					targets = append(targets, account.Name)
+				}
 			}
 		}
 		var due []string

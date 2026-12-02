@@ -319,7 +319,30 @@ func (s Store) SetEnabled(name string, enabled bool) (string, error) {
 	if enabled {
 		kind, said = EventEnabled, "Enabled "+name
 	}
-	return said, s.change(name, kind, said, func(account *Account) { account.Enabled = enabled })
+	now := s.now()
+	return said, s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		for i := range cfg.Accounts {
+			if cfg.Accounts[i].Name == name {
+				cfg.Accounts[i].Enabled = enabled
+				if enabled {
+					*st = st.clone()
+					acc := st.account(name)
+					for group, gs := range acc.Groups {
+						if gs.Prime != nil && (gs.Prime.Failures > 0 || gs.Prime.Error != "") {
+							gs.Prime.Failures, gs.Prime.FailedAt, gs.Prime.Error = 0, time.Time{}, ""
+							if gs.Prime.empty() {
+								gs.Prime = nil
+							}
+							acc.Groups[group] = gs
+						}
+					}
+					st.Accounts[name] = acc
+				}
+				return []Event{{At: now, Kind: kind, Account: name, Text: said}}, nil
+			}
+		}
+		return nil, fmt.Errorf("the account pool has no account named %s", name)
+	})
 }
 
 // SetPriority sets the account's priority: lower is taken first among

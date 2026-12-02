@@ -170,8 +170,9 @@ type GroupState struct {
 	Resets []Reset `json:"resets,omitempty"`
 	// Quota is agy's latest reading of the group, and NewestRead when the
 	// newest reading it has seen was taken; it outlives the reading (Tidy).
-	Quota      *Quota    `json:"quota,omitempty"`
-	NewestRead time.Time `json:"newest_read,omitzero"`
+	Quota      *Quota       `json:"quota,omitempty"`
+	NewestRead time.Time    `json:"newest_read,omitzero"`
+	Prime      *PrimeRecord `json:"prime,omitempty"`
 }
 
 // Reset is a quota reset a stop named, and when the stop was seen.
@@ -198,6 +199,7 @@ func (s State) clone() State {
 				quota.Windows = slices.Clone(quota.Windows)
 				state.Quota = &quota
 			}
+			state.Prime = state.Prime.clone()
 			groups[group] = state
 		}
 		account.Groups = groups
@@ -253,7 +255,21 @@ func Tidy(cfg Config, st State, now time.Time) State {
 			if now.Sub(state.NewestRead) > quotaLimits.newestKept {
 				state.NewestRead = time.Time{}
 			}
-			if state.HeldUntil.IsZero() && len(state.Resets) == 0 && state.Quota == nil && state.NewestRead.IsZero() {
+			if state.Prime != nil {
+				if !now.Before(state.Prime.InFlightUntil) {
+					state.Prime.InFlightUntil = time.Time{}
+				}
+				if !state.Prime.PrimedAt.IsZero() && now.Sub(state.Prime.PrimedAt) >= WeekLength {
+					state.Prime.PrimedAt = time.Time{}
+				}
+				if !state.Prime.FailedAt.IsZero() && now.Sub(state.Prime.FailedAt) >= WeekLength {
+					state.Prime.FailedAt, state.Prime.Failures, state.Prime.Error = time.Time{}, 0, ""
+				}
+				if state.Prime.empty() {
+					state.Prime = nil
+				}
+			}
+			if state.HeldUntil.IsZero() && len(state.Resets) == 0 && state.Quota == nil && state.NewestRead.IsZero() && state.Prime == nil {
 				delete(account.Groups, group)
 				continue
 			}

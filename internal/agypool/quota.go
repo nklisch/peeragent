@@ -296,6 +296,17 @@ func ApplyQuota(st State, name string, readings Readings, source string, now tim
 		if low, ok := q.Lowest(at); ok && low.Fraction < 1 && low.ResetAt.After(at) {
 			state.Resets = addReset(state.Resets, Reset{At: low.ResetAt, Told: at})
 		}
+		if state.Prime != nil && (state.Prime.Failures > 0 || state.Prime.Error != "") {
+			for _, w := range q.live(at) {
+				if w.Window == "weekly" && w.Fraction < 1 && w.ResetAt.After(at) {
+					state.Prime.Failures, state.Prime.FailedAt, state.Prime.Error = 0, time.Time{}, ""
+					if state.Prime.empty() {
+						state.Prime = nil
+					}
+					break
+				}
+			}
+		}
 		account.Groups[group] = state
 	}
 	if newest {

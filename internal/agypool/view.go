@@ -34,11 +34,23 @@ type GroupStatus struct {
 	Active  string   `json:"active,omitempty"`
 	Ready   int      `json:"ready"`
 	Spent   int      `json:"spent"`
+	Waiting int      `json:"waiting,omitempty"`
 	Cooling int      `json:"cooling"`
 	SignIn  int      `json:"needs_sign_in"`
-	// FirstBack is when the first spent or cooling account takes the group
-	// again, set while none is ready.
+	// FirstBack is when the first spent, waiting or cooling account takes the
+	// group again, set while none is ready.
 	FirstBack time.Time `json:"first_back,omitzero"`
+	// NextPrime names the next account and time the pool will prime in this
+	// group.
+	NextPrime *NextPrimeStatus `json:"next_prime,omitempty"`
+}
+
+// NextPrimeStatus is the next scheduled priming job for a quota group.
+type NextPrimeStatus struct {
+	Account string    `json:"account"`
+	At      time.Time `json:"at"`
+	Due     bool      `json:"due,omitempty"`
+	Running bool      `json:"running,omitempty"`
 }
 
 // AccountStatus is one account and its groups.
@@ -65,7 +77,7 @@ type AccountStatus struct {
 }
 
 // AccountGroupStatus is one quota group on one account. State is ready,
-// spent, cooling, needs_sign_in, needs_verification or disabled.
+// spent, waiting, cooling, needs_sign_in, needs_verification or disabled.
 type AccountGroupStatus struct {
 	Group     string    `json:"group"`
 	State     string    `json:"state"`
@@ -74,8 +86,23 @@ type AccountGroupStatus struct {
 	Stop      string    `json:"stop,omitempty"`
 	// NextReset is the soonest reset the pool knows ahead (NextReset).
 	NextReset time.Time `json:"next_reset,omitzero"`
+	// Slot is this account's next weekly start slot in the stagger plan, and
+	// SlotHoldUntil is set while the account is held waiting for its slot.
+	Slot          time.Time `json:"slot,omitzero"`
+	SlotHoldUntil time.Time `json:"slot_hold_until,omitzero"`
+	// Priming reports an in-flight or failed priming job for this group.
+	Priming *PrimeStatus `json:"priming,omitempty"`
 	// Quota is agy's latest reading of the group, when there is one.
 	Quota *QuotaView `json:"quota,omitempty"`
+}
+
+// PrimeStatus is a priming job's live or failed state for one account and
+// group. State is "running", "retrying" or "failed".
+type PrimeStatus struct {
+	State    string    `json:"state"`
+	Attempts int       `json:"attempts,omitempty"`
+	At       time.Time `json:"at,omitzero"`
+	Error    string    `json:"error,omitempty"`
 }
 
 // QuotaView is a reading as the page shows it. Stale says it is too old to
@@ -93,6 +120,12 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 	status := Status{Now: now, Accounts: []AccountStatus{}, Groups: []GroupStatus{}, QuotaReadable: QuotaReadable(), QuotaLow: quotaLimits.low}
 	if !status.QuotaReadable {
 		status.QuotaNote = quotaUnreadable
+	}
+	plans := map[string]SlotPlan{}
+	if status.QuotaReadable {
+		for _, group := range Groups {
+			plans[group] = PlanGroup(cfg, st, group, now)
+		}
 	}
 	for _, account := range cfg.Accounts {
 		state := st.account(account.Name)
@@ -119,6 +152,24 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 			if state.held(group, now) {
 				entry.HeldUntil, entry.Stop = state.holdUntil(group, now), state.holdReason(group, now)
 			}
+			var slotHold time.Time
+			if status.QuotaReadable {
+				if slot, ok := plans[group].slotFor(account.Name); ok {
+					entry.Slot = slot.NextSlot
+					slotHold = slot.HeldUntil
+					entry.SlotHoldUntil = slotHold
+				}
+			}
+			if p := groupState.Prime; p != nil {
+				switch {
+				case p.inFlight(now):
+					entry.Priming = &PrimeStatus{State: "running", Attempts: p.Failures + 1, At: now}
+				case p.exhausted(now):
+					entry.Priming = &PrimeStatus{State: "failed", Attempts: p.Failures, At: p.FailedAt, Error: p.Error}
+				case p.Failures > 0 && !p.FailedAt.IsZero() && now.Sub(p.FailedAt) < WeekLength:
+					entry.Priming = &PrimeStatus{State: "retrying", Attempts: p.Failures, At: p.FailedAt, Error: p.Error}
+				}
+			}
 			// A reading with no limits is one an older peeragent wrote: it
 			// says nothing here.
 			if q := groupState.Quota; q != nil && len(q.Windows) > 0 {
@@ -142,6 +193,8 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 				entry.State = "needs_sign_in"
 			case state.cooling(now):
 				entry.State = "cooling"
+			case !slotHold.IsZero():
+				entry.State = "waiting"
 			}
 			view.Groups = append(view.Groups, entry)
 		}
@@ -160,6 +213,9 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 			case "spent":
 				summary.Spent++
 				waiting = append(waiting, account)
+			case "waiting":
+				summary.Waiting++
+				waiting = append(waiting, account)
 			case "cooling":
 				summary.Cooling++
 				waiting = append(waiting, account)
@@ -168,7 +224,20 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 			}
 		}
 		if summary.Ready == 0 && len(waiting) > 0 {
-			summary.FirstBack, _ = firstBack(st, waiting, group, now)
+			summary.FirstBack, _ = firstBack(cfg, st, waiting, group, now, true)
+		}
+		if status.QuotaReadable {
+			if next := plans[group].NextPrime; next != nil {
+				np := &NextPrimeStatus{
+					Account: next.Account,
+					At:      next.NextSlot,
+					Due:     next.DueNow,
+				}
+				if p := st.account(next.Account).Groups[group].Prime; p.inFlight(now) {
+					np.Running = true
+				}
+				summary.NextPrime = np
+			}
 		}
 		status.Groups = append(status.Groups, summary)
 	}
