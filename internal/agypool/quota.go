@@ -52,10 +52,22 @@ var quotaLimits = struct {
 	ask, up, probe time.Duration
 	// choose bounds the probes the chooser waits for before it decides.
 	choose time.Duration
-	// probing is how long a probe keeps its account from jobs at most: the
-	// probe's own bound and a margin for its stop. A probe that ends clears
-	// it at once; one whose process died leaves it to lapse.
+	// probing is how long a probe keeps its account from jobs at most, from
+	// the moment its claim is made, after the job index is read. The probe
+	// runs inside it: its agy is stopped (stop before the end) by
+	// construction, so no job meets it. A probe that ends clears the mark at
+	// once; one whose process died leaves it to lapse.
 	probing time.Duration
+	// stop is what a probe leaves of its reservation for stopping its agy:
+	// a group kill, the exit, two seconds of output drain, the reap.
+	stop time.Duration
+	// scan bounds the job-index read a probe's claim makes under the lock:
+	// an index slower than this claims nothing.
+	scan time.Duration
+	// newestKept is how long a group remembers its newest reading's time
+	// after the reading itself is gone, so a reading taken before it, still
+	// on its way, is refused. No read is in flight this long.
+	newestKept time.Duration
 }{
 	jobEvery:   time.Minute,
 	probeEvery: 10 * time.Minute,
@@ -66,6 +78,9 @@ var quotaLimits = struct {
 	probe:      45 * time.Second,
 	choose:     45 * time.Second,
 	probing:    60 * time.Second,
+	stop:       10 * time.Second,
+	scan:       5 * time.Second,
+	newestKept: 24 * time.Hour,
 }
 
 // Quota is one quota group's reading on one account.
@@ -179,8 +194,10 @@ func labelGroup(label string) string {
 }
 
 // ApplyQuota keeps a reading of account name, stamped with when it was read
-// (readings.At, else now). A group's reading taken before the one it holds is
-// dropped: jobs and probes finish in any order. A reset a used window names
+// (readings.At, else now). A group's reading taken before the newest it has
+// seen is dropped, even once that reading is gone with its window: jobs and
+// probes finish in any order, and a reading from before a reset never holds
+// after it. A reset a used window names
 // is a reset agy named, kept as a quota stop's is; an unused window's reset
 // is only a window from now and is not kept. A reading never lifts a hold a
 // stop set: Antigravity's limit on non-Google models can stop an account
@@ -199,9 +216,10 @@ func ApplyQuota(st State, name string, readings Readings, source string, now tim
 			continue
 		}
 		state := account.Groups[group]
-		if state.Quota != nil && state.Quota.ReadAt.After(at) {
+		if state.NewestRead.After(at) || state.Quota != nil && state.Quota.ReadAt.After(at) {
 			continue
 		}
+		state.NewestRead = at
 		state.Quota = &Quota{Fraction: reading.Fraction, ResetAt: reading.ResetAt, ReadAt: at, Source: source}
 		if reading.Fraction < 1 && reading.ResetAt.After(at) {
 			state.Resets = addReset(state.Resets, Reset{At: reading.ResetAt, Told: at})

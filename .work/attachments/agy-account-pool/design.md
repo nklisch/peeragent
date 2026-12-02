@@ -157,8 +157,10 @@ decoded, and nothing else is logged, stored or shown.
   abandons a read in flight, never waits on it. An idle account is probed when the page or the T3
   feed is polled, or before a choice that keeps it or moves the group (and again when a probe
   changes that choice), for the groups it lacks a reading of. The claim reads the job index under
-  `pool.lock` and marks the account as probing; a job whose choice falls on it waits until the probe
-  ends, so a probe's agy and a job's never share an account. The probe: agy starts in the account's folder as for a job (`SSH_CONNECTION` set, the credential
+  `pool.lock` (a read slower than five seconds claims nothing) and reserves the account for a minute
+  from that moment; the probe and its agy's stop end inside the reservation. A job whose choice
+  falls on it waits until the probe ends and probes again before it chooses, so a probe's agy and a
+  job's never share an account. The probe: agy starts in the account's folder as for a job (`SSH_CONNECTION` set, the credential
   variables dropped), opens a session without a prompt (the language server starts with the first
   session), is asked once, and is stopped by its own pid with its process group; at most once every
   ten minutes per account. All three bounds are starting values.
@@ -168,7 +170,8 @@ decoded, and nothing else is logged, stored or shown.
   runs it dry mid-turn (a turn often spends a few hundredths of a five-hour window, and the jobs
   already there keep running). A resumed session keeps its own account while it has any room. A
   stale reading holds nothing and moves nothing; it only orders. Readings are ordered by when they
-  were taken: an older one arriving late is dropped.
+  were taken: an older one arriving late is dropped, even after the newer reading lapsed with its
+  window, so a reading from before a reset never holds after it.
 - **Resets:** a used window's reset (fraction below one) is a reset agy named and is kept with the
   stops' resets, so the next account is still the one whose reset is soonest. A full window's reset
   moves with the clock (a window from now) and is not kept. A reading never lifts a stop's hold:

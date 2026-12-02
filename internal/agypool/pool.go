@@ -165,8 +165,10 @@ type GroupState struct {
 	Stop   string  `json:"stop,omitempty"`
 	Model  string  `json:"model,omitempty"`
 	Resets []Reset `json:"resets,omitempty"`
-	// Quota is agy's latest reading of the group.
-	Quota *Quota `json:"quota,omitempty"`
+	// Quota is agy's latest reading of the group, and NewestRead when the
+	// newest reading it has seen was taken; it outlives the reading (Tidy).
+	Quota      *Quota    `json:"quota,omitempty"`
+	NewestRead time.Time `json:"newest_read,omitzero"`
 }
 
 // Reset is a quota reset a stop named, and when the stop was seen.
@@ -244,7 +246,10 @@ func Tidy(cfg Config, st State, now time.Time) State {
 				// The window it read has reset: it says nothing now.
 				state.Quota = nil
 			}
-			if state.HeldUntil.IsZero() && len(state.Resets) == 0 && state.Quota == nil {
+			if now.Sub(state.NewestRead) > quotaLimits.newestKept {
+				state.NewestRead = time.Time{}
+			}
+			if state.HeldUntil.IsZero() && len(state.Resets) == 0 && state.Quota == nil && state.NewestRead.IsZero() {
 				delete(account.Groups, group)
 				continue
 			}

@@ -37,14 +37,19 @@ func (p JobPort) now() time.Time {
 
 // Next chooses the account for the job's next attempt, under pool.lock. When
 // the choice falls on an account a quota probe is reading, it waits for the
-// probe to end and chooses again: the probe's agy and the job's never run at
-// once on one account.
+// probe to end and chooses again, probing first what the new choice turns on
+// (another process's probe may have found the account empty): the probe's
+// agy and the job's never run at once on one account. The probing before
+// each choice shares one budget, choose.
 func (p JobPort) Next(ctx context.Context, ask gemini.Ask) (gemini.Account, *gemini.Refusal, error) {
 	if err := ctx.Err(); err != nil {
 		return gemini.Account{}, nil, err
 	}
-	p.probeBeforeChoice(ctx, ask)
+	preflight, cancel := context.WithTimeout(ctx, quotaLimits.choose)
+	defer cancel()
+	probed := map[string]bool{}
 	for {
+		p.probeBeforeChoice(preflight, ask, probed)
 		account, refusal, probing, err := p.next(ask)
 		if err != nil || probing.IsZero() {
 			return account, refusal, err
@@ -147,14 +152,12 @@ func RunningJobs() (map[string][]RunningJob, error) {
 // when the group moves, every account it could move to (so the move goes by
 // agy's resets). A probe can change the choice, so it is made again after
 // each round, until no account it turns on is due, each probed at most once,
-// all within choose. Each probe keeps to its own rate and claims its account
+// within the budget of ctx. Each probe keeps to its own rate and claims its account
 // under the lock (Store.ProbeQuotaFor).
-func (p JobPort) probeBeforeChoice(ctx context.Context, ask gemini.Ask) {
+func (p JobPort) probeBeforeChoice(ctx context.Context, ask gemini.Ask, probed map[string]bool) {
 	if p.Probe == nil || !QuotaReadable() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, quotaLimits.choose)
-	defer cancel()
 	group := gemini.QuotaGroup(ask.Model)
 	groups := []string{group}
 	req := Request{Model: ask.Model, Tried: ask.Tried, Prefer: ask.Prefer, Only: ask.Only}
@@ -162,7 +165,6 @@ func (p JobPort) probeBeforeChoice(ctx context.Context, ask gemini.Ask) {
 	for _, name := range ask.Tried {
 		tried[name] = true
 	}
-	probed := map[string]bool{}
 	for ctx.Err() == nil {
 		cfg, st, err := p.Store.Load()
 		if err != nil {
@@ -199,6 +201,15 @@ func (p JobPort) probeBeforeChoice(ctx context.Context, ask gemini.Ask) {
 				_, _ = p.Probe(ctx, name, groups)
 			}()
 		}
-		wg.Wait()
+		// Each probe ends with ctx, but its claim's index read does not: the
+		// choice waits no longer than the budget. A probe left running keeps
+		// its reservation, which the choice then waits on.
+		finished := make(chan struct{})
+		go func() { wg.Wait(); close(finished) }()
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			return
+		}
 	}
 }

@@ -174,6 +174,9 @@ func (p JobPort) WatchQuota(ctx context.Context, account string, pid int) func(f
 			case <-watching.Done():
 				return
 			case <-ticker.C:
+				if watching.Err() != nil {
+					return
+				}
 				p.readJob(watching, account, pid, false)
 			}
 		}
@@ -239,6 +242,17 @@ func (s Store) ProbeQuota(ctx context.Context, name string) (bool, error) {
 	return s.ProbeQuotaFor(ctx, name, Groups)
 }
 
+// releaseProbe clears a probe's reservation it will not use.
+func (s Store) releaseProbe(name string) error {
+	return s.Update(s.now(), func(cfg *Config, st *State) ([]Event, error) {
+		*st = st.clone()
+		account := st.account(name)
+		account.QuotaProbing = time.Time{}
+		st.Accounts[name] = account
+		return nil, nil
+	})
+}
+
 // ProbeQuotaFor is ProbeQuota for a job that needs only groups read.
 func (s Store) ProbeQuotaFor(ctx context.Context, name string, groups []string) (bool, error) {
 	return s.probeQuota(ctx, name, groups)
@@ -254,25 +268,40 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 		return false, nil
 	}
 	now := s.now()
-	claimed := false
+	var reserved time.Time
 	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		account, ok := cfg.find(name)
 		if !ok || !account.Enabled || !probeDue(*st, name, groups, now) {
 			return nil, nil
 		}
+		scan := time.Now()
 		running, err := runningJobs()
 		if err != nil {
 			return nil, err
 		}
-		if len(running[name]) == 0 {
-			*st, claimed = claimProbe(*st, name, groups, now)
+		if time.Since(scan) > quotaLimits.scan || len(running[name]) > 0 {
+			return nil, nil
+		}
+		// The reservation starts now, after the lock wait and the index read.
+		var claimed bool
+		if *st, claimed = claimProbe(*st, name, groups, s.now()); claimed {
+			reserved = st.Accounts[name].QuotaProbing
 		}
 		return nil, nil
 	})
-	if err != nil || !claimed {
+	if err != nil || reserved.IsZero() {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, quotaLimits.probe)
+	// The probe, its agy's stop included, ends inside its reservation: no
+	// job takes the account while the probe's agy can still be alive.
+	end := reserved.Add(-quotaLimits.stop)
+	if limit := time.Now().Add(quotaLimits.probe); limit.Before(end) {
+		end = limit
+	}
+	if time.Until(end) <= 0 {
+		return false, s.releaseProbe(name)
+	}
+	ctx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	var readings Readings
 	readErr := errors.New("agy opened no session")

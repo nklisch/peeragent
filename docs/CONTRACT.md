@@ -564,8 +564,9 @@ The pool reads each account's quota from agy's own local language server
 (`GetUserStatus` on the loopback ports of an agy it started; never a Google
 endpoint, never a credential): every model's remaining fraction and reset,
 kept per group as its lowest model's, with when it was read and whether from
-a job's agy or a probe; a reading taken before the one a group holds is
-dropped, whatever order they arrive in. A model whose fraction is left out
+a job's agy or a probe; a reading taken before the newest a group has seen
+is dropped, whatever order they arrive in, and a reading from before a reset
+never holds after it. A model whose fraction is left out
 with a reset has none left. A job's agy is read at most once a minute per
 account while it runs and as each attempt ends; a cancel never waits on a
 read. An idle account is probed, at most once every ten minutes, when the
@@ -573,9 +574,12 @@ page or the T3 feed is polled or before a choice that keeps or moves to it,
 again after a probe changes that choice, for the group the job needs: agy
 starts in the account's folder as for a job, opens a session without a
 prompt, is asked once, and is stopped with its process group. A probe claims
-its account under `pool.lock` only while the job index shows no job on it,
-and until the probe ends a job whose choice falls on that account waits for
-it, so a probe's agy and a job's never run at once on one account. A reading
+its account under `pool.lock` only while the job index shows no job on it
+(an index read slower than five seconds claims nothing), and reserves it for
+a minute from that moment; the probe, its agy's stop included, ends inside
+the reservation. Until then a job whose choice falls on that account waits,
+then probes what its new choice turns on, so a probe's agy and a job's never
+run at once on one account. A reading
 counts for ten minutes. While it counts, a group read empty
 holds the account until its reset as a quota stop does, and an account below
 a tenth left is passed over, the active one included, while another candidate

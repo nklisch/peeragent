@@ -351,8 +351,10 @@ when the page is open or a choice turns on it, by a short-lived agy started in
 its folder the way a job starts one, which opens a session without a prompt,
 is asked once and is stopped with its process group, at most once every ten
 minutes. Its claim is one decision under `pool.lock` with the job index, and
-marks the account as probing: a job whose choice falls there waits for the
-probe to end. A reading counts for ten minutes: while it counts, an empty group
+reserves the account from the moment it is made; the probe and its agy's stop
+end inside the reservation by construction. A job whose choice falls there
+waits for it, then probes again before choosing. A group remembers its newest
+reading's time after the reading lapses, so a late older reading is refused. A reading counts for ten minutes: while it counts, an empty group
 holds the account until its reset and a group below a tenth left passes the
 active account over while another has room; a used window's reset is kept as
 a reset agy named; a reading never lifts a stop's hold. Other platforms read
