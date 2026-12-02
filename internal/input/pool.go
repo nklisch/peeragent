@@ -24,6 +24,7 @@ type PoolRequest struct {
 	NoBrowser   bool
 	Yes         bool
 	JSON        bool
+	Compare     bool
 	// Port is serve's and install-service's --port; Open is serve's --open.
 	Port   int
 	Open   bool
@@ -38,6 +39,7 @@ const PoolUsage = `Usage (agy-pool alone shows the status and the accounts page'
   peeragent agy-pool login NAME [--no-browser]
   peeragent agy-pool test NAME
   peeragent agy-pool status [--json]
+  peeragent agy-pool plan [--json] [--compare]
   peeragent agy-pool enable|disable NAME
   peeragent agy-pool priority NAME N
   peeragent agy-pool remove NAME --yes
@@ -60,6 +62,7 @@ func parsePool(args []string) (Request, error) {
 		"login":    {"--no-browser"},
 		"test":     {},
 		"status":   {"--json", "--text"},
+		"plan":     {"--json", "--text", "--compare"},
 		"enable":   {},
 		"disable":  {},
 		"priority": {},
@@ -112,11 +115,13 @@ func parsePool(args []string) (Request, error) {
 			pool.JSON = true
 		case "--text":
 			pool.JSON = false
+		case "--compare":
+			pool.Compare = true
 		}
 	}
 	want := 1
 	switch pool.Command {
-	case "status", "serve", "install-service":
+	case "status", "plan", "serve", "install-service":
 		want = 0
 	case "priority":
 		want = 2

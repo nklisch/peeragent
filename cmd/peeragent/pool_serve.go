@@ -29,7 +29,19 @@ func poolServe(ctx context.Context, out io.Writer, store agypool.Store, pool *in
 	if !pool.NoBrowser && browserAvailable() {
 		open = openBrowser
 	}
-	server, err := poolpage.New(poolpage.Options{Store: store, OpenLink: open, Probe: store.ProbeQuota}, pool.Port)
+	exe, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	server, err := poolpage.New(poolpage.Options{
+		Store:      store,
+		OpenLink:   open,
+		Probe:      store.ProbeQuota,
+		PrimeProbe: store.ProbeQuotaFor,
+		Prime: func(ctx context.Context, account, group string) error {
+			return store.RunPrimeJob(ctx, exe, account, group)
+		},
+	}, pool.Port)
 	if err != nil {
 		return err
 	}

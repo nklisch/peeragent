@@ -311,14 +311,24 @@ core is pure, with the clock passed in: the choosing formula, the state changes
 an attempt's verdict makes, and the status view. A thin store keeps
 `pool.json` (the accounts), `state.json` (holds, cooldowns, sign-in flags, each
 quota group's active account and the resets each account was told),
-`quota.json` (agy's readings and the probe stamps, apart from `state.json` so
-that an older peeragent still running a job cannot drop them when it rewrites
-it) and `events.jsonl` under one file lock, written atomically. Each quota group (all
-Gemini models; all non-Google models) has one active account that every job of
-the group takes, so the provider's prompt cache stays warm: the first
-candidate in a stable order, the account whose weekly limit resets soonest
-(from agy's reading), then priority, then least recently used; a 5-hour limit
-empty or low only steps around an account. `pool.json` is the
+`quota.json` (agy's readings, probe stamps and priming execution records, apart
+from `state.json` so that an older peeragent still running a job cannot drop
+them when it rewrites it), `quota-history.jsonl` (bounded append-only history
+of every reading of both windows) and `events.jsonl` under one file lock,
+written atomically. Each quota group (all Gemini models; all non-Google models)
+has one active account that every job of the group takes, so the provider's
+prompt cache stays warm: the first candidate in a stable order, the account
+whose weekly limit resets soonest (from agy's reading), then priority, then
+least recently used; a 5-hour limit empty or low only steps around an account.
+Each group's weekly windows stagger evenly across its N enabled automatic
+accounts, 7/N days apart: the slot plan (`stagger.go`) is a pure formula over
+each account's latest weekly start and N with no planner state. Under
+`pool.lock`, `Choose` holds an unstarted account out of unpinned choices until
+7/N days have passed since the latest weekly start among the group's other
+enabled automatic accounts, while pinned `--account` jobs and resumed sessions
+still take their own account if it has room; pool refusals count slots in
+`usage_resets_at`. `agy-pool plan` reads the store strictly read-only without
+opening `pool.lock`. `pool.json` is the
 commit point of every update: `state.json` is written first, so an account the
 config names has its state, and readers take the lock for one consistent view.
 Stops of parallel jobs merge by keeping the later live deadline. Nothing runs between
@@ -384,7 +394,14 @@ records kept until its size or modification time changes, so a poll decodes
 only stores that changed. It is spend history, never quota left: the page
 shows it only for a group agy has not reported. While the page is polled, the
 server probes idle accounts that are due a reading, one at a time each, in the
-background.
+background. Independently of page polls, `agy-pool serve` runs a background
+priming loop (`internal/poolpage/prime.go`) that checks each quota group's
+slot plan, probes any unread due account first to confirm its week has not
+started and capture the pre-prime reading, and runs one tiny pinned `peeragent`
+job (`--account NAME --model neon|opus --effort low --no-preamble`) inside an
+`executil.OwnedGroup` at each slot — at most once a week per account and group,
+never while a job is already running on that account and group, retrying a
+failure at most once before reporting it on the page.
 
 The runner keeps stdin copying and stdout/stderr draining inside its cancellable
 lifecycle, independently of leader exit. It passes a file-backed stdin to

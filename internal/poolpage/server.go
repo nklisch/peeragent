@@ -51,6 +51,15 @@ type Options struct {
 	// Probe reads an idle account's quota (agypool.Store.ProbeQuota); nil
 	// reads none. The page asks for it while it is open.
 	Probe func(ctx context.Context, account string) (bool, error)
+	// PrimeProbe probes one group before a priming job runs
+	// (agypool.Store.ProbeQuotaFor); nil skips the pre-prime probe.
+	PrimeProbe func(ctx context.Context, account string, groups []string) (bool, error)
+	// Prime runs one priming job for an account and quota group at its stagger
+	// slot; nil disables priming.
+	Prime func(ctx context.Context, account, group string) error
+	// PrimeInterval is how often the server checks for due priming slots;
+	// zero defaults to one minute.
+	PrimeInterval time.Duration
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -64,6 +73,7 @@ type Server struct {
 	spend   *agypool.SpendReader
 	mux     *http.ServeMux
 	probes  *prober
+	primer  *primer
 }
 
 // New makes the handler for a server listening on port.
@@ -72,7 +82,7 @@ func New(opts Options, port int) (*Server, error) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, csrf: hex.EncodeToString(raw[:]), port: port, signIns: newRelay(opts.Store, opts.OpenLink), spend: agypool.NewSpendReader(), probes: newProber(opts.Probe)}
+	s := &Server{opts: opts, csrf: hex.EncodeToString(raw[:]), port: port, signIns: newRelay(opts.Store, opts.OpenLink), spend: agypool.NewSpendReader(), probes: newProber(opts.Probe), primer: newPrimer(opts)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.page)
 	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
@@ -107,6 +117,8 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	go func() { done <- server.Serve(listener) }()
 	s.probes.start(ctx)
 	defer s.probes.stop()
+	s.primer.start(ctx)
+	defer s.primer.stop()
 	select {
 	case err := <-done:
 		s.signIns.stopAll()

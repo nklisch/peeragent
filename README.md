@@ -332,26 +332,35 @@ peeragent agy-pool add             # opens Google's sign-in and prints its link;
                                    # (or the address of the page Google lands on) back;
                                    # the account is named by its email (the part before @)
 peeragent agy-pool add personal --manual   # an explicit name; only used when a job names it
-peeragent agy-pool                 # per account: ready, spent until, cooling, needs sign-in,
-                                   # and the accounts page's address
+peeragent agy-pool                 # per account: ready, spent until, waiting for slot,
+                                   # cooling, needs sign-in, and the accounts page's address
+peeragent agy-pool plan            # read-only staggered weekly slots and holds per group
 ```
 
 Every job of a quota group (all Gemini models; all non-Google models such as
 Opus) goes to that group's one active account, so the prompt cache stays warm:
 the account whose weekly limit resets soonest, then by priority; a 5-hour limit
-only steps around an account. The pool reads each account's weekly and 5-hour
+only steps around an account. Weekly windows stagger evenly across each group's
+N enabled automatic accounts, 7/N days apart: an account whose week ended
+before its slot waits out of unpinned choices until its slot arrives, and
+`peeragent agy-pool serve` starts each week at its slot with one tiny pinned
+priming job for that group (five-hour windows are never primed, and use is not
+paced). The pool reads each account's weekly and 5-hour
 limits from agy itself (the quota summary of an agy it started, on loopback; on
-Linux): an account with a limit empty waits for that limit's reset, and one
+Linux) and appends every reading to `quota-history.jsonl` beside `quota.json`:
+an account with a limit empty waits for that limit's reset, and one
 below a tenth left is stepped around before a job runs it dry. A job that meets an account's
 quota continues on the next account under the same job id (with the same prompt
 before any work, otherwise in a fresh conversation told where the work began
 and what to check before repeating anything), and ends `usage_limited` with
-`metadata.usage_scope: "pool"` only when every account is spent for its model.
+`metadata.usage_scope: "pool"` only when every account is spent or waiting for
+its slot for its model (with `metadata.usage_resets_at` counting slots).
 A resumed session goes back to the account it was opened on
-(`metadata.session_account`); it continues elsewhere only when its first task
+(`metadata.session_account`) while it has room, even while waiting for its slot;
+it continues elsewhere only when its first task
 is still on disk, and otherwise waits for that account. `metadata.account`
 names the account that served it and `metadata.attempts` lists each attempt.
-`--account NAME` pins a job to one account. `peeragent agy-pool login NAME`
+`--account NAME` pins a job to one account (ignoring slot holds). `peeragent agy-pool login NAME`
 signs an account in again, `test NAME` checks it without spending quota, and
 `enable`, `disable`, `priority NAME N` and `remove NAME --yes` (which deletes
 its conversations) manage the pool. The pool lives in
@@ -359,7 +368,9 @@ its conversations) manage the pool. The pool lives in
 account in it Gemini runs on agy's own sign-in.
 
 The pool has a local page: each account's state per quota group (ready, spent
-until a time, cooling, needs sign-in) with live countdowns, each quota
+until a time, waiting for its slot until a time, cooling, needs sign-in) with
+live countdowns, each account's next weekly slot and the group's next priming
+(including any failed priming job), each quota
 group's weekly and 5-hour limits as agy reports them (each with a bar, its reset and how old
 the reading is; an idle account is read by a short agy start at most every ten
 minutes while the page is open), the tokens it has used since the group last

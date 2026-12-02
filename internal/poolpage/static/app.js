@@ -167,19 +167,24 @@ function runningIn(group) {
 
 function renderStrip() {
   const tiles = view.groups.map((g) => {
-    const total = g.ready + g.spent + g.cooling + g.needs_sign_in;
+    const waiting = g.waiting || 0;
+    const total = g.ready + g.spent + waiting + g.cooling + g.needs_sign_in;
     const running = runningIn(g.group);
     const parts = [];
     if (total === 0) {
       parts.push("no account takes these jobs");
     } else if (g.ready === 0) {
-      const what = g.spent > 0 && g.cooling === 0 ? "all spent" : g.cooling > 0 && g.spent === 0 ? "all cooling" : "none ready";
+      const what = g.spent > 0 && waiting === 0 && g.cooling === 0 ? "all spent"
+        : waiting > 0 && g.spent === 0 && g.cooling === 0 ? "all waiting for slots"
+        : g.cooling > 0 && g.spent === 0 && waiting === 0 ? "all cooling"
+        : "none ready";
       parts.push(el("span", { class: "pill bad" }, what));
       if (g.first_back) parts.push(" first back ", at(time(g.first_back)), " (", live(time(g.first_back), countdown), ")");
       else if (g.needs_sign_in > 0) parts.push(" " + g.needs_sign_in + " need sign-in");
     } else {
       parts.push(g.ready + " of " + total + " ready");
       if (g.spent) parts.push(" · " + g.spent + " spent");
+      if (waiting) parts.push(" · " + waiting + " waiting");
       if (g.cooling) parts.push(" · " + g.cooling + " cooling");
       if (g.needs_sign_in) parts.push(" · " + g.needs_sign_in + " need sign-in");
     }
@@ -191,9 +196,20 @@ function renderStrip() {
       if (q && !q.stale && q.lowest) parts.push(" (" + Math.floor(q.lowest.fraction * 100) + "% left)");
     }
     parts.push(running ? " · " + running + (running === 1 ? " job" : " jobs") + " running" : " · idle");
+    const prime = [];
+    if (g.next_prime) {
+      if (g.next_prime.running) {
+        prime.push("Priming ", el("b", {}, g.next_prime.account), " now…");
+      } else if (g.next_prime.due) {
+        prime.push("Next priming: ", el("b", {}, g.next_prime.account), " due now");
+      } else if (g.next_prime.at) {
+        prime.push("Next priming: ", el("b", {}, g.next_prime.account), " at ", at(time(g.next_prime.at)), " (", live(time(g.next_prime.at), countdown), ")");
+      }
+    }
     return el("div", { class: "tile" },
       el("div", { class: "m" }, GROUP_TITLES[g.group] || g.label, " ", el("span", { class: "models" }, g.models.map(shortModel).join(", "))),
-      el("div", { class: "v" }, parts));
+      el("div", { class: "v" }, parts),
+      prime.length ? el("div", { class: "v" }, prime) : null);
   });
   $("strip").replaceChildren(...tiles);
 }
@@ -206,11 +222,41 @@ function shortModel(id) {
 const STATE_WORDS = {
   ready: ["ready", "ok"],
   spent: ["spent", "bad"],
+  waiting: ["waiting", "warn"],
   cooling: ["cooling", "warn"],
   needs_sign_in: ["needs sign-in", "bad"],
   needs_verification: ["needs verifying", "bad"],
   disabled: ["off", "off-pill"],
 };
+
+function slotLine(g) {
+  if (!g.slot || g.state === "disabled") return null;
+  const slotMs = time(g.slot);
+  if (g.state === "waiting" && g.slot_hold_until) {
+    const holdMs = time(g.slot_hold_until);
+    if (slotMs <= holdMs) return null;
+    return el("span", { class: "slot" }, "Projected weekly slot: ", at(slotMs), " (", live(slotMs, countdown), ")");
+  }
+  if (slotMs <= now()) {
+    return el("span", { class: "slot" }, "Weekly slot: due now");
+  }
+  return el("span", { class: "slot" }, "Next weekly slot: ", at(slotMs), " (", live(slotMs, countdown), ")");
+}
+
+function primeLine(g) {
+  const p = g.priming;
+  if (!p) return null;
+  if (p.state === "running") {
+    return el("span", { class: "prime" }, "Priming weekly window now…");
+  }
+  if (p.state === "retrying") {
+    return el("span", { class: "prime warn-text" }, "Priming attempt " + (p.attempts || 1) + " failed (will retry once): " + (p.error || ""));
+  }
+  if (p.state === "failed") {
+    return el("span", { class: "prime bad-text" }, "Priming failed" + (p.at ? " at " + at(time(p.at)) : "") + ": " + (p.error || ""));
+  }
+  return null;
+}
 
 function groupRow(account, g) {
   const [word, tone] = STATE_WORDS[g.state] || [g.state, "warn"];
@@ -220,6 +266,8 @@ function groupRow(account, g) {
   if (g.state === "spent" && g.held_until) {
     when.push("back " + at(time(g.held_until)) + " · ", live(time(g.held_until), countdown));
     why = g.stop;
+  } else if (g.state === "waiting" && g.slot_hold_until) {
+    when.push("waiting for its slot until " + at(time(g.slot_hold_until)) + " · ", live(time(g.slot_hold_until), countdown));
   } else if (g.state === "cooling" && account.cooldown_until) {
     when.push("until " + at(time(account.cooldown_until)) + " · ", live(time(account.cooldown_until), countdown));
     why = account.cooldown_reason;
@@ -236,6 +284,8 @@ function groupRow(account, g) {
     g.active ? el("span", { class: "active", title: "Every job of this group goes to this account while it has room" }, "active") : null,
     el("span", { class: "when" }, when),
     why ? el("span", { class: "why" }, why) : null,
+    slotLine(g),
+    primeLine(g),
     quotaLine(account, g),
     spend ? spendLine(g.group, spend) : null);
 }
@@ -372,6 +422,8 @@ function eventLine(e) {
     case "pool_spent": return [g, ": every account spent", until ? "; first back " + until : "", job];
     case "removed": return [who(e.account), " removed"];
     case "unknown_model": return ["agy reports quota for ", e.model || "a model", ", which fits neither quota group; left out"];
+    case "primed": return [who(e.account), " ", g, " weekly window primed"];
+    case "prime_failed": return [who(e.account), " ", g, " priming failed", e.text ? ": " + e.text : ""];
     case "enabled": case "disabled": case "priority": return [e.text || [who(e.account), " " + e.kind]];
   }
   return [e.kind, e.account ? [" ", who(e.account)] : "", e.text ? ": " + e.text : ""];

@@ -39,6 +39,7 @@ peeragent agy-pool add [NAME] [--priority N] [--manual] [--no-browser]
 peeragent agy-pool login NAME [--no-browser]
 peeragent agy-pool test NAME
 peeragent agy-pool [status] [--json]
+peeragent agy-pool plan [--json] [--compare]
 peeragent agy-pool enable|disable NAME
 peeragent agy-pool priority NAME N
 peeragent agy-pool remove NAME --yes
@@ -468,9 +469,10 @@ which would take precedence over the account's sign-in.
 The pool lives in `<user config dir>/peeragent/agy-pool/`
 (`PEERAGENT_AGY_POOL_DIR` overrides it): `pool.json` (accounts: name,
 priority, enabled, automatic, and the Google account's email agy reported),
-`state.json`, `quota.json` (what agy reported of each account's limits, kept
-apart so an older peeragent rewriting `state.json` cannot drop it),
-`events.jsonl` (the last 500
+`state.json`, `quota.json` (what agy reported of each account's limits and
+priming tracking, kept apart so an older peeragent rewriting `state.json`
+cannot drop them), `quota-history.jsonl` (every reading of both windows
+appended beside `quota.json`, bounded in size), `events.jsonl` (the last 500
 events), `pool.lock` and `accounts/<name>/`. Folders are 0700 and files 0600.
 With no account in it, every Gemini job runs on agy's default sign-in, and so
 does a resumed session with no pool account in its job history.
@@ -509,18 +511,25 @@ does a resumed session with no pool account in its job history.
   reset, as the page and `status` do, since agy's reset for an unused limit
   is only the read time plus its length);
   exit `1` when it is not signed in.
-- `status [--json]` shows each quota group's active account and how many
-  accounts are ready, spent, cooling or waiting for sign-in, and per account
-  its sign-in state, priority, each group's state with its time, the next
-  reset the pool knows, agy's latest quota reading (`quota`: `fraction` left,
-  `reset_at`, `read_at`, `source` `job` or `probe`, `stale`, `low`), and the
-  jobs running on it. `quota_readable` is false, with `quota_note` saying
-  why, on a host that reads no quota (anything but Linux).
+- `status [--json]` shows each quota group's active account, next scheduled
+  priming, and how many accounts are ready, spent, waiting for their slot,
+  cooling or waiting for sign-in, and per account its sign-in state, priority,
+  each group's state with its time ("waiting for its slot until T" while held),
+  its next weekly slot, any priming status or failure, the next reset the pool
+  knows, agy's latest quota reading (`quota`: `fraction` left, `reset_at`,
+  `read_at`, `source` `job` or `probe`, `stale`, `low`), and the jobs running
+  on it. `quota_readable` is false, with `quota_note` saying why, on a host
+  that reads no quota (anything but Linux).
+- `plan [--json] [--compare]` reads `pool.json`, `state.json` and `quota.json`
+  strictly read-only (without opening `pool.lock` or priming anything) and
+  prints each quota group's staggered weekly slots and holds (`--compare` also
+  prints the hold-minimising grid beside the simulated rule).
 - `enable|disable NAME` and `priority NAME N` (lower first among equals).
   `remove NAME --yes` refuses while jobs run on the account, then deletes its
   folder with its sign-in and every conversation in it.
 - `serve` runs the pool's page at `http://127.0.0.1:4319/` (`--port`; `--open`
-  opens it). It listens on 127.0.0.1 only and answers only Host `127.0.0.1`
+  opens it) and runs the background weekly priming loop whether or not the page
+  is open. It listens on 127.0.0.1 only and answers only Host `127.0.0.1`
   or `localhost` at its port; every write needs the CSRF value the page was
   served with in `X-Peeragent-Csrf`, and a foreign `Origin` is refused; it
   sends no CORS headers and a strict content security policy. No response
@@ -618,9 +627,26 @@ priority, then least recently used, then name. The first in that order takes
 every job of the group and is its active account, parallel jobs included, so
 jobs stay on one account for the prompt cache until a limit (5-hour or weekly)
 steps around it, and return to it when an account with a sooner weekly reset
-is eligible again. A resumed session takes its own account first, low or
-not, while it has any room: moving it would lose its saved conversation. The choice and the write
-that names the job's account happen under `pool.lock`.
+is eligible again.
+
+Weekly windows stagger evenly across each quota group's N enabled automatic
+accounts, 7/N days apart, computed directly from each account's latest weekly
+start and N (recomputed immediately when an account is added, removed, enabled
+or disabled). An unstarted account whose week ended before its slot (within
+7/N days of the latest weekly start among the group's other enabled automatic
+accounts) is held out of unpinned choices until its slot arrives; a pool stop's
+`usage_resets_at` counts slots. At each slot (or immediately if a slot has
+already passed), `agy-pool serve` starts the account's week with one tiny
+pinned priming job for that group (`neon` for Gemini, `opus` for non-Google,
+`--effort low --no-preamble`), whether or not work is waiting. Priming runs at
+most once per slot per week, never while a job is already running on that
+account and group, and retries a failed priming job at most once before showing
+the failure on the page and in `status`. Five-hour windows are never primed or
+staggered, and use is not paced. A pinned `--account NAME` job still takes a
+held account (shifting its slot), and a resumed session keeps its own account
+while it has any room, low or held: moving it would lose its saved
+conversation. The hold, the choice and the write that names the job's account
+happen under `pool.lock`.
 
 How an attempt ended changes the pool: a quota stop holds the account's group
 until its reset; `Authentication required` or a 401 marks it for sign-in, and

@@ -33,6 +33,8 @@ func runPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
 		return nil
 	case "status":
 		return poolStatus(out, store, pool.JSON)
+	case "plan":
+		return poolPlan(out, store, pool.JSON, pool.Compare)
 	case "add":
 		return poolAdd(ctx, out, store, pool)
 	case "login":
@@ -210,12 +212,26 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 	}
 	fmt.Fprintf(out, "Account pool: %s\n\n", store.Root)
 	for _, group := range status.Groups {
-		line := fmt.Sprintf("%s: %d ready, %d spent, %d cooling, %d need sign-in", capitalized(group.Label), group.Ready, group.Spent, group.Cooling, group.SignIn)
+		line := fmt.Sprintf("%s: %d ready, %d spent", capitalized(group.Label), group.Ready, group.Spent)
+		if group.Waiting > 0 {
+			line += fmt.Sprintf(", %d waiting", group.Waiting)
+		}
+		line += fmt.Sprintf(", %d cooling, %d need sign-in", group.Cooling, group.SignIn)
 		if group.Active != "" {
 			line += "; active " + group.Active
 		}
 		if !group.FirstBack.IsZero() {
 			line += "; first back " + when(group.FirstBack, status.Now)
+		}
+		if np := group.NextPrime; np != nil {
+			switch {
+			case np.Running:
+				line += "; priming " + np.Account + " now"
+			case np.Due:
+				line += "; next priming: " + np.Account + " now"
+			default:
+				line += "; next priming: " + np.Account + " at " + when(np.At, status.Now)
+			}
 		}
 		fmt.Fprintln(out, line)
 	}
@@ -247,6 +263,12 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 		fmt.Fprintf(table, "%s\t%s\n", account.Name, strings.Join(flags, ", "))
 		for _, group := range account.Groups {
 			fmt.Fprintf(table, "  %s\t%s\n", capitalized(agypool.GroupLabel(group.Group)), groupState(account, group, status.Now))
+			if slot := slotLine(group, status.Now); slot != "" {
+				fmt.Fprintf(table, "  \t%s\n", slot)
+			}
+			if prime := primeLine(group, status.Now); prime != "" {
+				fmt.Fprintf(table, "  \t%s\n", prime)
+			}
 			for _, line := range quotaLines(group, status) {
 				fmt.Fprintf(table, "  \t%s\n", line)
 			}
@@ -365,6 +387,8 @@ func groupState(account agypool.AccountStatus, group agypool.AccountGroupStatus,
 		if group.Stop != "" {
 			state += ": " + group.Stop
 		}
+	case "waiting":
+		state = "waiting for its slot until " + when(group.SlotHoldUntil, now)
 	case "cooling":
 		state = "cooling until " + when(account.CooldownUntil, now)
 		if account.CooldownReason != "" {
@@ -380,4 +404,121 @@ func groupState(account agypool.AccountStatus, group agypool.AccountGroupStatus,
 		state += "; next known reset " + when(group.NextReset, now)
 	}
 	return state
+}
+
+func slotLine(group agypool.AccountGroupStatus, now time.Time) string {
+	if group.Slot.IsZero() || group.State == "disabled" {
+		return ""
+	}
+	if group.State == "waiting" {
+		// The state line already names the hold; show the projected slot only
+		// when it lies further ahead (behind an earlier unstarted account).
+		if group.Slot.After(group.SlotHoldUntil) {
+			return "Projected weekly slot: " + when(group.Slot, now)
+		}
+		return ""
+	}
+	if !group.Slot.After(now) {
+		return "Weekly slot: now (priming due)"
+	}
+	return "Next weekly slot: " + when(group.Slot, now)
+}
+
+func primeLine(group agypool.AccountGroupStatus, now time.Time) string {
+	p := group.Priming
+	if p == nil {
+		return ""
+	}
+	switch p.State {
+	case "running":
+		return "Priming: running now"
+	case "retrying":
+		return fmt.Sprintf("Priming: attempt %d failed (%s); will retry once", p.Attempts, p.Error)
+	case "failed":
+		return fmt.Sprintf("Priming failed (%s): %s", when(p.At, now), p.Error)
+	}
+	return ""
+}
+
+type planOutput struct {
+	Root    string             `json:"root"`
+	Now     time.Time          `json:"now"`
+	Groups  []agypool.SlotPlan `json:"groups"`
+	MinHold []agypool.SlotPlan `json:"min_hold,omitempty"`
+}
+
+// poolPlan prints each quota group's staggered weekly slots and holds strictly
+// read-only from pool.json, state.json and quota.json without priming anything.
+func poolPlan(out io.Writer, store agypool.Store, asJSON, compare bool) error {
+	cfg, st, err := store.LoadReadOnly()
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	report := planOutput{Root: store.Root, Now: now}
+	for _, group := range agypool.Groups {
+		report.Groups = append(report.Groups, agypool.PlanGroup(cfg, st, group, now))
+		if compare {
+			report.MinHold = append(report.MinHold, agypool.PlanGroupMinHold(cfg, st, group, now))
+		}
+	}
+	if asJSON {
+		encoder := json.NewEncoder(out)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(report)
+	}
+	if len(cfg.Accounts) == 0 {
+		fmt.Fprintf(out, "The account pool (%s) has no accounts.\n", store.Root)
+		return nil
+	}
+	fmt.Fprintf(out, "Stagger plan (read-only) for %s at %s\n", store.Root, now.Format(time.RFC3339))
+	for i, plan := range report.Groups {
+		fmt.Fprintln(out)
+		printSlotPlan(out, plan, "simulated rule", now)
+		if compare && i < len(report.MinHold) {
+			fmt.Fprintln(out)
+			printSlotPlan(out, report.MinHold[i], "hold-minimising", now)
+		}
+	}
+	return nil
+}
+
+func printSlotPlan(out io.Writer, plan agypool.SlotPlan, label string, now time.Time) {
+	fmt.Fprintf(out, "%s (%s; %d enabled accounts, spacing %s):\n", capitalized(plan.Label), label, plan.Accounts, shortDuration(plan.Spacing))
+	if len(plan.Slots) == 0 {
+		fmt.Fprintln(out, "  no enabled automatic accounts")
+		return
+	}
+	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(table, "  Account\tCurrent week\tNext slot (UTC)\tHold")
+	for _, slot := range plan.Slots {
+		week := "not started"
+		if !slot.WeekEnds.IsZero() {
+			week = fmt.Sprintf("ends %s", slot.WeekEnds.UTC().Format("2006-01-02 15:04Z"))
+		}
+		next := slot.NextSlot.UTC().Format("2006-01-02 15:04Z")
+		hold := "none (prime at once)"
+		switch {
+		case !slot.HeldUntil.IsZero():
+			hold = fmt.Sprintf("waiting for its slot until %s (%s from now)", slot.HeldUntil.UTC().Format("2006-01-02 15:04Z"), shortDuration(slot.HeldUntil.Sub(now).Round(time.Minute)))
+		case slot.DueNow:
+			hold = "slot passed (prime at once)"
+		case slot.Hold > 0:
+			hold = fmt.Sprintf("%s after week ends", shortDuration(slot.Hold.Round(time.Minute)))
+		case !slot.WeekEnds.IsZero():
+			hold = "0m (prime at reset)"
+		}
+		fmt.Fprintf(table, "  %s\t%s\t%s\t%s\n", slot.Account, week, next, hold)
+	}
+	_ = table.Flush()
+	fmt.Fprintf(out, "  Cycle week-end hold: %s; total to even spacing: %s\n",
+		shortDuration(plan.WeekEndHold.Round(time.Minute)),
+		shortDuration(plan.ConvergenceHold.Round(time.Minute)))
+	if np := plan.NextPrime; np != nil {
+		if np.DueNow {
+			fmt.Fprintf(out, "  Next priming: %s now\n", np.Account)
+		} else {
+			fmt.Fprintf(out, "  Next priming: %s at %s (%s)\n", np.Account, np.NextSlot.UTC().Format("2006-01-02 15:04Z"), when(np.NextSlot, now))
+		}
+	}
 }

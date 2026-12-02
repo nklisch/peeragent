@@ -58,7 +58,7 @@ Usage:
   peeragent messages <job-id> [--cwd DIR] [--json | --text]
   peeragent --result|--wait|--cancel <job-id> [flags]
   peeragent --status|--wait-any <job-id>... [flags]
-  peeragent agy-pool add|login|test|status|enable|disable|priority|remove ...
+  peeragent agy-pool add|login|test|status|plan|enable|disable|priority|remove ...
                                   Antigravity accounts Gemini jobs rotate across
                                   (peeragent agy-pool for its usage).
 
