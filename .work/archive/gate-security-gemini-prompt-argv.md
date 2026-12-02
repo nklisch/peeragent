@@ -1,13 +1,14 @@
 ---
 id: gate-security-gemini-prompt-argv
 kind: story
+stage: done
 tags: [security]
 parent: null
 depends_on: []
-release_binding: 0.5.0
+release_binding: null
 gate_origin: security
 created: 2026-07-12
-updated: 2026-07-12
+updated: 2026-12-01
 ---
 
 # Avoid exposing Gemini prompts through process argv
@@ -31,4 +32,5 @@ The delegated prompt is visible through local process inspection on multi-user s
 ## Remediation direction
 Use stdin if Antigravity supports it; otherwise document the local argv exposure and its trust assumptions.
 
-The ACP runner (`agy-account-pool-acp-runner`) sends the prompt over stdin and closes this item.
+Resolved: Gemini jobs run through `agy acp`, which takes the prompt in `session/prompt` over stdin; the prompt no
+longer appears in agy's argv.

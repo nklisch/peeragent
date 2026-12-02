@@ -90,7 +90,7 @@ Options:
   `low|medium|high|xhigh`, while `carbon` (`gemini-4-carbon`) and `opus` (`claude-opus-5-5`)
   accept `low|medium|high`. Z.AI defaults to `high` and accepts `medium`, `high`, or
   `xhigh`; Claude defaults to `xhigh` and accepts `high` or `xhigh`. Gemini
-  passes effort to `agy`; Z.AI maps it to Pi `--thinking`.
+  sets agy's thinking level to the effort; Z.AI maps it to Pi `--thinking`.
 - `--model <astra|luna|terra|sol|fable|sonnet|opus|haiku|neon|carbon|glm-5.2>`:
   Select a GPT-6.2, GPT-6.1, GPT-6, or GPT-5.6 Codex tier, Claude alias, Gemini tier, or
   explicitly record the fixed Z.AI GLM 5.2 target. Codex also accepts canonical
@@ -278,7 +278,10 @@ command while running; blocking text calls also print the ID to stderr before wa
   preserve the exact provider message and retry time when present, including
   when the limit occurs after a capacity retry. When the provider gives a
   duration (Antigravity's "Resets in 131h5m8s"), `metadata.usage_resets_at` is
-  the reset time (RFC 3339, UTC) and the summary ends with it.
+  the reset time (RFC 3339, UTC) and the summary ends with it. An Antigravity
+  quota stop always carries `metadata.usage_resets_at`: its reset timestamp,
+  reset delay, retry delay or "Resets in" duration, from the turn, agy's
+  stderr or agy's log, and one hour after the stop when none names it.
 - `output_limit`: Codex stopped at `max_output_tokens`; terminal unless the shared
   retry budget permits its one immediate continuation. Session and resume command
   are reported as described below.
@@ -370,16 +373,36 @@ codex exec --json --cd <repo> --sandbox workspace-write \
 Default Gemini:
 
 ```text
-agy --output-format stream-json --mode accept-edits --model gemini-4-neon \
-  --effort high --sandbox --dangerously-skip-permissions --add-dir <repo> \
-  --print <prompt>
+agy acp --log-file <job>/agy-acp-<n>.log --sandbox \
+  --dangerously-skip-permissions --add-dir <repo>
 ```
 
-`--print` is a string-valued flag in current `agy`, so peeragent emits it after
-all other options. Putting it first causes the next option to be consumed as the
-prompt and silently drops the intended model, sandbox, and permission settings.
-`--print-timeout` is omitted so `agy` uses its default unlimited turn wait
-instead of cutting off long passes.
+`agy acp` is Antigravity's Agent Client Protocol (ACP) server, spoken to over
+its standard streams, one JSON-RPC 2.0 message a line. Peeragent introduces
+itself as `peeragent` in `initialize` and refuses an agy older than 1.5.15, whose
+ACP server could end a turn while a command the agent awaited still ran. It
+opens the session with `session/new` (or resumes it, below), sets mode
+`accept-edits`, sets the model and the thinking level from the session's
+`model` and `thought_level` options (a value the session does not offer fails
+the job before any prompt), and sends the task as one text block in
+`session/prompt`, so the prompt never appears in the process list. Message text
+and `tool:<title>` events reach `--status` as they stream, the session id is
+recorded as soon as the session exists, and the final message is the agent text
+after the last tool call. A permission request is allowed once; a question to
+the user is cancelled. The prompt's answer ends the turn; closing agy's stdin
+then ends agy, and any command it left running. `--sandbox` precedes
+`--dangerously-skip-permissions` because agy applies them left to right and
+`--sandbox` resets the approval mode. Each attempt's agy log is kept in the job
+folder and named by `metadata.agent_log_path`.
+
+How a turn ended is read from the prompt's stop reason, the error report agy
+streams as a failed turn's last message (`RESOURCE_EXHAUSTED (code 429): ...`,
+`⚠ Third-party quota reached. ... Resets in ...`), JSON-RPC errors, stderr and
+agy's log: a quota stop is `usage_limited`; `Authentication required` (JSON-RPC
+`-32000`), a 401 or Google's account verification is `auth_required`; a 429
+without a quota reason, a 5xx, a 403 or an overloaded model is
+`capacity_exhausted`; `max_tokens` is `output_limit`; anything else is
+`failed`. An agent reply that only quotes such an error stays a success.
 
 Default Claude:
 
@@ -401,13 +424,13 @@ For Claude, the wrapper passes `--model <alias>` to
 Claude Code; accepted aliases are `fable`, `sonnet`, `opus`, and `haiku`.
 For Gemini, `neon` normalizes to `gemini-4-neon` (the default), `carbon`
 to `gemini-4-carbon` and `opus` to `claude-opus-5-5`; no other Gemini models are accepted, and the
-wrapper passes the normalized model and effort to `agy`. When
+wrapper selects the normalized model and effort in agy's ACP session. When
 `--model glm-5.2` is provided for Z.AI, the wrapper records the fixed target and
 passes that model to Pi; other Z.AI model names are rejected.
 
 Full access maps to each target's explicit bypass flag where one exists. Gemini
-already auto-approves tools in its default print-mode invocation because no
-interactive approver exists; full access removes the terminal sandbox. That
+already auto-approves tools in its default invocation because no interactive
+approver exists; full access removes the terminal sandbox. That
 sandbox does not contain direct file tools, so Gemini requires trusted local
 context in both modes. Pi has no separate peeragent sandbox/full-access toggle;
 its target uses Pi print mode with the normal local Pi tool environment.
@@ -416,13 +439,15 @@ Resume maps to each target's native resume surface:
 
 ```text
 codex exec resume <session-id> ...
-agy --conversation <conversation-id> --print <prompt>
+agy acp ...   then session/resume <session-id>, or session/load when resume fails
 claude --print --resume <session-id> ...
 pi --provider zai --model glm-5.2 --session <session-id> -p ...
 ```
 
 Codex, Claude, and Gemini sessions are captured from machine-readable target
-output. Gemini resumes the captured `conversation_id` through `--conversation`.
+output. Gemini resumes the captured ACP session id with `session/resume`,
+falling back to `session/load`, whose replayed history is not part of the new
+turn; conversations started by `agy --print` resume the same way.
 Pi can resume a caller-supplied session id, but the wrapper does not scrape logs
 to infer new Pi session ids. Fresh Z.AI calls use `--no-session` by default.
 
@@ -430,7 +455,8 @@ Default result output is compact. For Codex JSONL output, peeragent records the
 latest completed `agent_message` as the visible stdout detail instead of joining
 intermediate assistant messages. Hosts that need more context can resume with
 `metadata.agent_session` or inspect the raw target stdout/stderr stored at
-`metadata.log_path` when that field is present. Lines beginning with the Codex
+`metadata.log_path` when that field is present (for Gemini, the ACP transcript
+agy wrote), and Gemini's own log at `metadata.agent_log_path`. Lines beginning with the Codex
 diagnostic prefix “Orphan custom tool call:” are filtered from the visible stderr
 summary, while raw logs retain them. Other diagnostics mentioning that phrase
 remain visible.

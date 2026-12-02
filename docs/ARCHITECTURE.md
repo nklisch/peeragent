@@ -19,7 +19,8 @@ Supported target CLIs:
 
 - `codex exec` for Codex, including GPT-6.2 Astra and Sol, the GPT-6 and
   GPT-6.1 tiers, plus GPT-5.6 Luna, Terra, and Sol selection.
-- `agy --print` for Gemini through Antigravity CLI.
+- `agy acp`, Antigravity's Agent Client Protocol (ACP) server, for Gemini and
+  the other models Antigravity serves.
 - `claude --print` for Claude Code, including the Fable alias.
 - `pi --provider zai --model glm-5.2 -p` for Z.AI GLM 5.2 through Pi.
 
@@ -179,7 +180,7 @@ Default execution starts in the current checkout with the strongest autonomous
 mode each target can provide without removing its available sandbox.
 
 Full-access execution is explicit. The wrapper exposes it as `--full-access` and
-labels it in the result. Gemini print mode cannot answer permission prompts, so
+labels it in the result. A Gemini job has nobody to answer permission prompts, so
 both Gemini paths use `--dangerously-skip-permissions` for autonomous tool use.
 The default also enables agy's terminal sandbox; full access removes that
 terminal containment. Antigravity's sandbox does not confine direct file tools,
@@ -256,6 +257,29 @@ cancellation. Explicit terminal events and messages marked with a final phase
 start a five-second grace period. A `turn.completed` candidate is revoked by
 subsequent turn, item, agent or tool activity; later completion restarts grace.
 Status exposes the current candidate while the child is still alive.
+
+Gemini runs as a conversation rather than a one-shot command: one `agy acp`
+process an attempt, spoken to over its standard streams in JSON-RPC, one message
+a line, with requests from the agent arriving between updates. It is started
+in its own process group (a Job Object on Windows) like the observed runner's
+targets, and one goroutine reads its stdout in order, so every update a
+response follows has been handled first. The adapter opens or resumes the
+session, chooses mode, model and thinking level from the options the session
+offers, and sends the prompt; the prompt's answer ends the turn, because agy
+keeps a prompt open until the turn's background work ends. Closing stdin then
+ends agy; it gets a grace period to save the conversation before its group is
+stopped, and output a descendant still holds gets a shorter one. Cancellation
+sends `session/cancel`, waits briefly for the prompt to answer, then stops the
+group, inside the worker's own termination window. A turn's end is classified
+from the stop reason, the error report agy streams as a failed turn's last
+message, JSON-RPC errors, stderr and the attempt's agy log, kept in the job
+folder. The verdict says what an account pool acts on: the kind of stop, a
+quota stop's reset and the quota group it holds (Gemini models share one,
+non-Google models another), a busy stop's retry delay, a verification link,
+and whether the attempt ended before any work, so the same prompt could start
+again elsewhere. The adapter takes an account folder and extra environment;
+without them agy uses its own defaults, the desktop sign-in and the
+conversations `agy --print` made, which resume the same way.
 
 The runner keeps stdin copying and stdout/stderr draining inside its cancellable
 lifecycle, independently of leader exit. It passes a file-backed stdin to

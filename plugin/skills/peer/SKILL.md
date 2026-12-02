@@ -118,13 +118,14 @@ Gemini defaults to `gemini-4-neon` at `high` effort and accepts only three model
 - `opus` (`claude-opus-5-5`, Claude Opus 5.5 on the Antigravity subscription):
   `low|medium|high` (default `high`)
 
-An Antigravity quota stop ("Individual quota reached ... Resets in 131h5m8s")
-ends the job as `usage_limited`, with `metadata.usage_resets_at` set to the
-reset time.
+An Antigravity quota stop ("Individual quota reached ... Resets in 131h5m8s",
+or for Opus "Third-party quota reached ...") ends the job as `usage_limited`,
+with `metadata.usage_resets_at` set to the reset time (one hour on when agy
+names none).
 
-No other Gemini models are accepted. `agy` runs with `--output-format
-stream-json`, so session IDs and live progress record immediately while running
-and survive cancellation just like Codex.
+No other Gemini models are accepted. `agy` runs as its ACP server (`agy acp`,
+1.5.15 or later) with the prompt over stdin, so session IDs and live progress
+record immediately while running and survive cancellation just like Codex.
 
 ### Z.AI (`pi`)
 

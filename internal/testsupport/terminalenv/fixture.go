@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/nklisch/peeragent/internal/testsupport/fakeagy"
 )
 
 // Independent fixture names pin the complete policy, including future-prefix
@@ -29,7 +31,15 @@ func WriteTerminalEnvAgentSnapshot() bool {
 		return false
 	}
 	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
-	case "codex", "claude", "agy", "pi":
+	case "agy":
+		// agy speaks ACP; its reply is the snapshot.
+		snapshot, err := json.Marshal(TerminalEnvSnapshot())
+		if err != nil {
+			panic(err)
+		}
+		fakeagy.Serve(fakeagy.Script{Reply: string(snapshot)})
+		return true
+	case "codex", "claude", "pi":
 		if err := json.NewEncoder(os.Stdout).Encode(TerminalEnvSnapshot()); err != nil {
 			panic(err)
 		}

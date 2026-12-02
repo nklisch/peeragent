@@ -80,4 +80,7 @@ type Metadata struct {
 	AgentSession  string     `json:"agent_session,omitempty"`
 	JobID         string     `json:"job_id,omitempty"`
 	LogPath       string     `json:"log_path,omitempty"`
+	// AgentLogPath is the target's own log of the attempt that produced this
+	// result (Antigravity's ACP server log), kept in the job folder.
+	AgentLogPath string `json:"agent_log_path,omitempty"`
 }

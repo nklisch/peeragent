@@ -15,6 +15,7 @@ import (
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/result"
 	"github.com/nklisch/peeragent/internal/testsupport"
+	"github.com/nklisch/peeragent/internal/testsupport/fakeagy"
 	"github.com/nklisch/peeragent/internal/testsupport/terminalenv"
 )
 
@@ -32,6 +33,10 @@ func TestMain(m *testing.M) {
 	}
 	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "claude" {
 		fakeClaudeMain()
+		return
+	}
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "agy" {
+		fakeagy.Main()
 		return
 	}
 	if testHelperMainRequested(os.Getenv("PEERAGENT_TEST_HELPER_MAIN"), os.Args) {

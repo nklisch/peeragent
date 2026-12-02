@@ -144,7 +144,7 @@ ordered conversation after the final message. See [Messaging](MESSAGING.md).
 Sandbox execution is the default target CLI mode. The caller may pass
 `--sandbox` explicitly to choose the same mode used when no access flag is
 supplied. Gemini combines the native terminal sandbox, `accept-edits`, and
-`--dangerously-skip-permissions`: print mode cannot answer permission prompts,
+`--dangerously-skip-permissions`: a job has nobody to answer permission prompts,
 so auto-approval is required to run tests autonomously. Antigravity's sandbox
 contains terminal processes but not its direct file tools, which may write
 outside the workspace when permissions are skipped. Pi has no
@@ -168,9 +168,8 @@ Target invocations (Codex shown with a selected model tier):
 codex exec --json --cd <repo> --sandbox workspace-write \
   --model <gpt-6.2-<astra|sol>|gpt-6.1-<sol|terra>|gpt-6-<astra|luna|sol>|gpt-5.6-<luna|terra|sol>> \
   -c approval_policy="on-request" -c approvals_reviewer="auto_review" ...
-agy --output-format stream-json --mode accept-edits --model gemini-4-neon \
-  --effort high --sandbox --dangerously-skip-permissions --add-dir <repo> \
-  --print <prompt>
+agy acp --log-file <job>/agy-acp-<n>.log --sandbox \
+  --dangerously-skip-permissions --add-dir <repo>
 claude --print --output-format json --permission-mode auto --add-dir <repo> ...
 pi --provider zai --model glm-5.2 --thinking <effort> --no-session -p ...
 ```
@@ -179,9 +178,14 @@ Full-access target invocations:
 
 ```text
 codex exec --json --dangerously-bypass-approvals-and-sandbox ...
-agy --dangerously-skip-permissions --print <prompt>
+agy acp --log-file <job>/agy-acp-<n>.log --dangerously-skip-permissions --add-dir <repo>
 claude --print --dangerously-skip-permissions ...
 ```
+
+Antigravity runs as an Agent Client Protocol (ACP) server spoken to over its
+standard streams, one JSON-RPC message a line: the prompt, mode
+(`accept-edits`), model and effort travel as protocol requests, never as
+arguments, and agy's own log of each attempt is kept in the job folder.
 
 Pi has no separate full-access argv; `--full-access` is recorded in metadata but
 Z.AI still runs through the same Pi print-mode surface.
@@ -203,9 +207,9 @@ Gemini defaults to `gemini-4-neon` at `high` effort and accepts only three model
 `carbon` (`gemini-4-carbon`, supporting `low`, `medium`, and `high`) and
 `opus` (`claude-opus-5-5`, Claude Opus 5.5 on the Antigravity subscription,
 supporting `low`, `medium`, and `high`). Other
-Gemini model names are rejected. Peeragent passes the normalized model and
-effort to `agy` with `--output-format stream-json` for live progress and early
-session capture. Z.AI GLM
+Gemini model names are rejected. Peeragent chooses the normalized model and
+effort from the options agy's ACP session offers, and its streamed updates give
+live progress and early session capture. Z.AI GLM
 5.2 defaults to `high` and maps `medium`, `high`, and `xhigh` to Pi `--thinking`.
 Claude reasoning effort defaults to `xhigh` and exposes `high` and `xhigh`.
 Claude supports `--model fable`, `--model sonnet`, `--model opus`, and `--model
@@ -232,8 +236,9 @@ can anchor later passes.
 
 Codex exposes session ids through JSONL output and resumes with
 `codex exec resume`. Claude exposes session ids through JSON output and resumes
-with `--resume`. Antigravity's JSON print envelope exposes a `conversation_id`,
-which peeragent captures and resumes with `--conversation`. Pi exposes
+with `--resume`. Antigravity's ACP session id is the conversation id, which
+peeragent resumes with `session/resume` (`session/load` as the fallback),
+including conversations started by `agy --print`. Pi exposes
 `--session` for a known session id, but the wrapper does not scrape logs to
 capture new Pi session ids. Fresh Z.AI calls use `--no-session`.
 

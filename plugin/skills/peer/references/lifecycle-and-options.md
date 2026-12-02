@@ -71,10 +71,11 @@ ZAI provider and retry.
   overlap.
 - For streaming targets (Codex and Gemini/`agy`), session IDs are recorded and
   indexed as soon as the stream initializes, including while running and after
-  cancellation. A terminal event or explicitly final message starts a
+  cancellation. For Codex, a terminal event or explicitly final message starts a
   five-second grace period (`final message received, process still alive` in
   status); after the grace period peeragent ends only its own target process
-  tree and uses the terminal event's outcome.
+  tree and uses the terminal event's outcome. For Gemini, the ACP prompt's
+  answer ends the turn and peeragent closes agy.
 - `--result` preserves completed messages without truncation, or provides
   `metadata.message_path` for a message from an earlier attempt.
 

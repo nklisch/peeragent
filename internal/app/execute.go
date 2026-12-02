@@ -174,6 +174,7 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 			UsageResetsAt:   usageResetsAt,
 			AgentSession:    agentSession(delegation, execResult),
 			ExitCode:        execResult.ExitCode,
+			AgentLogPath:    execResult.AgentLogPath,
 		},
 	}
 }

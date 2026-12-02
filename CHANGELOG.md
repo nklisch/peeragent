@@ -8,6 +8,13 @@
 - An Antigravity quota stop ("Individual quota reached ... Resets in 131h5m8s") ends the job `usage_limited` instead of
   `failed`, and `metadata.usage_resets_at` gives the reset time.
 
+### Changes
+- Antigravity (`--agent gemini`) runs through agy's ACP server (`agy acp`, 1.5.15 or later) instead of `agy --print`.
+  The prompt travels over stdin and no longer appears in the process list; mode, model and thinking level are chosen
+  from what the session offers; sessions made by `agy --print` resume. An Opus quota stop ("⚠ Third-party quota
+  reached ... Resets in ...") ends `usage_limited`, and every Antigravity quota stop carries `usage_resets_at` (one
+  hour on when agy names none). `metadata.agent_log_path` names agy's own log of the attempt in the job folder.
+
 ## v0.18.1
 
 ### Features

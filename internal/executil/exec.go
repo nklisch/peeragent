@@ -33,6 +33,9 @@ type Result struct {
 	// hold raw CLI output when no message was found.
 	FinalMessage      string
 	CompletionStopped bool
+	// AgentLogPath is the target's own log for this attempt, when the
+	// adapter asked the target to write one into the job folder.
+	AgentLogPath string
 }
 
 type Runner interface {

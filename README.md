@@ -17,7 +17,7 @@ summarize.
 Peeragent wraps local CLIs you already have installed:
 
 - `codex`: OpenAI Codex CLI through `codex exec`
-- `gemini`: Gemini through Google Antigravity CLI, `agy --print`
+- `gemini`: Gemini (and Claude Opus) through Google Antigravity CLI's ACP server, `agy acp`
 - `claude`: Claude Code CLI through `claude --print`
 - `zai`: Z.AI GLM 5.2 through Pi, `pi --provider zai --model glm-5.2 -p`
 
@@ -153,9 +153,9 @@ Luna is not enough but Sol is more than the task needs:
 | GPT-6.2 flagship | `--agent codex --model astra --effort high` (or `xhigh`) | Above Fable-tier |
 
 Most callers can jump directly from Luna to Sol rather than routing through
-Terra. Gemini through Antigravity defaults to Gemini 3.7 Flash at high effort.
-Peeragent passes both `--model` and `--effort` to current `agy`; `flash` selects
-3.7 Flash, while `pro` selects 3.1 Pro. Z.AI through Pi is fixed to `glm-5.2`;
+Terra. Gemini through Antigravity defaults to Gemini 4 Neon at high effort;
+`carbon` selects Gemini 4 Carbon and `opus` Claude Opus 5.5. Peeragent sets the
+model and thinking level in agy's ACP session (agy 1.5.15 or later). Z.AI through Pi is fixed to `glm-5.2`;
 `--model glm-5.2` is accepted for explicit metadata, and no other Z.AI models
 are surfaced by peeragent.
 
