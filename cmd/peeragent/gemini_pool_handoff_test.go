@@ -176,7 +176,7 @@ func TestSignInShowsOnlyTheLink(t *testing.T) {
 		t.Fatalf("output:\n%s", out)
 	}
 	failed, _ := poolCommand(cwd, "4/wrong\n", "add", "spare", "--no-browser").CombinedOutput()
-	if !strings.Contains(string(failed), "did not accept the code") {
+	if !strings.Contains(string(failed), "Google refused that code") {
 		t.Fatalf("wrong code:\n%s", failed)
 	}
 	shown := string(out) + string(failed)

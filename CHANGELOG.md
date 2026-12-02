@@ -22,8 +22,10 @@
   elsewhere only with its first task, else it waits for its own account. A session belongs to the account agy opened
   it on (`metadata.session_account`), through the job index and archived results. Only resets agy named are
   remembered, a cadence needs three of them, and parallel stops keep the later deadline. An account enters
-  `pool.json` with its state, and reads are consistent. Sign-in reads the code without echo and shows none of agy's
-  own output. Pool starts drop `GEMINI_API_KEY`, `GOOGLE_API_KEY` and `GOOGLE_APPLICATION_CREDENTIALS`. Pool stops
+  `pool.json` with its state, and reads are consistent. Sign-in takes the code or the address Google
+  lands on, trimmed; a pasted code shows until Enter sends it, then is erased; a code Google refuses stops agy and
+  offers a fresh link (Try again on the page), and a sign-in with no code for ten minutes stops; none of agy's own
+  output is shown. `agy-pool` alone shows the status and the accounts page's address. Pool starts drop `GEMINI_API_KEY`, `GOOGLE_API_KEY` and `GOOGLE_APPLICATION_CREDENTIALS`. Pool stops
   keep the pool's words in summaries, and `usage_resets_at` is rounded up.
 - Antigravity (`--agent gemini`) runs through agy's ACP server (`agy acp`, 1.5.15 or later) instead of `agy --print`.
   The prompt travels over stdin and no longer appears in the process list; mode, model and thinking level are chosen

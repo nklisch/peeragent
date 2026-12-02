@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
@@ -26,6 +28,9 @@ func runPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
 	}
 	out := os.Stdout
 	switch pool.Command {
+	case "help":
+		fmt.Fprintln(out, input.PoolUsage)
+		return nil
 	case "status":
 		return poolStatus(out, store, pool.JSON)
 	case "add":
@@ -61,33 +66,53 @@ func say(out io.Writer, said string, err error) error {
 	return err
 }
 
+// signInTries is how many links one `agy-pool add` or `login` offers when
+// Google refuses a code.
+const signInTries = 3
+
 // terminalSignIn relays a sign-in through the terminal: Google's link
-// printed (and opened), the code typed on standard input.
+// printed (and opened when a desktop is there), the code pasted on standard
+// input. who says whose Google account to sign in with.
 func terminalSignIn(out io.Writer, who string, noBrowser bool) agypool.SignInIO {
-	fmt.Fprintf(out, "Starting Antigravity's sign-in for %s.\n", who)
 	return agypool.SignInIO{
 		Code:   os.Stdin,
 		Output: out,
 		OnLink: func(link string) {
-			fmt.Fprintf(out, "\npeeragent: sign %s in at this link: %s\n", who, link)
 			if !noBrowser && browserAvailable() && openBrowser(link) == nil {
-				fmt.Fprintln(out, "peeragent: opened it in your browser.")
+				fmt.Fprintln(out, "Opening Google's sign-in in your browser (link below if it doesn't open).")
+			} else {
+				fmt.Fprintln(out, "Open Google's sign-in in your browser:")
 			}
-			fmt.Fprintln(out, "peeragent: sign in with the Google account you want, then paste the code the page shows here and press Enter.")
-			fmt.Fprintln(out)
+			fmt.Fprintf(out, "\n  %s\n\n", link)
+			fmt.Fprintf(out, "Sign in with %s, then paste the code (or the whole address of the page you land on) here and press Enter.\n", who)
 		},
+	}
+}
+
+// withRetries runs a sign-in, and again with a fresh link when Google
+// refuses the code, up to signInTries links in all.
+func withRetries[T any](out io.Writer, signIn func() (T, error)) (T, error) {
+	for try := 1; ; try++ {
+		result, err := signIn()
+		if err == nil || !errors.Is(err, gemini.ErrCodeRefused) || try == signInTries {
+			return result, err
+		}
+		fmt.Fprintf(out, "\n%s.\nHere is a fresh link (%d of %d); paste its code soon after Google shows it.\n\n", gemini.ErrCodeRefused, try+1, signInTries)
 	}
 }
 
 // poolAdd signs a new account in, then names it: by NAME when one is given,
 // else by the email agy says it signed in as.
 func poolAdd(ctx context.Context, out io.Writer, store agypool.Store, pool *input.PoolRequest) error {
-	who := pool.Name
-	if who == "" {
-		who = "the new account"
+	who := "the Google account to add"
+	if pool.Name != "" {
+		who = "the Google account to add as " + pool.Name
 	}
-	res, err := store.Add(ctx, terminalSignIn(out, who, pool.NoBrowser), agypool.AddOptions{
-		Name: pool.Name, Priority: pool.Priority, PrioritySet: pool.PrioritySet, Manual: pool.Manual,
+	fmt.Fprintln(out, "Adding an Antigravity account.")
+	res, err := withRetries(out, func() (agypool.SignInResult, error) {
+		return store.Add(ctx, terminalSignIn(out, who, pool.NoBrowser), agypool.AddOptions{
+			Name: pool.Name, Priority: pool.Priority, PrioritySet: pool.PrioritySet, Manual: pool.Manual,
+		})
 	})
 	if err != nil {
 		return err
@@ -96,28 +121,54 @@ func poolAdd(ctx context.Context, out io.Writer, store agypool.Store, pool *inpu
 		fmt.Fprintf(out, "\nThat Google account is already in the pool as %s; nothing changed.\n", res.Existing)
 		return nil
 	}
-	switch {
-	case pool.Name != "":
-		fmt.Fprintf(out, "\nAdded %s to the account pool (%s).\n", res.Name, store.AccountDir(res.Name))
-	case res.FromEmail:
-		fmt.Fprintf(out, "\nAdded %s to the account pool, named after its email (%s).\n", res.Name, store.AccountDir(res.Name))
-	default:
-		fmt.Fprintf(out, "\nagy did not say which Google account this is, so it is named %s (%s). Give a name with `peeragent agy-pool add NAME` next time.\n", res.Name, store.AccountDir(res.Name))
+	if problem := agypool.ProbeError(res.Name, res.Outcome); problem != nil {
+		fmt.Fprintf(out, "\nAdded %s, but the test after its sign-in did not pass.\n", res.Name)
+		return problem
 	}
-	return reportProbe(out, res.Name, res.Outcome)
+	fmt.Fprintf(out, "\nAdded %s: signed in and working.\n", res.Name)
+	if pool.Name == "" && !res.FromEmail {
+		fmt.Fprintf(out, "agy did not say which Google account this is, so it is named %s. Give a name with `peeragent agy-pool add NAME` next time.\n", res.Name)
+	}
+	printGroups(out, store, res.Name)
+	return nil
 }
 
 // poolSignIn signs an account of the pool in again and tests it.
 func poolSignIn(ctx context.Context, out io.Writer, store agypool.Store, name string, noBrowser bool) error {
-	res, err := store.SignIn(ctx, name, terminalSignIn(out, name, noBrowser))
+	fmt.Fprintf(out, "Signing %s in again.\n", name)
+	res, err := withRetries(out, func() (agypool.SignInResult, error) {
+		return store.SignIn(ctx, name, terminalSignIn(out, name+"'s Google account", noBrowser))
+	})
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\n%s is signed in.\n", name)
 	if res.Twin != "" {
-		fmt.Fprintf(out, "Note: %s is now the same Google account as %s.\n", name, res.Twin)
+		fmt.Fprintf(out, "\nNote: %s is now the same Google account as %s.\n", name, res.Twin)
 	}
-	return reportProbe(out, name, res.Outcome)
+	if problem := agypool.ProbeError(name, res.Outcome); problem != nil {
+		fmt.Fprintf(out, "\n%s is signed in, but the test after it did not pass.\n", name)
+		return problem
+	}
+	fmt.Fprintf(out, "\n%s: signed in and working.\n", name)
+	printGroups(out, store, name)
+	return nil
+}
+
+// printGroups prints an account's quota groups as status shows them.
+func printGroups(out io.Writer, store agypool.Store, name string) {
+	status, err := store.Snapshot(time.Now().UTC())
+	if err != nil {
+		return
+	}
+	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	for _, account := range status.Accounts {
+		if account.Name == name {
+			for _, group := range account.Groups {
+				fmt.Fprintf(table, "  %s\t%s\n", capitalized(agypool.GroupLabel(group.Group)), groupState(account, group, status.Now))
+			}
+		}
+	}
+	_ = table.Flush()
 }
 
 func reportProbe(out io.Writer, name string, outcome gemini.Outcome) error {
@@ -149,8 +200,9 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(status)
 	}
+	defer pageAddress(out)
 	if len(status.Accounts) == 0 {
-		fmt.Fprintf(out, "The account pool (%s) has no accounts: Gemini jobs run on agy's own sign-in.\nAdd one with `peeragent agy-pool add NAME`.\n", store.Root)
+		fmt.Fprintf(out, "The account pool (%s) has no accounts: Gemini jobs run on agy's own sign-in.\nAdd one with `peeragent agy-pool add`.\n", store.Root)
 		return nil
 	}
 	fmt.Fprintf(out, "Account pool: %s\n\n", store.Root)
@@ -191,34 +243,27 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 		}
 		fmt.Fprintf(table, "%s\t%s\n", account.Name, strings.Join(flags, ", "))
 		for _, group := range account.Groups {
-			state := group.State
-			switch group.State {
-			case "spent":
-				state = "spent until " + when(group.HeldUntil, status.Now)
-				if group.Stop != "" {
-					state += ": " + group.Stop
-				}
-			case "cooling":
-				state = "cooling until " + when(account.CooldownUntil, status.Now)
-				if account.CooldownReason != "" {
-					state += ": " + account.CooldownReason
-				}
-			case "needs_sign_in", "needs_verification":
-				state = "waiting for sign-in"
-			}
-			if group.Active {
-				state += " (active)"
-			}
-			if !group.NextReset.IsZero() && group.State != "spent" {
-				state += "; next known reset " + when(group.NextReset, status.Now)
-			}
-			fmt.Fprintf(table, "  %s\t%s\n", capitalized(agypool.GroupLabel(group.Group)), state)
+			fmt.Fprintf(table, "  %s\t%s\n", capitalized(agypool.GroupLabel(group.Group)), groupState(account, group, status.Now))
 		}
 		for _, job := range account.Running {
 			fmt.Fprintf(table, "  running\t%s %s (%s)\n", job.JobID, job.Model, job.CWD)
 		}
 	}
-	return table.Flush()
+	err = table.Flush()
+	fmt.Fprintln(out)
+	return err
+}
+
+// pageAddress says where the accounts page is, or how to start it.
+func pageAddress(out io.Writer) {
+	address := fmt.Sprintf("http://127.0.0.1:%d/", input.DefaultPagePort)
+	client := http.Client{Timeout: 500 * time.Millisecond}
+	if response, err := client.Get(address); err == nil {
+		_ = response.Body.Close()
+		fmt.Fprintf(out, "Accounts page: %s\n", address)
+		return
+	}
+	fmt.Fprintf(out, "Accounts page: not running; start it with `peeragent agy-pool serve`, or keep it running with `peeragent agy-pool install-service`.\n")
 }
 
 func capitalized(text string) string {
@@ -272,4 +317,30 @@ func openBrowser(link string) error {
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+// groupState is one quota group of an account as status shows it.
+func groupState(account agypool.AccountStatus, group agypool.AccountGroupStatus, now time.Time) string {
+	state := group.State
+	switch group.State {
+	case "spent":
+		state = "spent until " + when(group.HeldUntil, now)
+		if group.Stop != "" {
+			state += ": " + group.Stop
+		}
+	case "cooling":
+		state = "cooling until " + when(account.CooldownUntil, now)
+		if account.CooldownReason != "" {
+			state += ": " + account.CooldownReason
+		}
+	case "needs_sign_in", "needs_verification":
+		state = "waiting for sign-in"
+	}
+	if group.Active {
+		state += " (active)"
+	}
+	if !group.NextReset.IsZero() && group.State != "spent" {
+		state += "; next known reset " + when(group.NextReset, now)
+	}
+	return state
 }

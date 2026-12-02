@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -319,22 +320,26 @@ func startEntry() Entry {
 		APIKey: os.Getenv("GEMINI_API_KEY"), AutoUpdateOff: os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE")}
 }
 
-// login is `agy acp --login`: it prints Google's link, waits for the code on
-// stdin, and keeps a sign-in in the folder when the code is right.
+// login is `agy acp --login`: it prints Google's link and agy's own prompt,
+// waits for the code (or the address Google landed on, whose code it takes)
+// on stdin, and keeps a sign-in in the folder when the code is right. A code
+// Google would refuse is reported with agy's own line, and, like agy, the
+// fake then keeps running.
 func login(script Script, dir string) {
 	(&server{}).record(startEntry())
-	fmt.Println("Please visit the following URL to authorize the application:")
-	fmt.Println()
-	fmt.Println(LoginLink)
-	fmt.Println()
-	fmt.Print("Enter the authorization code: ")
+	fmt.Println("Open this link in a browser to log in with Google: " + LoginLink)
+	fmt.Print("Then paste the authorization code, or the full URL of the page you land on, and press Enter: ")
 	code, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	code = strings.TrimSpace(code)
 	// What a careless agy might print: the code it read, and a credential.
 	fmt.Println("Received code " + code)
 	fmt.Fprintln(os.Stderr, "access_token: "+LoginSentinel)
+	if landed, err := url.Parse(code); err == nil && landed.Scheme == "https" {
+		code = landed.Query().Get("code")
+	}
 	if code == "" || script.LoginCode != "" && code != script.LoginCode {
-		fmt.Fprintln(os.Stderr, "Failed to authenticate: invalid authorization code")
+		fmt.Fprintln(os.Stderr, `couldn't log in: token exchange failed: oauth2: "invalid_grant" "Bad Request"`)
+		time.Sleep(time.Hour)
 		os.Exit(1)
 	}
 	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(tokenFile)), []byte("fake sign-in"), 0o600); err != nil {

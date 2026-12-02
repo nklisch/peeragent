@@ -328,10 +328,12 @@ bin/peeragent --agent zai --model glm-5.2 "Implement the requested change."
 Gemini jobs can rotate across several Google accounts. Sign each in once:
 
 ```sh
-peeragent agy-pool add             # prints Google's link and opens it; paste the code back;
+peeragent agy-pool add             # opens Google's sign-in and prints its link; paste the code
+                                   # (or the address of the page Google lands on) back;
                                    # the account is named by its email (the part before @)
 peeragent agy-pool add personal --manual   # an explicit name; only used when a job names it
-peeragent agy-pool status          # per account: ready, spent until, cooling, needs sign-in
+peeragent agy-pool                 # per account: ready, spent until, cooling, needs sign-in,
+                                   # and the accounts page's address
 ```
 
 Every job of a quota group (all Gemini models; all non-Google models such as

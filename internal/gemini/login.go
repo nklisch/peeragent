@@ -25,15 +25,36 @@ import (
 type LoginOptions struct {
 	GeminiDir string
 	// Code is where the code Google's page shows is read from, typed or
-	// relayed by the caller: one line, read once the link is out, without
-	// echo when it is a terminal.
+	// relayed by the caller: one line, read once the link is out. The code,
+	// or the whole address of the page Google lands on, is taken trimmed.
+	// Typed on a terminal, it shows while it is pasted and is erased once
+	// Enter sends it.
 	Code io.Reader
 	// Output receives peeragent's own words during the sign-in. agy's own
 	// output is never shown: it can carry the code or a credential.
 	Output io.Writer
 	// OnLink is called once with Google's sign-in link.
 	OnLink func(link string)
+	// CodeWait bounds the wait for a code once the link is out; zero is
+	// DefaultCodeWait.
+	CodeWait time.Duration
 }
+
+// DefaultCodeWait is how long a sign-in waits for its code. Google's codes
+// expire within minutes, so a longer wait would only hold agy open.
+const DefaultCodeWait = 10 * time.Minute
+
+// exchangeWait bounds agy's exchange of a code with Google: an agy that
+// neither finishes nor refuses by then is stopped.
+var exchangeWait = 2 * time.Minute
+
+var (
+	// ErrCodeRefused is a code Google would not exchange.
+	ErrCodeRefused = errors.New("Google refused that code; it may have expired or been used already")
+	// ErrNoCode is a sign-in that got no code: none in time, or the input
+	// ended first.
+	ErrNoCode = errors.New("no code arrived")
+)
 
 // signInLink finds Google's sign-in page in agy's output; trailing
 // punctuation is no part of it.
@@ -48,13 +69,16 @@ var loginRemoved = append([]string{"DISPLAY", "WAYLAND_DISPLAY", "BROWSER"}, Acc
 // link, waits for the code that page shows, and keeps the sign-in in the
 // folder. It returns nil when agy finished the sign-in, with the account's
 // email when agy's output named it. agy never holds the caller's terminal:
-// the code reaches it through a pipe.
+// the code reaches it through a pipe. agy runs in a group of its own, stopped
+// by its own handle when Google refuses the code (ErrCodeRefused), when no
+// code comes within CodeWait (ErrNoCode), or when ctx ends.
 func Login(ctx context.Context, opts LoginOptions) (string, error) {
 	path, err := lookPath("agy")
 	if err != nil {
 		return "", errors.New("Antigravity CLI not found in PATH")
 	}
-	cmd, err := executil.CommandContext(ctx, path, []string{"acp", "--gemini-dir", opts.GeminiDir, "--app-data-dir", AppDataDir, "--login"})
+	// Cancellation is Login's own: it stops agy's whole group.
+	cmd, err := executil.CommandContext(context.Background(), path, []string{"acp", "--gemini-dir", opts.GeminiDir, "--app-data-dir", AppDataDir, "--login"})
 	if err != nil {
 		return "", fmt.Errorf("Antigravity sign-in: %w", err)
 	}
@@ -71,68 +95,159 @@ func Login(ctx context.Context, opts LoginOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	watch := &linkWatcher{onLink: opts.OnLink, linked: make(chan struct{})}
+	defer stdin.Close()
+	watch := &linkWatcher{onLink: opts.OnLink, linked: make(chan struct{}), refusal: make(chan struct{})}
 	stdout, stderr := &loginStream{watch: watch}, &loginStream{watch: watch}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 5 * time.Second
-	if err := cmd.Start(); err != nil {
+	group, err := executil.StartOwned(cmd)
+	if err != nil {
 		return "", fmt.Errorf("Antigravity sign-in: %w", err)
 	}
-	exited := make(chan struct{})
+	codeWait := opts.CodeWait
+	if codeWait <= 0 {
+		codeWait = DefaultCodeWait
+	}
+	type typed struct {
+		code string
+		err  error
+	}
+	codes := make(chan typed, 1)
 	go func() {
-		defer stdin.Close()
 		select {
 		case <-watch.linked:
-		case <-exited:
+		case <-group.Exited():
 			return
 		}
 		code, err := readCode(opts.Code, opts.Output)
-		if err == nil {
-			_, _ = io.WriteString(stdin, code+"\n")
+		codes <- typed{code, err}
+	}()
+	var failure error
+	stop := func(why error) {
+		if failure == nil {
+			failure = why
+		}
+		_ = group.Stop()
+	}
+	linked, refusal, done := watch.linked, watch.refusal, ctx.Done()
+	var bound *time.Timer
+	var expired <-chan time.Time
+	defer func() {
+		if bound != nil {
+			bound.Stop()
 		}
 	}()
-	err = cmd.Wait()
-	close(exited)
+	setBound := func(d time.Duration) {
+		if bound != nil {
+			bound.Stop()
+		}
+		bound = time.NewTimer(d)
+		expired = bound.C
+	}
+	exited, codeSent := false, false
+	for !exited {
+		select {
+		case <-linked:
+			linked = nil
+			setBound(codeWait)
+		case got := <-codes:
+			if got.err != nil {
+				stop(fmt.Errorf("%w: the input ended before a code was pasted", ErrNoCode))
+				continue
+			}
+			if _, err := io.WriteString(stdin, got.code+"\n"); err != nil {
+				continue
+			}
+			codeSent = true
+			setBound(exchangeWait)
+		case <-refusal:
+			refusal = nil
+			stop(ErrCodeRefused)
+		case <-expired:
+			expired = nil
+			if codeSent {
+				stop(errors.New("Antigravity did not finish the sign-in after the code arrived; it was stopped"))
+			} else {
+				stop(fmt.Errorf("%w within %s; the sign-in stopped", ErrNoCode, roundedWait(codeWait)))
+			}
+		case <-done:
+			done = nil
+			stop(ctx.Err())
+		case <-group.Exited():
+			exited = true
+		}
+	}
+	err = group.Reap()
 	watch.mu.Lock()
 	defer watch.mu.Unlock()
 	stdout.flush()
 	stderr.flush()
-	if err != nil {
+	switch {
+	case failure != nil:
+		return "", failure
+	case watch.refused:
+		return "", ErrCodeRefused
+	case err != nil:
 		var exit *exec.ExitError
-		said := ""
-		if watch.refused {
-			said = "; agy did not accept the code"
-		}
 		if errors.As(err, &exit) {
-			return "", fmt.Errorf("Antigravity did not finish the sign-in (exit %d)%s", exit.ExitCode(), said)
+			return "", fmt.Errorf("Antigravity did not finish the sign-in (exit %d)", exit.ExitCode())
 		}
 		return "", fmt.Errorf("Antigravity sign-in: %w", err)
 	}
 	return watch.email, nil
 }
 
-// readCode reads one line, the code, from r: with echo off when r is a
-// terminal, so the code never shows.
+func roundedWait(d time.Duration) string {
+	if d >= time.Minute && d%time.Minute == 0 {
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
+	return d.String()
+}
+
+// longestCode bounds a pasted line: a code, or the address Google lands on.
+const longestCode = 8 * 1024
+
+// readCode reads one line, the code, from r, a byte at a time so nothing
+// past it is taken from r. It is the code or the full address Google landed
+// on, trimmed of the spaces and newlines a copy carries. Typed on a terminal
+// it shows while it is pasted, and is erased from out once Enter sends it,
+// where the terminal can.
 func readCode(r io.Reader, out io.Writer) (string, error) {
 	if r == nil {
 		return "", io.EOF
 	}
-	if file, ok := r.(*os.File); ok {
-		if restore, quiet := withoutEcho(file); quiet {
-			defer func() {
-				restore()
-				if out != nil {
-					// The Enter that ended the code was not echoed either.
-					fmt.Fprintln(out)
-				}
-			}()
+	var line []byte
+	one := make([]byte, 1)
+	for {
+		n, err := r.Read(one)
+		if n == 1 {
+			if one[0] == '\n' {
+				break
+			}
+			if len(line) < longestCode {
+				line = append(line, one[0])
+			}
+		}
+		if err != nil {
+			if len(bytes.TrimSpace(line)) == 0 {
+				return "", err
+			}
+			break
 		}
 	}
-	line, err := bufio.NewReader(r).ReadString('\n')
-	if err != nil && line == "" {
-		return "", err
+	code := strings.TrimSpace(string(line))
+	if code == "" {
+		return readCode(r, out)
 	}
-	return strings.TrimSpace(line), nil
+	if out != nil {
+		if in, ok := r.(*os.File); ok && isTerminal(in) {
+			if term, ok := out.(*os.File); ok {
+				eraseTyped(term, len(line))
+			}
+		}
+		fmt.Fprintln(out, "Got the code; signing in…")
+	}
+	return code, nil
 }
 
 // agy names the Google account it signed in as in its log ("applyAuthResult:
@@ -206,13 +321,23 @@ func logEmail(path string) string {
 // linkWatcher reads agy's output for Google's sign-in link and the account
 // it signed in as, and shows none of it.
 type linkWatcher struct {
-	onLink func(string)
-	linked chan struct{}
+	onLink  func(string)
+	linked  chan struct{}
+	refusal chan struct{}
 
 	mu      sync.Mutex
 	seen    bool
 	email   string
 	refused bool
+}
+
+// refusedLine says agy reported Google refusing the code: agy 1.5.21 prints
+// "couldn't log in: token exchange failed: oauth2: "invalid_grant" ..." and
+// keeps running.
+func refusedLine(line string) bool {
+	lower := strings.ToLower(line)
+	return strings.Contains(lower, "couldn't log in") || strings.Contains(lower, "could not log in") ||
+		strings.Contains(lower, "token exchange failed") || strings.Contains(lower, "invalid_grant")
 }
 
 // loginStream is one of agy's output streams, with a line of its own.
@@ -252,9 +377,9 @@ func (w *linkWatcher) check(line string) {
 	if email := signedInEmail(line); email != "" {
 		w.email = email
 	}
-	lower := strings.ToLower(line)
-	if strings.Contains(lower, "invalid") && strings.Contains(lower, "code") || strings.Contains(lower, "failed to authenticate") {
+	if !w.refused && refusedLine(line) {
 		w.refused = true
+		close(w.refusal)
 	}
 	if w.seen {
 		return

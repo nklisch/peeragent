@@ -38,7 +38,7 @@ peeragent messages <job-id> [--cwd DIR] [--json | --text]
 peeragent agy-pool add [NAME] [--priority N] [--manual] [--no-browser]
 peeragent agy-pool login NAME [--no-browser]
 peeragent agy-pool test NAME
-peeragent agy-pool status [--json]
+peeragent agy-pool [status] [--json]
 peeragent agy-pool enable|disable NAME
 peeragent agy-pool priority NAME N
 peeragent agy-pool remove NAME --yes
@@ -487,9 +487,13 @@ does a resumed session with no pool account in its job history.
   `agy acp --gemini-dir DIR --app-data-dir antigravity-acp --login` with
   `SSH_CONNECTION` set and no display: peeragent prints Google's link, opens
   it in the browser unless `--no-browser` or there is no display, reads the
-  code that page shows (without echo from a terminal) and passes it to agy
-  through a pipe. agy's own output is never shown: it can carry the code or a
-  credential. A finished sign-in clears the account's sign-in and verification
+  code that page shows, or the whole address of the page Google lands on,
+  trimmed, and passes it to agy through a pipe. A code typed on a terminal shows
+  while it is pasted and is erased once Enter sends it, where the terminal can.
+  agy's own output is never shown: it can carry the code or a credential. agy
+  runs in a group of its own: when Google refuses the code it is stopped and the
+  command offers a fresh link, up to three in one run; with no code within ten
+  minutes it is stopped and the sign-in fails. A finished sign-in clears the account's sign-in and verification
   flags and runs `test`. An account enters `pool.json` together with its
   state, and `status` reads both from one update.
 - `test NAME` starts agy on the account and opens a session without a prompt,

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/gemini"
 )
 
 // The sign-in relay runs the CLI's sign-in (agypool.Store.Add or SignIn) with
@@ -37,12 +38,15 @@ const signInsKept = 8
 type SignInView struct {
 	ID string `json:"id"`
 	// Account is the account signed in again, or the name an add gave.
-	Account string    `json:"account,omitempty"`
-	Adding  bool      `json:"adding"`
-	Phase   string    `json:"phase"`
-	Link    string    `json:"link,omitempty"`
-	Message string    `json:"message,omitempty"`
-	Works   bool      `json:"works"`
+	Account string `json:"account,omitempty"`
+	Adding  bool   `json:"adding"`
+	Phase   string `json:"phase"`
+	Link    string `json:"link,omitempty"`
+	Message string `json:"message,omitempty"`
+	Works   bool   `json:"works"`
+	// Retry says a fresh link may succeed where this one failed: Google
+	// refused the code, or none came in time.
+	Retry   bool      `json:"retry,omitempty"`
 	Started time.Time `json:"started"`
 }
 
@@ -142,6 +146,10 @@ func (r *relay) run(ctx context.Context, job *signIn, code *io.PipeReader) {
 	switch {
 	case ctx.Err() != nil:
 		job.view.Phase, job.view.Message = phaseFailed, "Sign-in cancelled."
+	case errors.Is(err, gemini.ErrCodeRefused):
+		job.view.Phase, job.view.Message, job.view.Retry = phaseFailed, sentence(gemini.ErrCodeRefused.Error()), true
+	case errors.Is(err, gemini.ErrNoCode):
+		job.view.Phase, job.view.Message, job.view.Retry = phaseFailed, sentence(err.Error()), true
 	case err != nil:
 		job.view.Phase, job.view.Message = phaseFailed, sentence(err.Error())
 	case result.Existing != "":
@@ -164,11 +172,14 @@ func (r *relay) run(ctx context.Context, job *signIn, code *io.PipeReader) {
 	}
 }
 
-// code sends the code Google's page showed to the sign-in waiting for it.
+// code sends the code Google's page showed, or the whole address of the
+// page Google landed on, to the sign-in waiting for it. A copy's surrounding
+// spaces and newlines are trimmed; agy reads one line, so a newline inside is
+// refused.
 func (r *relay) code(id, code string) (SignInView, error) {
 	code = strings.TrimSpace(code)
 	if code == "" || strings.ContainsAny(code, "\r\n") {
-		return SignInView{}, errors.New("paste the code the Antigravity page shows")
+		return SignInView{}, errors.New("paste the code, or the whole address of the page Google lands on, on one line")
 	}
 	r.mu.Lock()
 	job, ok := r.byID[id]

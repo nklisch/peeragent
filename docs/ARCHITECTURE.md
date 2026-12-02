@@ -336,9 +336,10 @@ is never continued blind: it waits for its own account. The pool learns about
 quota only from its own jobs' stops; it calls no Google API and never opens
 agy's credential. The account commands (add, sign in, test, enable, priority,
 remove) live in the store, so the terminal and the page run the same code; a
-sign-in reads the code once Google's link is out, from the terminal (without
-echo) or a pipe the page writes to, and passes it to agy through a pipe of its
-own; agy's own output is never shown. Whichever process records a notable event (every
+sign-in reads the code once Google's link is out, from the terminal or a pipe
+the page writes to, and passes it to agy through a pipe of its own; agy's own
+output is never shown, but watched for the link and for Google refusing the
+code, which stops agy's group at once, as does a code that never comes. Whichever process records a notable event (every
 account spent for a group, an account needing sign-in) tells the desktop once,
 reading the recent events to skip one already told.
 

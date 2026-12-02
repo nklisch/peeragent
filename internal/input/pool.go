@@ -33,7 +33,7 @@ type PoolRequest struct {
 // DefaultPagePort is the page's loopback port.
 const DefaultPagePort = 4319
 
-const PoolUsage = `Usage:
+const PoolUsage = `Usage (agy-pool alone shows the status and the accounts page's address):
   peeragent agy-pool add [NAME] [--priority N] [--manual] [--no-browser]
   peeragent agy-pool login NAME [--no-browser]
   peeragent agy-pool test NAME
@@ -45,10 +45,15 @@ const PoolUsage = `Usage:
   peeragent agy-pool install-service [--port N] [--dry-run]`
 
 func parsePool(args []string) (Request, error) {
+	// Alone, agy-pool is its status; with --help anywhere, its usage.
 	if len(args) == 0 {
-		return Request{}, errors.New("agy-pool needs a command\n" + PoolUsage)
+		args = []string{"status"}
 	}
 	pool := &PoolRequest{Command: args[0], Port: DefaultPagePort}
+	if contains(args, "--help") || contains(args, "-h") || args[0] == "help" {
+		pool.Command = "help"
+		return Request{Pool: pool}, nil
+	}
 	var positionals []string
 	allowed := map[string][]string{
 		"add":      {"--priority", "--manual", "--no-browser"},

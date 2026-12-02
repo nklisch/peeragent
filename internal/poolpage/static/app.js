@@ -371,7 +371,7 @@ function renderDialog() {
     body.push(el("p", { class: "status" }, "Starting Antigravity's sign-in…"));
     acts.push(el("button", { type: "button", onclick: () => cancelSignIn(s.id) }, "Cancel"));
   } else if (s.phase === "waiting_for_code") {
-    const code = el("input", { id: "code", placeholder: "Code from the Antigravity page", autocomplete: "off", spellcheck: "false" });
+    const code = el("input", { id: "code", placeholder: "The code, or that page's whole address", autocomplete: "off", spellcheck: "false", "aria-label": "The code, or the address of the page Google lands on" });
     const connect = el("button", { class: "pri", type: "button", onclick: () => sendCode(s.id, code, connect) }, "Connect");
     code.addEventListener("keydown", (e) => { if (e.key === "Enter") connect.click(); });
     const linkBox = el("input", { readonly: true, value: s.link, "aria-label": "Google's sign-in link" });
@@ -380,7 +380,7 @@ function renderDialog() {
         el("button", { class: "link", type: "button", onclick: () => window.open(s.link, "_blank", "noopener") }, "Open it"),
         el("button", { class: "link", type: "button", onclick: (e) => copyLink(s.link, linkBox, e.target) }, "Copy link")),
       el("li", {}, s.adding ? "Sign in with the Google account you want to add." : "Sign in with " + s.account + "'s Google account."),
-      el("li", {}, "The Antigravity page then shows a code. Paste it here:")));
+      el("li", {}, "Google then lands on a page with a code. Paste the code here, or the whole address from that page's address bar:")));
     body.push(linkBox, code);
     acts.push(el("button", { type: "button", onclick: () => cancelSignIn(s.id) }, "Cancel"), connect);
     setTimeout(() => code.focus(), 0);
@@ -388,7 +388,13 @@ function renderDialog() {
     body.push(el("p", { class: "status" }, "Checking the code, then testing the account without spending quota…"));
   } else {
     body.push(el("p", { class: "status " + (s.works ? "ok" : "bad") }, s.message || (s.phase === "done" ? "Done." : "The sign-in did not finish.")));
-    acts.push(el("button", { class: "pri", type: "button", onclick: closeDialog }, "Close"));
+    if (s.retry) {
+      body.push(el("p", {}, "Try again for a fresh link, and paste its code soon after Google shows it."));
+      acts.push(el("button", { type: "button", onclick: closeDialog }, "Close"),
+        el("button", { class: "pri", type: "button", onclick: () => { closeDialog(); startSignIn(s.adding ? "" : s.account); } }, "Try again"));
+    } else {
+      acts.push(el("button", { class: "pri", type: "button", onclick: closeDialog }, "Close"));
+    }
   }
   $("dlg-body").replaceChildren(...body);
   $("dlg-acts").replaceChildren(...acts);

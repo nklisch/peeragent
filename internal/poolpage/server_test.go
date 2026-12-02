@@ -223,7 +223,8 @@ func TestSignInFromThePageRelaysTheCodeThroughAPipe(t *testing.T) {
 	if waiting.Link != fakeagy.LoginLink || !waiting.Adding {
 		t.Fatalf("waiting %+v", waiting)
 	}
-	p.post("/api/sign-in/"+started.ID+"/code", `{"code": "4/right-code"}`)
+	// A copy's trailing newline is trimmed.
+	p.post("/api/sign-in/"+started.ID+"/code", `{"code": " 4/right-code\r\n"}`)
 	done := p.waitFor(started.ID, phaseDone, phaseFailed)
 	if done.Phase != phaseDone || !done.Works || done.Account != "alt.three" || done.Link != "" {
 		t.Fatalf("done %+v", done)
@@ -246,7 +247,7 @@ func TestSignInFromThePageRelaysTheCodeThroughAPipe(t *testing.T) {
 	}
 	p.waitFor(started.ID, phaseCode)
 	p.post("/api/sign-in/"+started.ID+"/code", `{"code": "4/wrong"}`)
-	if failed := p.waitFor(started.ID, phaseDone, phaseFailed); failed.Phase != phaseFailed || !strings.Contains(failed.Message, "did not finish the sign-in") {
+	if failed := p.waitFor(started.ID, phaseDone, phaseFailed); failed.Phase != phaseFailed || !failed.Retry || !strings.Contains(failed.Message, "Google refused that code") {
 		t.Fatalf("wrong code: %+v", failed)
 	}
 	if events := p.view().Events; events[0].Kind != agypool.EventSignInFailed || events[0].Account != "main" {
@@ -254,6 +255,14 @@ func TestSignInFromThePageRelaysTheCodeThroughAPipe(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(fakeagy.Read(t, p.record)[len(entries)].Args, " "), "4/wrong") {
 		t.Fatal("the code reached agy's arguments")
+	}
+
+	// The address Google landed on is taken in place of the code.
+	_ = json.Unmarshal([]byte(p.post("/api/sign-in", `{"account": "main"}`)), &started)
+	p.waitFor(started.ID, phaseCode)
+	p.post("/api/sign-in/"+started.ID+"/code", `{"code": "https://antigravity.google/oauth-callback?code=4/right-code&state=s\n"}`)
+	if landed := p.waitFor(started.ID, phaseDone, phaseFailed); landed.Phase != phaseDone || !landed.Works {
+		t.Fatalf("address: %+v", landed)
 	}
 
 	// A cancelled sign-in stops agy and ends.

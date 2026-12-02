@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -284,7 +285,7 @@ func TestAddSignsAnAccountInWithTheCodeTypedAndTestsIt(t *testing.T) {
 	cwd, record, store := poolEnvironment(t, fakeagy.Script{LoginCode: "4/right-code", RequireSignIn: true})
 	t.Setenv("DISPLAY", ":0")
 	out := poolCLI(t, cwd, "4/right-code\n", "add", "main", "--no-browser")
-	if !strings.Contains(string(out), fakeagy.LoginLink) || !strings.Contains(string(out), "main works") {
+	if !strings.Contains(string(out), fakeagy.LoginLink) || !strings.Contains(string(out), "Added main: signed in and working") {
 		t.Fatalf("output:\n%s", out)
 	}
 	cfg, st, err := store.Load()
@@ -318,6 +319,33 @@ func TestAddSignsAnAccountInWithTheCodeTypedAndTestsIt(t *testing.T) {
 	poolCLI(t, cwd, "4/right-code\n", "login", "main", "--no-browser")
 	if _, st, _ := store.Load(); !st.Accounts["main"].NeedsSignIn.IsZero() {
 		t.Fatalf("login left main waiting: %+v", st.Accounts["main"])
+	}
+	// A refused code offers a fresh link in the same run; a pasted copy's
+	// surrounding spaces and the address Google landed on are both taken.
+	out = poolCLI(t, cwd, "4/stale\n  https://antigravity.google/oauth-callback?code=4/right-code&state=s \r\n", "add", "second", "--no-browser")
+	if !strings.Contains(string(out), "Google refused that code") || !strings.Contains(string(out), "fresh link (2 of 3)") ||
+		strings.Count(string(out), fakeagy.LoginLink) != 2 || !strings.Contains(string(out), "Added second: signed in and working") {
+		t.Fatalf("retry:\n%s", out)
+	}
+	// Three refusals end the run, and nothing is added.
+	failed = poolCommand(cwd, "4/a\n4/b\n4/c\n4/right-code\n", "add", "third", "--no-browser")
+	if out, err := failed.CombinedOutput(); err == nil || !strings.Contains(string(out), "Google refused that code") || strings.Count(string(out), fakeagy.LoginLink) != 3 {
+		t.Fatalf("three refusals: %v\n%s", err, out)
+	}
+	if cfg, _, _ := store.Load(); cfg.Has("third") || len(newFolders(t, store)) != 0 {
+		t.Fatalf("refused add changed the pool: %+v %v", cfg.Accounts, newFolders(t, store))
+	}
+	// No code is kept anywhere in the pool, and none shows but as typed.
+	_ = filepath.WalkDir(store.Root, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			if data, _ := os.ReadFile(path); bytes.Contains(data, []byte("right-code")) || bytes.Contains(data, []byte("4/stale")) {
+				t.Errorf("%s holds a code", path)
+			}
+		}
+		return nil
+	})
+	if strings.Contains(string(out), "right-code") || strings.Contains(string(out), fakeagy.LoginSentinel) {
+		t.Fatalf("output shows a code or credential:\n%s", out)
 	}
 }
 
