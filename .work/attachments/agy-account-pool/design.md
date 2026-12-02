@@ -12,7 +12,9 @@ evidence.
 - Each Google account is signed in once into its own folder under peeragent's account pool, from
   the terminal (`peeragent agy-pool add NAME`) or from a local page (Add account).
 - Every `peeragent --agent gemini` job (Neon, Carbon, Opus through Antigravity) picks an account by
-  itself: parallel jobs spread across accounts, fewest running jobs first.
+  itself: every job of a quota group goes to that group's one active account, parallel jobs
+  included, until that account's quota for the group is spent; only then does the group move to the
+  next account. Staying on one account keeps the provider's prompt cache warm.
 - A job that meets an account's quota continues on the next account with room, without the
   orchestrator or the designer doing anything. Only when every enabled account is spent for that
   model does the job stop `usage_limited`, with the time the first account comes back.
@@ -100,8 +102,14 @@ Derived, never stored:
 
 Candidates for a job's next attempt on model M are the accounts that are enabled, automatic, not
 needing sign-in or verification, not cooling (`now >= cooldown_until`), not holding M
-(`now >= held_until[M]`) and not yet tried in this job. Order: fewest running jobs, then priority
-(lower first), then least recently used, then name.
+(`now >= held_until[M]`) and not yet tried in this job. M's quota group (every Gemini model is one
+group, every non-Google model the other) has one active account, recorded in the state file; every
+job of the group takes it while it is a candidate, however many jobs already run there, because a
+warm prompt cache is worth more than spreading. Only when the active account stops being a candidate
+(its group is spent, it is cooling, it needs sign-in, or it was tried in this job) does the group's
+next account become active, in this order: priority (lower first), then least recently used, then
+name. A spent account rejoins in priority order once its hold ends; it does not take the group back
+from the account now active unless that one stops being a candidate.
 
 - `--account NAME` (Gemini only; `--profile` stays Codex's): that account only, automatic or not.
   Its stops are recorded so unpinned jobs route round it; nothing is substituted. When it has no
@@ -334,8 +342,8 @@ claude-unlimited (`claude_unlimited/router.py`, `daemon.py`, `static/`):
   is added.
 - Cooldown deadline (an explicit retry honoured up to 1800 s, else 30 s doubling to 1800 s): brought
   across whole.
-- Spreading new branches by fewest assigned, excluding accounts already tried: brought across as
-  fewest running jobs.
+- Spreading new branches by fewest assigned: left out. One active account a quota group keeps the
+  prompt cache warm; the next account takes over only when the active one has no room.
 - A 403 is never "needs re-auth": brought across.
 - Sticky current account and soonest-reset ordering: left out (no per-request routing; no known
   reset for an unspent account).

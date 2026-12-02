@@ -40,8 +40,10 @@ Not in this epic: Codex or Claude accounts, the interactive `agy` CLI, reading u
 - Quota holds are per account and quota group, and an account has two groups: every Gemini model
   (Neon, Carbon and the rest) shares one, and every non-Google model on Antigravity (Opus and any other
   Claude or GPT model) shares the other. A stop on one model holds its whole group on that account.
-- Choosing is a formula over the state file and the job index: fewest running jobs, priority, least
-  recently used. No lease table; no reset-first ordering.
+- Each quota group has one active account, and every job of the group goes to it, parallel jobs
+  included, until its quota for the group is spent: no spreading, so the prompt cache stays warm.
+  The next account by priority, then least recently used, then takes over. No lease table; no
+  reset-first ordering.
 - A turn's end is classified from the stop reason, the streamed text, stderr and agy's log; the
   conversation database is a fallback only.
 - `--account NAME` pins a job; `--profile` stays Codex's.
