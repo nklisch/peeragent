@@ -42,6 +42,8 @@ peeragent agy-pool status [--json]
 peeragent agy-pool enable|disable NAME
 peeragent agy-pool priority NAME N
 peeragent agy-pool remove NAME --yes
+peeragent agy-pool serve [--port N] [--open] [--no-browser]
+peeragent agy-pool install-service [--port N] [--dry-run]
 ```
 
 Task text is resolved from positional arguments, then `--prompt-file`, then
@@ -477,6 +479,40 @@ does a resumed session with no pool account in its job history.
 - `enable|disable NAME` and `priority NAME N` (lower first among equals).
   `remove NAME --yes` refuses while jobs run on the account, then deletes its
   folder with its sign-in and every conversation in it.
+- `serve` runs the pool's page at `http://127.0.0.1:4319/` (`--port`; `--open`
+  opens it). It listens on 127.0.0.1 only and answers only Host `127.0.0.1`
+  or `localhost` at its port; every write needs the CSRF value the page was
+  served with in `X-Peeragent-Csrf`, and a foreign `Origin` is refused; it
+  sends no CORS headers and a strict content security policy. No response
+  carries a credential or a credential's path. `GET /api/pool` is `status
+  --json` with the last 40 events (newest first) and the sign-ins in flight;
+  the page polls it every 5 seconds while visible. Each button runs the code
+  its command runs: `POST /api/accounts/NAME/{enable,disable,priority,test,remove}`
+  (`priority` takes `{"priority": N}`, `remove` `{"confirm": "NAME"}`), and
+  sign-in is `POST /api/sign-in` (`{"account": NAME}` to sign in again, `{}`
+  to add), `POST /api/sign-in/ID/code` and `POST /api/sign-in/ID/cancel`: the
+  server runs the same sign-in as `add` and `login` with a pipe for agy's
+  input, opens Google's link in the browser unless `--no-browser`, writes the
+  code the page sends and runs `test`; one sign-in at a time per account and
+  one add at a time. Neither the code nor the link is logged.
+- `GET /t3/quota.json` is T3 Code's HTTP quota source (`version: 1`): one
+  account per pool account (`id` its name, `label` `Antigravity · NAME`,
+  `providerInstanceId` from the account's `t3_instance` in `pool.json` when
+  set) and one window per spent or cooling quota group (`kind: "other"`,
+  `usedPercent: 100`, `resetsAt`). A ready group has no window: the pool does
+  not know its usage.
+- `install-service` writes the systemd user unit
+  `peeragent-agy-pool.service` (running `serve --no-browser` with this
+  shell's `PATH`, and `PEERAGENT_AGY_POOL_DIR` when set), then enables and
+  starts it; `--dry-run` prints the unit instead. On Windows and other systems
+  without systemd it prints how to start the page.
+
+Desktop notifications (`notify-send`, `osascript` or a Windows toast) tell when
+every account is spent for a quota group and when an account needs sign-in or
+verification. The process that records the event sends it, once: an event the
+recent history already holds, with nothing since that settled it (a job taking
+an account in the group; the account signed in), is not told again.
+`"notifications_off": true` in `pool.json` stops them.
 
 A job's attempt takes an account that is enabled, automatic (or pinned), not
 waiting for sign-in or verification, not cooling, not holding the model's quota

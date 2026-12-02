@@ -1,0 +1,437 @@
+package poolpage
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/gemini"
+	"github.com/nklisch/peeragent/internal/testsupport/fakeagy"
+)
+
+const testPort = 4319
+
+func TestMain(m *testing.M) {
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "agy" {
+		fakeagy.Main()
+		return
+	}
+	agypool.Notifier = nil
+	os.Exit(m.Run())
+}
+
+// page is a server over a throwaway pool, with this test binary standing in
+// for agy.
+type page struct {
+	t      *testing.T
+	store  agypool.Store
+	server *Server
+	record string
+}
+
+func newPage(t *testing.T, script fakeagy.Script, names ...string) *page {
+	t.Helper()
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := "agy"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	content, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), content, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(root, "state"))
+	t.Setenv("HOME", root)
+	record := fakeagy.Use(t, root, script)
+	store := agypool.Store{Root: filepath.Join(root, "pool")}
+	for i, name := range names {
+		if err := store.Prepare(name); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Update(time.Now(), func(cfg *agypool.Config, _ *agypool.State) ([]agypool.Event, error) {
+			cfg.Accounts = append(cfg.Accounts, agypool.Account{Name: name, Priority: i, Enabled: true, Automatic: true})
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server, err := New(Options{Store: store}, testPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.signIns.stopAll)
+	return &page{t: t, store: store, server: server, record: record}
+}
+
+// do sends a request as the page would, csrf true adding the page's value.
+func (p *page) do(method, path, body string, csrf bool) (int, string) {
+	p.t.Helper()
+	req := httptest.NewRequest(method, "http://127.0.0.1:4319"+path, strings.NewReader(body))
+	if csrf {
+		req.Header.Set(csrfHeader, p.server.csrf)
+	}
+	w := httptest.NewRecorder()
+	p.server.ServeHTTP(w, req)
+	return w.Code, w.Body.String()
+}
+
+func (p *page) post(path, body string) string {
+	p.t.Helper()
+	code, out := p.do("POST", path, body, true)
+	if code != http.StatusOK {
+		p.t.Fatalf("POST %s: %d %s", path, code, out)
+	}
+	return out
+}
+
+func (p *page) view() PoolView {
+	p.t.Helper()
+	code, out := p.do("GET", "/api/pool", "", false)
+	var view PoolView
+	if code != http.StatusOK || json.Unmarshal([]byte(out), &view) != nil {
+		p.t.Fatalf("GET /api/pool: %d %s", code, out)
+	}
+	return view
+}
+
+func (p *page) files() (agypool.Config, agypool.State) {
+	p.t.Helper()
+	cfg, st, err := p.store.Load()
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return cfg, st
+}
+
+func TestWritesNeedTheCSRFValueAndALoopbackHost(t *testing.T) {
+	p := newPage(t, fakeagy.Script{}, "a")
+	before, _ := os.ReadFile(filepath.Join(p.store.Root, "pool.json"))
+	if code, _ := p.do("POST", "/api/accounts/a/disable", "", false); code != http.StatusForbidden {
+		t.Fatalf("a write without the CSRF value: %d", code)
+	}
+	req := httptest.NewRequest("POST", "http://127.0.0.1:4319/api/accounts/a/disable", nil)
+	req.Header.Set(csrfHeader, p.server.csrf)
+	req.Header.Set("Origin", "http://evil.example")
+	w := httptest.NewRecorder()
+	p.server.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("a write from another origin: %d", w.Code)
+	}
+	if after, _ := os.ReadFile(filepath.Join(p.store.Root, "pool.json")); string(after) != string(before) {
+		t.Fatalf("a refused write changed pool.json:\n%s", after)
+	}
+	for _, host := range []string{"evil.example:4319", "127.0.0.1:9999", "192.168.1.5:4319"} {
+		req := httptest.NewRequest("GET", "http://"+host+"/api/pool", nil)
+		w := httptest.NewRecorder()
+		p.server.ServeHTTP(w, req)
+		if w.Code != http.StatusMisdirectedRequest || w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("host %s: %d", host, w.Code)
+		}
+	}
+	// Control: the same write with the value, at localhost.
+	req = httptest.NewRequest("POST", "http://localhost:4319/api/accounts/a/disable", nil)
+	req.Header.Set(csrfHeader, p.server.csrf)
+	w = httptest.NewRecorder()
+	p.server.ServeHTTP(w, req)
+	if cfg, _ := p.files(); w.Code != http.StatusOK || cfg.Accounts[0].Enabled {
+		t.Fatalf("a good write: %d %s", w.Code, w.Body)
+	}
+	if code, out := p.do("GET", "/", "", false); code != http.StatusOK || !strings.Contains(out, p.server.csrf) {
+		t.Fatalf("the page does not carry its CSRF value: %d", code)
+	}
+}
+
+func TestEachAccountButtonChangesThePoolAsItsCommandDoes(t *testing.T) {
+	p := newPage(t, fakeagy.Script{RequireSignIn: true}, "a", "b")
+	p.post("/api/accounts/b/disable", "")
+	p.post("/api/accounts/b/priority", `{"priority": 7}`)
+	cfg, _ := p.files()
+	if b := cfg.Accounts[1]; b.Enabled || b.Priority != 7 {
+		t.Fatalf("b %+v", b)
+	}
+	p.post("/api/accounts/b/enable", "")
+	if cfg, _ := p.files(); !cfg.Accounts[1].Enabled {
+		t.Fatal("enable left b off")
+	}
+
+	// Test opens a session: this agy has no sign-in for a.
+	out := p.post("/api/accounts/a/test", "")
+	if _, st := p.files(); st.Accounts["a"].NeedsSignIn.IsZero() || !strings.Contains(out, "not signed in") {
+		t.Fatalf("test: %s, state %+v", out, st.Accounts["a"])
+	}
+
+	if code, _ := p.do("POST", "/api/accounts/b/remove", `{"confirm": "a"}`, true); code != http.StatusBadRequest {
+		t.Fatalf("remove with the wrong name typed: %d", code)
+	}
+	p.post("/api/accounts/b/remove", `{"confirm": "b"}`)
+	if cfg, _ := p.files(); len(cfg.Accounts) != 1 || cfg.Has("b") {
+		t.Fatalf("after remove: %+v", cfg.Accounts)
+	}
+	if _, err := os.Stat(p.store.AccountDir("b")); !os.IsNotExist(err) {
+		t.Fatalf("b's folder is still there: %v", err)
+	}
+	kinds := []string{}
+	for _, event := range p.view().Events {
+		kinds = append(kinds, event.Kind)
+	}
+	if got := strings.Join(kinds, ","); got != "removed,needs_sign_in,enabled,priority,disabled" {
+		t.Fatalf("events newest first: %s", got)
+	}
+}
+
+// waitFor polls the page's view until a sign-in reaches one of phases.
+func (p *page) waitFor(id string, phases ...string) SignInView {
+	p.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, s := range p.view().SignIns {
+			if s.ID == id && strings.Contains(strings.Join(phases, ","), s.Phase) {
+				return s
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	p.t.Fatalf("sign-in %s never reached %v: %+v", id, phases, p.view().SignIns)
+	return SignInView{}
+}
+
+func TestSignInFromThePageRelaysTheCodeThroughAPipe(t *testing.T) {
+	p := newPage(t, fakeagy.Script{LoginCode: "4/right-code", RequireSignIn: true, LoginEmail: "Alt.Three@example.com"}, "main")
+	var started SignInView
+	_ = json.Unmarshal([]byte(p.post("/api/sign-in", `{}`)), &started)
+	if code, _ := p.do("POST", "/api/sign-in", `{}`, true); code != http.StatusConflict {
+		t.Fatalf("a second add at once: %d", code)
+	}
+	waiting := p.waitFor(started.ID, phaseCode)
+	if waiting.Link != fakeagy.LoginLink || !waiting.Adding {
+		t.Fatalf("waiting %+v", waiting)
+	}
+	p.post("/api/sign-in/"+started.ID+"/code", `{"code": "4/right-code"}`)
+	done := p.waitFor(started.ID, phaseDone, phaseFailed)
+	if done.Phase != phaseDone || !done.Works || done.Account != "alt.three" || done.Link != "" {
+		t.Fatalf("done %+v", done)
+	}
+	cfg, st := p.files()
+	if !cfg.Has("alt.three") || !st.Accounts["alt.three"].NeedsSignIn.IsZero() {
+		t.Fatalf("pool %+v state %+v", cfg.Accounts, st.Accounts)
+	}
+	// The sign-in, then the test on the same folder, both as a pool account.
+	entries := fakeagy.Read(t, p.record)
+	if len(entries) < 2 || !strings.Contains(strings.Join(entries[0].Args, " "), "--login") || entries[1].PID == 0 ||
+		entries[0].SSHConnection == "" || filepath.Base(fakeagy.GeminiDir(entries[0].Args))[:5] != ".new-" {
+		t.Fatalf("starts %+v", entries)
+	}
+
+	// Control: a wrong code fails the sign-in again and records it.
+	_ = json.Unmarshal([]byte(p.post("/api/sign-in", `{"account": "main"}`)), &started)
+	if code, _ := p.do("POST", "/api/sign-in", `{"account": "main"}`, true); code != http.StatusConflict {
+		t.Fatalf("a second sign-in of main at once: %d", code)
+	}
+	p.waitFor(started.ID, phaseCode)
+	p.post("/api/sign-in/"+started.ID+"/code", `{"code": "4/wrong"}`)
+	if failed := p.waitFor(started.ID, phaseDone, phaseFailed); failed.Phase != phaseFailed || !strings.Contains(failed.Message, "did not finish the sign-in") {
+		t.Fatalf("wrong code: %+v", failed)
+	}
+	if events := p.view().Events; events[0].Kind != agypool.EventSignInFailed || events[0].Account != "main" {
+		t.Fatalf("events %+v", events[:1])
+	}
+	if strings.Contains(strings.Join(fakeagy.Read(t, p.record)[len(entries)].Args, " "), "4/wrong") {
+		t.Fatal("the code reached agy's arguments")
+	}
+
+	// A cancelled sign-in stops agy and ends.
+	_ = json.Unmarshal([]byte(p.post("/api/sign-in", `{"account": "main"}`)), &started)
+	p.waitFor(started.ID, phaseCode)
+	p.post("/api/sign-in/"+started.ID+"/cancel", "")
+	if cancelled := p.waitFor(started.ID, phaseDone, phaseFailed); cancelled.Phase != phaseFailed {
+		t.Fatalf("cancelled %+v", cancelled)
+	}
+}
+
+func TestNoResponseCarriesACredential(t *testing.T) {
+	p := newPage(t, fakeagy.Script{LoginCode: "4/code", RequireSignIn: true}, "a")
+	var started SignInView
+	_ = json.Unmarshal([]byte(p.post("/api/sign-in", `{"account": "a"}`)), &started)
+	p.waitFor(started.ID, phaseCode)
+	p.post("/api/sign-in/"+started.ID+"/code", `{"code": "4/code"}`)
+	p.waitFor(started.ID, phaseDone)
+	credential := filepath.Join(p.store.AccountDir("a"), "antigravity-acp", "antigravity-oauth-token")
+	if _, err := os.Stat(credential); err != nil {
+		t.Fatalf("the fake sign-in left no credential to look for: %v", err)
+	}
+	var bodies []string
+	for _, path := range []string{"/", "/app.js", "/app.css", "/api/pool", "/t3/quota.json"} {
+		_, out := p.do("GET", path, "", false)
+		bodies = append(bodies, out)
+	}
+	for _, route := range []string{"/api/accounts/a/test", "/api/accounts/a/priority", "/api/sign-in/" + started.ID + "/code"} {
+		_, out := p.do("POST", route, `{"priority": 1, "code": "x"}`, true)
+		bodies = append(bodies, out)
+	}
+	for i, body := range bodies {
+		if strings.Contains(body, "antigravity-oauth-token") || strings.Contains(body, "token") || strings.Contains(body, "fake sign-in") {
+			t.Fatalf("response %d carries a credential or its name:\n%s", i, body)
+		}
+	}
+}
+
+// mixedPool writes three accounts in mixed states: a ready and active, b
+// spent for Gemini models and cooling, c waiting for sign-in.
+func mixedPool(t *testing.T, store agypool.Store, now time.Time) {
+	t.Helper()
+	if err := store.Update(now, func(cfg *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
+		cfg.Accounts = []agypool.Account{
+			{Name: "a", Priority: 0, Enabled: true, Automatic: true, T3Instance: "antigravity-a"},
+			{Name: "b", Priority: 1, Enabled: true, Automatic: true},
+			{Name: "c", Priority: 2, Enabled: true, Automatic: true},
+		}
+		st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
+		*st, _ = agypool.Observe(*st, "b", "gemini-4-neon", gemini.Outcome{Kind: gemini.KindQuota, ResetsAt: now.Add(2 * time.Hour), QuotaGroup: gemini.QuotaGroupGemini, Message: "Individual quota reached."}, "", now)
+		*st, _ = agypool.Observe(*st, "b", "claude-opus-5-5", gemini.Outcome{Kind: gemini.KindBusy, RetryDelay: 3 * time.Minute, Message: "busy (429)"}, "", now)
+		*st, _ = agypool.Observe(*st, "c", "", gemini.Outcome{Kind: gemini.KindSignIn, Message: "sign-in rejected (401)"}, "", now)
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestThePageViewShowsEachAccountsState(t *testing.T) {
+	p := newPage(t, fakeagy.Script{})
+	mixedPool(t, p.store, time.Now().UTC())
+	view := p.view()
+	states := map[string]string{}
+	for _, account := range view.Accounts {
+		for _, group := range account.Groups {
+			states[account.Name+"/"+group.Group] = group.State
+		}
+	}
+	want := map[string]string{
+		"a/gemini": "ready", "a/non-google": "ready",
+		"b/gemini": "spent", "b/non-google": "cooling",
+		"c/gemini": "needs_sign_in", "c/non-google": "needs_sign_in",
+	}
+	for key, state := range want {
+		if states[key] != state {
+			t.Fatalf("%s is %q, want %q (all %v)", key, states[key], state, states)
+		}
+	}
+	if g := view.Groups[0]; g.Ready != 1 || g.Spent != 1 || g.SignIn != 1 || g.Active != "a" {
+		t.Fatalf("gemini group %+v", g)
+	}
+	if view.SignIns == nil || view.Events == nil {
+		t.Fatal("empty lists must be lists for the page")
+	}
+}
+
+// TestTheT3FeedDecodesAsT3Reads checks the feed against the rules of T3
+// Code's HttpQuotaResponse: version 1; accounts with a non-blank id and
+// label and an optional instance id; windows with a non-blank id and label,
+// kind one of session, weekly, monthly or other, usedPercent within 0..100
+// and an optional ISO time.
+func TestTheT3FeedDecodesAsT3Reads(t *testing.T) {
+	p := newPage(t, fakeagy.Script{})
+	now := time.Now().UTC()
+	mixedPool(t, p.store, now)
+	_, out := p.do("GET", "/t3/quota.json", "", false)
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["version"] != float64(1) {
+		t.Fatalf("version %v", raw["version"])
+	}
+	nonBlank := func(v any) bool { s, ok := v.(string); return ok && strings.TrimSpace(s) == s && s != "" }
+	windows := map[string][]map[string]any{}
+	instances := map[string]any{}
+	for _, item := range raw["accounts"].([]any) {
+		account := item.(map[string]any)
+		if !nonBlank(account["id"]) || !nonBlank(account["label"]) {
+			t.Fatalf("account %v", account)
+		}
+		if id, ok := account["providerInstanceId"]; ok && !nonBlank(id) {
+			t.Fatalf("instance %v", id)
+		}
+		instances[account["id"].(string)] = account["providerInstanceId"]
+		list, ok := account["windows"].([]any)
+		if !ok {
+			t.Fatalf("windows must be a list: %v", account)
+		}
+		for _, w := range list {
+			window := w.(map[string]any)
+			kind, _ := window["kind"].(string)
+			used, isNumber := window["usedPercent"].(float64)
+			if !nonBlank(window["id"]) || !nonBlank(window["label"]) || !strings.Contains("session weekly monthly other", kind) || kind == "" || !isNumber || used < 0 || used > 100 {
+				t.Fatalf("window %v", window)
+			}
+			if at, ok := window["resetsAt"]; ok {
+				if _, err := time.Parse(time.RFC3339, at.(string)); err != nil {
+					t.Fatalf("resetsAt %v", at)
+				}
+			}
+			windows[account["id"].(string)] = append(windows[account["id"].(string)], window)
+		}
+	}
+	// A ready model has no window, and an account with no holds has none at
+	// all rather than an error.
+	if len(windows["a"]) != 0 || instances["a"] != "antigravity-a" || instances["b"] != nil {
+		t.Fatalf("a: %v %v", windows["a"], instances)
+	}
+	if b := windows["b"]; len(b) != 2 || b[0]["label"] != "Gemini spent" || b[0]["usedPercent"] != float64(100) || b[1]["label"] != "Opus cooling" {
+		t.Fatalf("b: %v", b)
+	}
+	if len(windows["c"]) != 0 {
+		t.Fatalf("c: %v", windows["c"])
+	}
+}
+
+func TestConcurrentPageWritesAllLandUnderTheLock(t *testing.T) {
+	names := []string{"a", "b", "c", "d", "e", "f"}
+	p := newPage(t, fakeagy.Script{}, names...)
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest("POST", "http://127.0.0.1:4319/api/accounts/"+name+"/priority", strings.NewReader(`{"priority": `+string(rune('0'+i+1))+`}`))
+			req.Header.Set(csrfHeader, p.server.csrf)
+			p.server.ServeHTTP(httptest.NewRecorder(), req)
+		}()
+	}
+	wg.Wait()
+	cfg, _ := p.files()
+	for i, account := range cfg.Accounts {
+		if account.Priority != i+1 {
+			t.Fatalf("a write was lost: %+v", cfg.Accounts)
+		}
+	}
+	if events := p.view().Events; len(events) != len(names) {
+		t.Fatalf("%d events for %d writes", len(events), len(names))
+	}
+}
+
+func TestListenIsLoopbackOnly(t *testing.T) {
+	listener, err := Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if host, _, _ := strings.Cut(listener.Addr().String(), ":"); host != "127.0.0.1" {
+		t.Fatalf("listening on %s", listener.Addr())
+	}
+}

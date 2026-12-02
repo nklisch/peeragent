@@ -1,0 +1,435 @@
+"use strict";
+// The account pool's page. It polls /api/pool every 5 seconds while the tab
+// is visible (every second while a sign-in is in flight) and ticks its
+// countdowns every second in between. Every write carries the CSRF value the
+// page was served with.
+
+const CSRF = document.querySelector('meta[name="csrf"]').content;
+const POLL_MS = 5000;
+const FAST_MS = 1000;
+const GROUP_NAMES = { "gemini": "Gemini", "non-google": "Opus" };
+const GROUP_TITLES = { "gemini": "Gemini models", "non-google": "Non-Google models" };
+
+let view = null;
+let clockOffset = 0; // server time minus this browser's time
+let pollTimer = null;
+let dialog = null; // {kind: "signin", id} | {kind: "remove", name}
+let note = null;
+
+const $ = (id) => document.getElementById(id);
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "dataset") Object.assign(node.dataset, value);
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function now() { return Date.now() + clockOffset; }
+function time(iso) { return iso ? Date.parse(iso) : 0; }
+function groupName(group) { return GROUP_NAMES[group] || group; }
+
+// at is a local clock time: today's as 18:40, this week's as Thu 09:05.
+function at(ms) {
+  const d = new Date(ms);
+  const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const today = new Date(now());
+  if (d.toDateString() === today.toDateString()) return hm;
+  if (Math.abs(ms - now()) < 6 * 86400000) return d.toLocaleDateString([], { weekday: "short" }) + " " + hm;
+  return d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + hm;
+}
+
+function span(ms) {
+  let s = Math.max(0, Math.round(ms / 1000));
+  const d = Math.floor(s / 86400); s -= d * 86400;
+  const h = Math.floor(s / 3600); s -= h * 3600;
+  const m = Math.floor(s / 60); s -= m * 60;
+  if (d > 0) return d + "d " + h + "h";
+  if (h > 0) return h + "h " + m + "m";
+  if (m > 0) return m + "m " + s + "s";
+  return s + "s";
+}
+
+function countdown(ms) {
+  const left = ms - now();
+  return left > 0 ? "in " + span(left) : "any moment";
+}
+
+function ago(ms) {
+  const past = now() - ms;
+  if (past < 60000) return "just now";
+  return span(past).replace(/ \d+s$/, "") + " ago";
+}
+
+// A live countdown: its text is redrawn every second.
+function live(ms, render) {
+  const node = el("span", { class: "live" });
+  node._render = () => { node.textContent = render(ms); };
+  node._render();
+  return node;
+}
+
+function tick() {
+  for (const node of document.querySelectorAll(".live")) node._render && node._render();
+}
+
+async function api(path, body) {
+  const init = body === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Peeragent-Csrf": CSRF },
+    body: JSON.stringify(body),
+  };
+  const res = await fetch(path, init);
+  let data = {};
+  try { data = await res.json(); } catch (_) { /* no body */ }
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+async function refresh() {
+  try {
+    const data = await api("/api/pool");
+    clockOffset = time(data.now) - Date.now();
+    view = data;
+    $("stale").hidden = true;
+    render();
+  } catch (err) {
+    $("stale").hidden = false;
+  }
+  schedule();
+}
+
+function signInFlight() {
+  return view && view.sign_ins.some((s) => s.phase !== "done" && s.phase !== "failed");
+}
+
+function schedule() {
+  clearTimeout(pollTimer);
+  if (document.hidden) return;
+  pollTimer = setTimeout(refresh, signInFlight() ? FAST_MS : POLL_MS);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearTimeout(pollTimer);
+  else refresh();
+});
+
+function say(text, bad) {
+  note = { text, bad };
+  renderNote();
+}
+
+function renderNote() {
+  const box = $("note");
+  box.hidden = !note;
+  if (!note) return;
+  box.className = "note" + (note.bad ? " bad" : "");
+  box.replaceChildren(note.text, " ", el("button", { class: "link", type: "button", onclick: () => { note = null; renderNote(); } }, "Dismiss"));
+}
+
+async function act(path, body, busy) {
+  if (busy) busy.disabled = true;
+  try {
+    const data = await api(path, body || {});
+    if (data.message) say(data.message + (data.message.endsWith(".") ? "" : "."), false);
+  } catch (err) {
+    say(err.message, true);
+  } finally {
+    if (busy) busy.disabled = false;
+  }
+  refresh();
+}
+
+// ---- rendering ----
+
+function render() {
+  renderNote();
+  renderStrip();
+  renderCards();
+  renderEvents();
+  renderDialog();
+}
+
+function runningIn(group) {
+  let n = 0;
+  for (const account of view.accounts) n += account.running.filter((j) => j.group === group).length;
+  return n;
+}
+
+function renderStrip() {
+  const tiles = view.groups.map((g) => {
+    const total = g.ready + g.spent + g.cooling + g.needs_sign_in;
+    const running = runningIn(g.group);
+    const parts = [];
+    if (total === 0) {
+      parts.push("no account takes these jobs");
+    } else if (g.ready === 0) {
+      const what = g.spent > 0 && g.cooling === 0 ? "all spent" : g.cooling > 0 && g.spent === 0 ? "all cooling" : "none ready";
+      parts.push(el("span", { class: "pill bad" }, what));
+      if (g.first_back) parts.push(" first back ", at(time(g.first_back)), " (", live(time(g.first_back), countdown), ")");
+      else if (g.needs_sign_in > 0) parts.push(" " + g.needs_sign_in + " need sign-in");
+    } else {
+      parts.push(g.ready + " of " + total + " ready");
+      if (g.spent) parts.push(" · " + g.spent + " spent");
+      if (g.cooling) parts.push(" · " + g.cooling + " cooling");
+      if (g.needs_sign_in) parts.push(" · " + g.needs_sign_in + " need sign-in");
+    }
+    if (g.active) parts.push(" · on ", el("b", {}, g.active));
+    parts.push(running ? " · " + running + (running === 1 ? " job" : " jobs") + " running" : " · idle");
+    return el("div", { class: "tile" },
+      el("div", { class: "m" }, GROUP_TITLES[g.group] || g.label, " ", el("span", { class: "models" }, g.models.map(shortModel).join(", "))),
+      el("div", { class: "v" }, parts));
+  });
+  $("strip").replaceChildren(...tiles);
+}
+
+function shortModel(id) {
+  const m = /^(?:gemini-\d+-|claude-)(\w+)/.exec(id);
+  return m ? m[1][0].toUpperCase() + m[1].slice(1) : id;
+}
+
+const STATE_WORDS = {
+  ready: ["ready", "ok"],
+  spent: ["spent", "bad"],
+  cooling: ["cooling", "warn"],
+  needs_sign_in: ["needs sign-in", "bad"],
+  needs_verification: ["needs verifying", "bad"],
+  disabled: ["off", "off-pill"],
+};
+
+function groupRow(account, g) {
+  const [word, tone] = STATE_WORDS[g.state] || [g.state, "warn"];
+  const running = account.running.filter((j) => j.group === g.group).length;
+  const when = [];
+  let why = "";
+  if (g.state === "spent" && g.held_until) {
+    when.push("back " + at(time(g.held_until)) + " · ", live(time(g.held_until), countdown));
+    why = g.stop;
+  } else if (g.state === "cooling" && account.cooldown_until) {
+    when.push("until " + at(time(account.cooldown_until)) + " · ", live(time(account.cooldown_until), countdown));
+    why = account.cooldown_reason;
+  } else if (running) {
+    when.push(running + " running");
+  } else if (g.next_reset) {
+    when.push("last told reset " + at(time(g.next_reset)));
+  }
+  return el("div", { class: "row" },
+    el("span", { class: "model" }, groupName(g.group)),
+    el("span", { class: "pill " + tone }, word),
+    g.active ? el("span", { class: "active", title: "Every job of this group goes to this account while it has room" }, "active") : null,
+    el("span", { class: "when" }, when),
+    why ? el("span", { class: "why" }, why) : null);
+}
+
+function card(account) {
+  const needsSignIn = account.sign_in !== "signed_in";
+  const who = account.sign_in === "needs_verification" ? "Google asks to verify it"
+    : account.sign_in === "needs_sign_in" ? "needs sign-in" : "signed in";
+  const name = account.name;
+  const busy = view.sign_ins.some((s) => s.account === name && !s.adding && s.phase !== "done" && s.phase !== "failed");
+  return el("article", { class: "card" + (account.enabled ? "" : " off") },
+    el("div", { class: "top" },
+      el("span", { class: "name" }, name),
+      el("span", { class: "who" + (needsSignIn ? " bad" : "") }, who),
+      account.automatic ? null : el("span", { class: "who", title: "Only jobs that name it with --account run on it" }, "manual"),
+      el("span", { class: "prio" }, "priority " + account.priority)),
+    el("div", { class: "rows" }, account.groups.map((g) => groupRow(account, g))),
+    account.running.length ? el("div", { class: "jobs" }, account.running.map((j) =>
+      el("span", { class: "job", title: j.cwd }, j.job_id + " " + shortModel(j.model || "") + " · " + folderName(j.cwd)))) : null,
+    el("div", { class: "foot" },
+      el("span", {}, account.last_used_at ? "last used " : "never used", account.last_used_at ? live(time(account.last_used_at), ago) : null),
+      el("span", { class: "sp" }),
+      account.sign_in === "needs_verification" && account.verification_url
+        ? el("button", { class: "link", type: "button", onclick: () => window.open(account.verification_url, "_blank", "noopener") }, "Verify") : null,
+      el("button", { class: needsSignIn ? "pri" : "link", type: "button", disabled: busy, onclick: () => startSignIn(name) }, busy ? "Signing in…" : "Sign in again"),
+      el("label", { class: "switch", title: account.enabled ? "Jobs can take this account" : "Jobs skip this account" },
+        el("input", { type: "checkbox", checked: account.enabled, onchange: (e) => act(`/api/accounts/${encodeURIComponent(name)}/${e.target.checked ? "enable" : "disable"}`, {}, e.target) }),
+        "on"),
+      el("button", { class: "link", type: "button", title: "Take sooner (lower priority number)", "aria-label": "Take sooner", onclick: (e) => act(`/api/accounts/${encodeURIComponent(name)}/priority`, { priority: account.priority - 1 }, e.target) }, "↑"),
+      el("button", { class: "link", type: "button", title: "Take later (higher priority number)", "aria-label": "Take later", onclick: (e) => act(`/api/accounts/${encodeURIComponent(name)}/priority`, { priority: account.priority + 1 }, e.target) }, "↓"),
+      el("button", { class: "link", type: "button", title: "Open a session on it without spending quota", onclick: (e) => { say("Testing " + name + "…", false); act(`/api/accounts/${encodeURIComponent(name)}/test`, {}, e.target); } }, "Test"),
+      el("button", { class: "link danger", type: "button", onclick: () => openRemove(name) }, "Remove")));
+}
+
+function folderName(path) {
+  const parts = (path || "").split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || path;
+}
+
+function renderCards() {
+  if (view.accounts.length === 0) {
+    $("cards").replaceChildren(el("div", { class: "empty" },
+      "No accounts yet: Gemini jobs run on Antigravity's own sign-in. ",
+      el("button", { class: "link", type: "button", onclick: () => startSignIn("") }, "Add an account")));
+    return;
+  }
+  $("cards").replaceChildren(...view.accounts.map(card));
+}
+
+function eventLine(e) {
+  const who = (name) => el("b", {}, name);
+  const g = groupName(e.group);
+  const job = e.job ? " (job " + e.job + ")" : "";
+  const until = e.until ? at(time(e.until)) : "";
+  switch (e.kind) {
+    case "added": return [who(e.account), " added"];
+    case "signed_in": return [who(e.account), " signed in"];
+    case "sign_in_failed": return [who(e.account), " sign-in did not finish: ", e.text || ""];
+    case "tested": return [who(e.account), " tested", e.text ? ": " + e.text : ""];
+    case "needs_sign_in": return [who(e.account), " needs sign-in", e.text ? ": " + e.text : ""];
+    case "needs_verification": return [who(e.account), " needs verifying with Google"];
+    case "held": return [who(e.account), " ", g, " spent", until ? " until " + until : "", job];
+    case "cooling": return [who(e.account), " cooling", until ? " until " + until : "", e.text ? ": " + e.text : ""];
+    case "active": return [g, " jobs now go to ", who(e.account), e.from ? [" (was ", who(e.from), ")"] : ""];
+    case "handed_off": return ["job ", e.job || "", " moved from ", who(e.from), " to ", who(e.account)];
+    case "pool_spent": return [g, ": every account spent", until ? "; first back " + until : "", job];
+    case "removed": return [who(e.account), " removed"];
+    case "enabled": case "disabled": case "priority": return [e.text || [who(e.account), " " + e.kind]];
+  }
+  return [e.kind, e.account ? [" ", who(e.account)] : "", e.text ? ": " + e.text : ""];
+}
+
+function renderEvents() {
+  if (view.events.length === 0) {
+    $("events").replaceChildren(el("div", { class: "ev" }, "Nothing yet."));
+    return;
+  }
+  $("events").replaceChildren(...view.events.map((e) => el("div", { class: "ev" }, at(time(e.at)) + " · ", eventLine(e))));
+}
+
+// ---- dialogs ----
+
+async function startSignIn(account) {
+  try {
+    const started = await api("/api/sign-in", { account });
+    dialog = { kind: "signin", id: started.id };
+    if (view) view.sign_ins.push(started);
+    renderDialog();
+  } catch (err) {
+    say(err.message, true);
+  }
+  refresh();
+}
+
+function openRemove(name) {
+  dialog = { kind: "remove", name };
+  renderDialog();
+}
+
+function closeDialog() {
+  dialog = null;
+  renderDialog();
+}
+
+function renderDialog() {
+  const box = $("dialog");
+  box.hidden = !dialog;
+  if (!dialog) return;
+  if (dialog.kind === "remove") return renderRemove();
+  const s = view && view.sign_ins.find((x) => x.id === dialog.id);
+  if (!s) return;
+  if (dialog.renderedPhase === s.phase && dialog.renderedLink === s.link) return;
+  dialog.renderedPhase = s.phase;
+  dialog.renderedLink = s.link;
+  $("dlg-title").textContent = s.adding ? "Add an Antigravity account" : "Sign " + s.account + " in again";
+  const body = [];
+  const acts = [];
+  if (s.phase === "starting") {
+    body.push(el("p", { class: "status" }, "Starting Antigravity's sign-in…"));
+    acts.push(el("button", { type: "button", onclick: () => cancelSignIn(s.id) }, "Cancel"));
+  } else if (s.phase === "waiting_for_code") {
+    const code = el("input", { id: "code", placeholder: "Code from the Antigravity page", autocomplete: "off", spellcheck: "false" });
+    const connect = el("button", { class: "pri", type: "button", onclick: () => sendCode(s.id, code, connect) }, "Connect");
+    code.addEventListener("keydown", (e) => { if (e.key === "Enter") connect.click(); });
+    const linkBox = el("input", { readonly: true, value: s.link, "aria-label": "Google's sign-in link" });
+    body.push(el("ol", {},
+      el("li", {}, "Open Google's sign-in page. ",
+        el("button", { class: "link", type: "button", onclick: () => window.open(s.link, "_blank", "noopener") }, "Open it"),
+        el("button", { class: "link", type: "button", onclick: (e) => copyLink(s.link, linkBox, e.target) }, "Copy link")),
+      el("li", {}, s.adding ? "Sign in with the Google account you want to add." : "Sign in with " + s.account + "'s Google account."),
+      el("li", {}, "The Antigravity page then shows a code. Paste it here:")));
+    body.push(linkBox, code);
+    acts.push(el("button", { type: "button", onclick: () => cancelSignIn(s.id) }, "Cancel"), connect);
+    setTimeout(() => code.focus(), 0);
+  } else if (s.phase === "checking") {
+    body.push(el("p", { class: "status" }, "Checking the code, then testing the account without spending quota…"));
+  } else {
+    body.push(el("p", { class: "status " + (s.works ? "ok" : "bad") }, s.message || (s.phase === "done" ? "Done." : "The sign-in did not finish.")));
+    acts.push(el("button", { class: "pri", type: "button", onclick: closeDialog }, "Close"));
+  }
+  $("dlg-body").replaceChildren(...body);
+  $("dlg-acts").replaceChildren(...acts);
+}
+
+async function copyLink(link, box, button) {
+  try {
+    await navigator.clipboard.writeText(link);
+    button.textContent = "Copied";
+  } catch (_) {
+    box.select();
+    button.textContent = "Selected: press Ctrl+C";
+  }
+}
+
+async function sendCode(id, input, button) {
+  if (!input.value.trim()) { input.focus(); return; }
+  button.disabled = true;
+  try {
+    const s = await api(`/api/sign-in/${id}/code`, { code: input.value });
+    input.value = "";
+    replaceSignIn(s);
+  } catch (err) {
+    say(err.message, true);
+    button.disabled = false;
+  }
+  refresh();
+}
+
+function replaceSignIn(s) {
+  if (!view) return;
+  const i = view.sign_ins.findIndex((x) => x.id === s.id);
+  if (i >= 0) view.sign_ins[i] = s;
+  renderDialog();
+}
+
+async function cancelSignIn(id) {
+  try { await api(`/api/sign-in/${id}/cancel`, {}); } catch (_) { /* gone already */ }
+  closeDialog();
+  refresh();
+}
+
+function renderRemove() {
+  if (dialog.rendered) return;
+  dialog.rendered = true;
+  const name = dialog.name;
+  $("dlg-title").textContent = "Remove " + name;
+  const typed = el("input", { placeholder: name, autocomplete: "off", spellcheck: "false", "aria-label": "Type the account's name" });
+  const remove = el("button", { class: "pri", type: "button", disabled: true, onclick: async () => {
+    remove.disabled = true;
+    await act(`/api/accounts/${encodeURIComponent(name)}/remove`, { confirm: typed.value });
+    closeDialog();
+  } }, "Remove");
+  typed.addEventListener("input", () => { remove.disabled = typed.value !== name; });
+  $("dlg-body").replaceChildren(
+    el("p", {}, "This deletes ", el("b", {}, name), "'s folder with its sign-in and every conversation in it. Jobs running on it must finish first."),
+    el("p", {}, "Type its name to remove it:"), typed);
+  $("dlg-acts").replaceChildren(el("button", { type: "button", onclick: closeDialog }, "Cancel"), remove);
+  setTimeout(() => typed.focus(), 0);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && dialog && dialog.kind === "remove") closeDialog();
+});
+
+$("add").addEventListener("click", () => startSignIn(""));
+setInterval(tick, 1000);
+refresh();

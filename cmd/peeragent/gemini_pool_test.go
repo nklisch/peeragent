@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,13 @@ func poolEnvironment(t *testing.T, script fakeagy.Script, names ...string) (stri
 	t.Setenv("SSH_CONNECTION", "")
 	store := agypool.Store{Root: filepath.Join(cwd, "agy-pool")}
 	t.Setenv(agypool.RootEnv, store.Root)
+	// The desktop's notifier stays quiet for throwaway pools.
+	if err := store.Update(time.Now(), func(cfg *agypool.Config, _ *agypool.State) ([]agypool.Event, error) {
+		cfg.NotificationsOff = true
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for i, name := range names {
 		if err := store.Prepare(name); err != nil {
 			t.Fatal(err)
@@ -371,5 +379,30 @@ func TestRemoveAsksForYesAndDeletesTheFolder(t *testing.T) {
 	}
 	if _, err := os.Stat(store.AccountDir("a")); !os.IsNotExist(err) {
 		t.Fatalf("the folder is still there: %v", err)
+	}
+}
+
+func TestInstallServiceWritesAUserUnitThatRunsThePage(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the user service is systemd's")
+	}
+	cwd, _, store := poolEnvironment(t, fakeagy.Script{})
+	config := filepath.Join(cwd, "xdg")
+	bin := filepath.Join(cwd, "bin")
+	calls := filepath.Join(cwd, "systemctl-calls")
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\necho \"$@\" >> "+calls+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := poolCommand(cwd, "", "install-service", "--port", "4400")
+	cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+config)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	unit, err := os.ReadFile(filepath.Join(config, "systemd", "user", "peeragent-agy-pool.service"))
+	if err != nil || !strings.Contains(string(unit), "agy-pool serve --port 4400 --no-browser") || !strings.Contains(string(unit), agypool.RootEnv+"="+store.Root) || !strings.Contains(string(unit), "WantedBy=default.target") {
+		t.Fatalf("unit %v:\n%s", err, unit)
+	}
+	if got, _ := os.ReadFile(calls); !strings.Contains(string(got), "--user enable --now peeragent-agy-pool.service") {
+		t.Fatalf("systemctl calls:\n%s", got)
 	}
 }
