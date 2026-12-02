@@ -1,0 +1,138 @@
+package agypool
+
+import "time"
+
+// RunningJob is a job whose record names the account and whose worker is
+// alive, read from the job index.
+type RunningJob struct {
+	JobID     string    `json:"job_id"`
+	CWD       string    `json:"cwd"`
+	Model     string    `json:"model,omitempty"`
+	Group     string    `json:"group,omitempty"`
+	StartedAt time.Time `json:"started_at,omitzero"`
+}
+
+// Status is what `agy-pool status` shows, and what --json gives the picker
+// and the page.
+type Status struct {
+	Root     string          `json:"root"`
+	Now      time.Time       `json:"now"`
+	Groups   []GroupStatus   `json:"groups"`
+	Accounts []AccountStatus `json:"accounts"`
+}
+
+// GroupStatus sums up one quota group across the accounts jobs can choose.
+type GroupStatus struct {
+	Group   string   `json:"group"`
+	Label   string   `json:"label"`
+	Models  []string `json:"models"`
+	Active  string   `json:"active,omitempty"`
+	Ready   int      `json:"ready"`
+	Spent   int      `json:"spent"`
+	Cooling int      `json:"cooling"`
+	SignIn  int      `json:"needs_sign_in"`
+	// FirstBack is when the first spent or cooling account takes the group
+	// again, set while none is ready.
+	FirstBack time.Time `json:"first_back,omitzero"`
+}
+
+// AccountStatus is one account and its groups.
+type AccountStatus struct {
+	Name      string `json:"name"`
+	Priority  int    `json:"priority"`
+	Enabled   bool   `json:"enabled"`
+	Automatic bool   `json:"automatic"`
+	// SignIn is signed_in, needs_sign_in or needs_verification.
+	SignIn          string               `json:"sign_in"`
+	SignInSince     time.Time            `json:"sign_in_since,omitzero"`
+	VerificationURL string               `json:"verification_url,omitempty"`
+	CooldownUntil   time.Time            `json:"cooldown_until,omitzero"`
+	CooldownReason  string               `json:"cooldown_reason,omitempty"`
+	LastUsedAt      time.Time            `json:"last_used_at,omitzero"`
+	Groups          []AccountGroupStatus `json:"groups"`
+	Running         []RunningJob         `json:"running"`
+}
+
+// AccountGroupStatus is one quota group on one account. State is ready,
+// spent, cooling, needs_sign_in, needs_verification or disabled.
+type AccountGroupStatus struct {
+	Group     string    `json:"group"`
+	State     string    `json:"state"`
+	Active    bool      `json:"active,omitempty"`
+	HeldUntil time.Time `json:"held_until,omitzero"`
+	Stop      string    `json:"stop,omitempty"`
+	// NextReset is the soonest reset the pool knows ahead (NextReset).
+	NextReset time.Time `json:"next_reset,omitzero"`
+}
+
+// View builds the status at now.
+func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) Status {
+	status := Status{Now: now, Accounts: []AccountStatus{}, Groups: []GroupStatus{}}
+	for _, account := range cfg.Accounts {
+		state := st.account(account.Name)
+		view := AccountStatus{
+			Name: account.Name, Priority: account.Priority, Enabled: account.Enabled, Automatic: account.Automatic,
+			SignIn: "signed_in", LastUsedAt: state.LastUsedAt, Running: running[account.Name],
+		}
+		if view.Running == nil {
+			view.Running = []RunningJob{}
+		}
+		switch {
+		case state.NeedsVerification != nil:
+			view.SignIn, view.SignInSince, view.VerificationURL = "needs_verification", state.NeedsVerification.Since, state.NeedsVerification.URL
+		case !state.NeedsSignIn.IsZero():
+			view.SignIn, view.SignInSince = "needs_sign_in", state.NeedsSignIn
+		}
+		if state.cooling(now) {
+			view.CooldownUntil, view.CooldownReason = state.CooldownUntil, state.CooldownReason
+		}
+		for _, group := range Groups {
+			groupState := state.Groups[group]
+			entry := AccountGroupStatus{Group: group, State: "ready", Active: st.Active[group] == account.Name}
+			entry.NextReset, _ = NextReset(groupState.Resets, now)
+			if state.held(group, now) {
+				entry.HeldUntil, entry.Stop = groupState.HeldUntil, groupState.Stop
+			}
+			switch {
+			case !account.Enabled:
+				entry.State = "disabled"
+			case state.held(group, now):
+				entry.State = "spent"
+			case state.NeedsVerification != nil:
+				entry.State = "needs_verification"
+			case !state.NeedsSignIn.IsZero():
+				entry.State = "needs_sign_in"
+			case state.cooling(now):
+				entry.State = "cooling"
+			}
+			view.Groups = append(view.Groups, entry)
+		}
+		status.Accounts = append(status.Accounts, view)
+	}
+	for i, group := range Groups {
+		summary := GroupStatus{Group: group, Label: GroupLabel(group), Models: GroupModels[group], Active: st.Active[group]}
+		var waiting []Account
+		for j, account := range cfg.Accounts {
+			if !account.Enabled || !account.Automatic {
+				continue
+			}
+			switch status.Accounts[j].Groups[i].State {
+			case "ready":
+				summary.Ready++
+			case "spent":
+				summary.Spent++
+				waiting = append(waiting, account)
+			case "cooling":
+				summary.Cooling++
+				waiting = append(waiting, account)
+			default:
+				summary.SignIn++
+			}
+		}
+		if summary.Ready == 0 && len(waiting) > 0 {
+			summary.FirstBack, _ = firstBack(st, waiting, group, now)
+		}
+		status.Groups = append(status.Groups, summary)
+	}
+	return status
+}

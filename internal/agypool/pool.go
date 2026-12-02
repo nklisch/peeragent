@@ -1,0 +1,192 @@
+// Package agypool is the pool of Google Antigravity accounts Gemini jobs run
+// on. Its core (this file, choose.go, observe.go, view.go) is pure: the clock
+// is passed in and nothing reads or writes files. The store beside it keeps
+// the pool's files under one lock, and the job port lets the Gemini runner
+// ask for accounts and report how each attempt ended.
+//
+// Each quota group (every Gemini model; every non-Google model) has one active
+// account that every job of the group takes while it has room, so the
+// provider's prompt cache stays warm. When it stops being a candidate the
+// group moves to the account whose known reset is soonest. What the pool knows
+// about quota it learns only from its own jobs' stops.
+package agypool
+
+import (
+	"maps"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/gemini"
+)
+
+// Groups are the quota groups an account has, in display order.
+var Groups = []string{gemini.QuotaGroupGemini, gemini.QuotaGroupNonGoogle}
+
+// GroupModels names the models peeragent runs in each quota group.
+var GroupModels = map[string][]string{
+	gemini.QuotaGroupGemini:    {"gemini-4-neon", "gemini-4-carbon"},
+	gemini.QuotaGroupNonGoogle: {"claude-opus-5-5"},
+}
+
+// GroupLabel is a quota group's name for people.
+func GroupLabel(group string) string {
+	if group == gemini.QuotaGroupNonGoogle {
+		return "non-Google models (Opus)"
+	}
+	return "Gemini models (Neon, Carbon)"
+}
+
+var accountName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// ValidName reports whether name can name an account: it is also the
+// account's folder name.
+func ValidName(name string) bool { return accountName.MatchString(name) }
+
+// Account is one account in pool.json.
+type Account struct {
+	Name     string `json:"name"`
+	Priority int    `json:"priority"`
+	Enabled  bool   `json:"enabled"`
+	// Automatic accounts are chosen for unpinned jobs; a manual one only by
+	// --account.
+	Automatic  bool   `json:"automatic"`
+	T3Instance string `json:"t3_instance,omitempty"`
+}
+
+// Config is pool.json: the accounts the designer set up.
+type Config struct {
+	Accounts []Account `json:"accounts"`
+}
+
+func (c Config) find(name string) (Account, bool) {
+	for _, account := range c.Accounts {
+		if account.Name == name {
+			return account, true
+		}
+	}
+	return Account{}, false
+}
+
+// Has reports whether the pool has an account named name.
+func (c Config) Has(name string) bool {
+	_, ok := c.find(name)
+	return ok
+}
+
+// State is state.json: what the pool has learned from its jobs.
+type State struct {
+	Accounts map[string]AccountState `json:"accounts,omitempty"`
+	// Active names each quota group's active account.
+	Active map[string]string `json:"active,omitempty"`
+}
+
+// AccountState is what is known of one account. Every time in it is an
+// instant compared with now: a hold or a cooldown past its time is none.
+type AccountState struct {
+	NeedsSignIn       time.Time     `json:"needs_sign_in,omitzero"`
+	NeedsVerification *Verification `json:"needs_verification,omitempty"`
+	CooldownUntil     time.Time     `json:"cooldown_until,omitzero"`
+	CooldownReason    string        `json:"cooldown_reason,omitempty"`
+	Streak            int           `json:"streak,omitempty"`
+	LastUsedAt        time.Time     `json:"last_used_at,omitzero"`
+	// Groups holds each quota group's hold and the resets the account was
+	// told for it.
+	Groups map[string]GroupState `json:"groups,omitempty"`
+}
+
+// Verification is Google asking for the account to be verified.
+type Verification struct {
+	Since time.Time `json:"since"`
+	URL   string    `json:"url,omitempty"`
+}
+
+// GroupState is one quota group on one account. Antigravity names no
+// separate windows; each stop is a hold until a time, and the resets list
+// keeps room for telling windows apart if it ever names them.
+type GroupState struct {
+	HeldUntil time.Time `json:"held_until,omitzero"`
+	// Stop is the stop's own words and Model the model it stopped.
+	Stop   string  `json:"stop,omitempty"`
+	Model  string  `json:"model,omitempty"`
+	Resets []Reset `json:"resets,omitempty"`
+}
+
+// Reset is a quota reset a stop named, and when the stop was seen.
+type Reset struct {
+	At   time.Time `json:"at"`
+	Told time.Time `json:"told"`
+}
+
+func (s State) clone() State {
+	out := State{Accounts: map[string]AccountState{}, Active: maps.Clone(s.Active)}
+	if out.Active == nil {
+		out.Active = map[string]string{}
+	}
+	for name, account := range s.Accounts {
+		if account.NeedsVerification != nil {
+			verification := *account.NeedsVerification
+			account.NeedsVerification = &verification
+		}
+		groups := map[string]GroupState{}
+		for group, state := range account.Groups {
+			state.Resets = slices.Clone(state.Resets)
+			groups[group] = state
+		}
+		account.Groups = groups
+		out.Accounts[name] = account
+	}
+	return out
+}
+
+func (s State) account(name string) AccountState {
+	account := s.Accounts[name]
+	if account.Groups == nil {
+		account.Groups = map[string]GroupState{}
+	}
+	return account
+}
+
+// signInBlocked says the account cannot run until it is signed in or
+// verified again.
+func (a AccountState) signInBlocked() bool {
+	return !a.NeedsSignIn.IsZero() || a.NeedsVerification != nil
+}
+
+func (a AccountState) cooling(now time.Time) bool { return now.Before(a.CooldownUntil) }
+
+func (a AccountState) held(group string, now time.Time) bool {
+	return now.Before(a.Groups[group].HeldUntil)
+}
+
+// Tidy drops what has lapsed: holds and cooldowns past their time, and
+// accounts and active pointers the pool no longer has.
+func Tidy(cfg Config, st State, now time.Time) State {
+	st = st.clone()
+	for name, account := range st.Accounts {
+		if !cfg.Has(name) {
+			delete(st.Accounts, name)
+			continue
+		}
+		if !now.Before(account.CooldownUntil) {
+			account.CooldownUntil, account.CooldownReason = time.Time{}, ""
+		}
+		for group, state := range account.Groups {
+			if !now.Before(state.HeldUntil) {
+				state.HeldUntil, state.Stop, state.Model = time.Time{}, "", ""
+			}
+			if state.HeldUntil.IsZero() && len(state.Resets) == 0 {
+				delete(account.Groups, group)
+				continue
+			}
+			account.Groups[group] = state
+		}
+		st.Accounts[name] = account
+	}
+	for group, name := range st.Active {
+		if !cfg.Has(name) {
+			delete(st.Active, group)
+		}
+	}
+	return st
+}

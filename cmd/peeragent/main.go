@@ -58,6 +58,9 @@ Usage:
   peeragent messages <job-id> [--cwd DIR] [--json | --text]
   peeragent --result|--wait|--cancel <job-id> [flags]
   peeragent --status|--wait-any <job-id>... [flags]
+  peeragent agy-pool add|login|test|status|enable|disable|priority|remove ...
+                                  Antigravity accounts Gemini jobs rotate across
+                                  (peeragent agy-pool for its usage).
 
 Flags:
   --agent <codex|claude|gemini|zai>
@@ -76,6 +79,8 @@ Flags:
                                   zai default high, accepts medium+;
                                   claude default xhigh, accepts high|xhigh).
   --profile <name>                Codex profile override.
+  --account <name>                Gemini only: run on this account of the
+                                  Antigravity account pool and no other.
   --resume <agent-session>        Resume with the last job's model/effort unless overridden;
                                   use its recorded directory unless --cwd is set.
   --no-preamble                   Send task text without the standard execution/messaging preamble.
@@ -114,6 +119,7 @@ Multi-job controls accept job-id@directory for unindexed jobs (quote paths with 
 A per-job directory wins over --cwd; otherwise --cwd overrides the index.
 Wait-any ties use argument order and keep --wait exits (terminal outcomes exit 0).
 PEERAGENT_STATE_DIR overrides the user cache directory used for the lookup index.
+PEERAGENT_AGY_POOL_DIR overrides where the Antigravity account pool lives.
 Job metadata survives removed worktrees for 30 days (at most 10,000 entries).
 Indexed-only output is marked; --resume can reuse its model/effort with --cwd
 pointing at an existing replacement worktree. Single-quote tell messages to
@@ -138,6 +144,10 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 			runErr = err
 		}
 	}()
+	if err != nil && len(args) > 0 && args[0] == "agy-pool" {
+		fmt.Fprintln(os.Stderr, err)
+		return &usageError{}
+	}
 	if err != nil {
 		if writeErr := writeResult(input.Request{JSON: true}, result.Result{
 			Status:       result.StatusFailed,
@@ -154,6 +164,9 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 	}
 	if req.TextFlagHint && !req.Async {
 		fmt.Fprintln(os.Stderr, "Hint: --text selects the output format; put prompts after -- or in --prompt-file.")
+	}
+	if req.Pool != nil {
+		return runPoolCommand(ctx, req.Pool)
 	}
 	if req.MessageCommand != "" {
 		return runMessageCommand(ctx, req)
@@ -585,6 +598,8 @@ func requestFromJob(job jobs.Job, prompt string) input.Request {
 		JSON:            job.Spec.JSON,
 		Agent:           job.Spec.Agent,
 		Profile:         job.Spec.Profile,
+		Account:         job.Spec.Account,
+		ResumeAccount:   job.Spec.ResumeAccount,
 		Effort:          job.Spec.Effort,
 		Model:           job.Spec.Model,
 		Resume:          job.Spec.Resume,
@@ -709,6 +724,8 @@ func delegationFromRequest(req input.Request) input.Delegation {
 		Agent:                  agentID(req),
 		FullAccess:             req.FullAccess,
 		Profile:                req.Profile,
+		Account:                req.Account,
+		ResumeAccount:          req.ResumeAccount,
 		Effort:                 req.Effort,
 		Model:                  req.Model,
 		InheritEffort:          req.InheritEffort,

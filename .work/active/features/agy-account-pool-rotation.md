@@ -1,7 +1,7 @@
 ---
 id: agy-account-pool-rotation
 kind: feature
-stage: implementing
+stage: review
 tags: [infra, security, tests, docs]
 parent: agy-account-pool
 depends_on: [agy-account-pool-acp-runner]
@@ -35,9 +35,9 @@ each account stands.
 
 - claude-unlimited (read only; it has an uncommitted edit that is not ours):
   `claude_unlimited/router.py` (pure core, exclusion of accounts already tried,
-  `_cooldown_deadline`, `observe`), `cli.py` (`add_account`, `reauth`: the vendor CLI on an isolated
-  folder). Its usage probe, sticky pointer, reset-first key and secret store are left out (design,
-  "What the references had").
+  `_cooldown_deadline`, `observe`, the sticky lane a family, `rotation_key`'s reset-first order),
+  `cli.py` (`add_account`, `reauth`: the vendor CLI on an isolated folder). Its usage probe and
+  secret store are left out (design, "What the references had").
 - T3 Code: `antigravityAuthSupport.ts` (`prepareAntigravityProfile`: 0700 folders, `settings.json`,
   `SSH_CONNECTION`), `Drivers/AntigravityDriver.ts` (`codeLogin`: `--login` with no display, the
   `https://accounts.google.com/` line, the code to stdin, exit 0).
@@ -53,9 +53,11 @@ each account stands.
   `login NAME` signs in again and clears the account's sign-in and verification flags.
 - Every agy start for a pool account sets `SSH_CONNECTION`; with no account configured the runner
   uses agy's defaults as in the runner stage.
-- A job's attempt picks by the formula: enabled, automatic, signed in, not cooling, model not held,
-  not tried; fewest running jobs, priority, least recently used, name. Choice and the write naming
-  the job's account happen under `pool.lock`.
+- A job's attempt picks by the formula: enabled, automatic, signed in, not cooling, the model's
+  quota group not held, not tried; the session's own account on a resume, else the group's active
+  account; else the soonest known reset for the group, priority, least recently used, name, and
+  that account becomes active. Choice and the write naming the job's account happen under
+  `pool.lock`.
 - Each attempt's end changes state per the design's table, appends to `events.jsonl`, and fails over:
   before work with the same prompt; after work, or a resume whose account has no room, in a fresh
   conversation with the continuation prompt.
@@ -94,7 +96,7 @@ Job-level cases with the fake agy from the runner stage and two or three throwaw
 - a quota stop after a tool call continues in a fresh conversation with the continuation prompt;
 - every account held: `usage_limited`, `usage_scope: "pool"`, earliest `usage_resets_at`;
 - `--resume` goes to the session's account; when that account is held, it continues elsewhere;
-- two jobs started together land on different accounts (the lock);
+- jobs started together land on the same active account, and the group moves once (the lock);
 - every pool spawn carries `SSH_CONNECTION`; the no-pool spawn does not.
 
 One real check needs the designer: he runs `peeragent agy-pool add NAME` for his accounts (or the

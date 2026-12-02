@@ -3,10 +3,11 @@ package testsupport
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // RunWithPrivateState prevents test delegations from writing fake jobs or
-// sessions into the user's lookup index. Helper subprocesses inherit this
+// sessions into the user's lookup index, or reading the user's account pool. Helper subprocesses inherit this
 // directory so they share their parent's job controls without creating orphans
 // when a process-lifecycle test intentionally terminates a helper.
 func RunWithPrivateState(run func() int) int {
@@ -28,6 +29,11 @@ func RunWithPrivateState(run func() int) int {
 	}
 	defer os.RemoveAll(root)
 	if err := os.Setenv("PEERAGENT_STATE_DIR", root); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	// Nor may a test's Gemini job see, or change, the user's account pool.
+	if err := os.Setenv("PEERAGENT_AGY_POOL_DIR", filepath.Join(root, "agy-pool")); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

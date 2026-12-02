@@ -15,7 +15,7 @@ import (
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
-const ValidOptions = "--agent --async --sandbox --full-access --worktree --effort --model --profile --resume --allow-concurrent-session --keep-terminal-env --no-preamble --cwd --prompt-file --json --text --status --result --wait --wait-any --cancel --retry-capacity --capacity-backoff --jobs --all --version --help -h"
+const ValidOptions = "--agent --async --sandbox --full-access --worktree --effort --model --profile --account --resume --allow-concurrent-session --keep-terminal-env --no-preamble --cwd --prompt-file --json --text --status --result --wait --wait-any --cancel --retry-capacity --capacity-backoff --jobs --all --version --help -h"
 
 type JobReference struct {
 	JobID string
@@ -28,6 +28,7 @@ type Request struct {
 	Version                bool
 	MessageCommand         string
 	MessageJobID           string
+	Pool                   *PoolRequest
 	NoPreamble             bool
 	KeepTerminalEnv        bool
 	AllowConcurrentSession bool
@@ -43,6 +44,8 @@ type Request struct {
 	FullAccess             bool
 	Worktree               bool
 	Profile                string
+	Account                string
+	ResumeAccount          string
 	Effort                 string
 	Model                  string
 	InheritEffort          bool
@@ -60,6 +63,9 @@ type Request struct {
 func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Request, error) {
 	if len(args) > 0 && (args[0] == "say" || args[0] == "tell" || args[0] == "inbox" || args[0] == "messages") {
 		return parseMessage(args, getwd)
+	}
+	if len(args) > 0 && args[0] == "agy-pool" {
+		return parsePool(args[1:])
 	}
 	parsed, err := parseArgs(args)
 	if err != nil {
@@ -154,6 +160,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		Agent:           parsed.agent,
 		FullAccess:      parsed.fullAccess,
 		Profile:         parsed.profile,
+		Account:         parsed.account,
 		Effort:          parsed.effort,
 		Model:           parsed.model,
 		Resume:          parsed.resume,
@@ -188,6 +195,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		FullAccess:             delegation.FullAccess,
 		Worktree:               parsed.worktree,
 		Profile:                delegation.Profile,
+		Account:                delegation.Account,
 		Effort:                 delegation.Effort,
 		Model:                  delegation.Model,
 		InheritEffort:          delegation.InheritEffort,
@@ -291,7 +299,7 @@ func isInteractiveTTY(stdin io.Reader) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-const RealCommands = "say, tell, inbox, messages; controls: --jobs, --status, --result, --wait, --wait-any, --cancel"
+const RealCommands = "say, tell, inbox, messages, agy-pool; controls: --jobs, --status, --result, --wait, --wait-any, --cancel"
 
 var commandWord = regexp.MustCompile(`^[a-z][a-z-]*$`)
 
@@ -316,6 +324,7 @@ type parsedArgs struct {
 	fullAccess              bool
 	worktree                bool
 	profile                 string
+	account                 string
 	effort                  string
 	model                   string
 	resume                  string
@@ -339,7 +348,7 @@ func parseArgs(args []string) (parsedArgs, error) {
 			break
 		}
 		switch arg {
-		case "--cwd", "--prompt-file", "--agent", "--profile", "--effort", "--model", "--resume", "--job-run", "--status", "--result", "--wait", "--wait-any", "--cancel", "--retry-capacity", "--capacity-backoff":
+		case "--cwd", "--prompt-file", "--agent", "--profile", "--account", "--effort", "--model", "--resume", "--job-run", "--status", "--result", "--wait", "--wait-any", "--cancel", "--retry-capacity", "--capacity-backoff":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "-") {
 				return parsedArgs{}, fmt.Errorf("%s requires a non-empty value", arg)
 			}
@@ -396,6 +405,9 @@ func parseArgs(args []string) (parsedArgs, error) {
 		case "--profile":
 			i++
 			parsed.profile = args[i]
+		case "--account":
+			i++
+			parsed.account = strings.TrimSpace(args[i])
 		case "--effort":
 			i++
 			parsed.effort = args[i]

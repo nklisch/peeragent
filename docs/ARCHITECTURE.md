@@ -44,6 +44,7 @@ bin/
 cmd/
   peeragent/
 internal/
+  agypool/   # Antigravity account pool: pure core, store, job port
   app/       # shared delegation and job-control use cases
   claude/
   codex/
@@ -277,9 +278,34 @@ folder. The verdict says what an account pool acts on: the kind of stop, a
 quota stop's reset and the quota group it holds (Gemini models share one,
 non-Google models another), a busy stop's retry delay, a verification link,
 and whether the attempt ended before any work, so the same prompt could start
-again elsewhere. The adapter takes an account folder and extra environment;
-without them agy uses its own defaults, the desktop sign-in and the
-conversations `agy --print` made, which resume the same way.
+again elsewhere. Without an account pool agy uses its own defaults, the
+desktop sign-in and the conversations `agy --print` made, which resume the same
+way.
+
+The Antigravity account pool (`internal/agypool`) lets Gemini jobs run on
+several Google accounts, each signed in once into its own folder, which is
+passed to agy as `--gemini-dir` with `SSH_CONNECTION` set: only then does agy
+keep the sign-in in the folder rather than the desktop's keyring entry. Its
+core is pure, with the clock passed in: the choosing formula, the state changes
+an attempt's verdict makes, and the status view. A thin store keeps
+`pool.json` (the accounts), `state.json` (holds, cooldowns, sign-in flags, each
+quota group's active account and the resets each account was told) and
+`events.jsonl` under one file lock, written atomically. Each quota group (all
+Gemini models; all non-Google models) has one active account that every job of
+the group takes while it has room, so the provider's prompt cache stays warm;
+when it stops being a candidate the group moves to the account whose known
+reset is soonest, resets the pool was told being carried forward by the period
+two of them show, then priority, then least recently used. Nothing runs between
+jobs: the worker asks the pool for an account before each attempt, under the
+lock, and names it in the job record and index entry in the same step; running
+jobs per account and a session's account are read back from the job index, so
+there is no lease table. The Gemini runner owns the failover loop through a
+small accounts port the pool implements: a quota, sign-in or capacity stop
+records its state change and moves the job to the next account, with the same
+prompt when the stop came before any work and otherwise in a fresh conversation
+told that an earlier one's work is in the working tree. The pool learns about
+quota only from its own jobs' stops; it calls no Google API and never opens
+agy's credential.
 
 The runner keeps stdin copying and stdout/stderr draining inside its cancellable
 lifecycle, independently of leader exit. It passes a file-backed stdin to

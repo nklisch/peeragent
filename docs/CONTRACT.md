@@ -35,6 +35,13 @@ peeragent --result <job-id>
 peeragent --wait <job-id>
 peeragent --cancel <job-id>
 peeragent messages <job-id> [--cwd DIR] [--json | --text]
+peeragent agy-pool add NAME [--priority N] [--manual] [--no-browser]
+peeragent agy-pool login NAME [--no-browser]
+peeragent agy-pool test NAME
+peeragent agy-pool status [--json]
+peeragent agy-pool enable|disable NAME
+peeragent agy-pool priority NAME N
+peeragent agy-pool remove NAME --yes
 ```
 
 Task text is resolved from positional arguments, then `--prompt-file`, then
@@ -101,6 +108,11 @@ Options:
   through Antigravity); other Gemini model names are rejected. Z.AI
   accepts only `glm-5.2`; no other Z.AI models are surfaced.
 - `--profile <name>`: Pass a Codex configuration profile.
+- `--account <name>`: Gemini only. Run on this account of the Antigravity
+  account pool and no other, automatic or manual. Its stops are recorded so
+  unpinned jobs route round it; nothing is substituted, and when it has no room
+  the job stops with `metadata.usage_scope: "account"`. An account the pool does
+  not have is usage exit `2`.
 - `--keep-terminal-env`: Keep inherited terminal-control variables for a deliberate
   need. The default strips them from every target process, including resumes and
   capacity retries. The override is recorded in job/result metadata. See
@@ -253,6 +265,12 @@ cause rather than being overwritten by an interim message. `--result`, `--wait` 
 `--status` results carry `null`. Text output already shows the message under
 details, so it adds no separate section.
 
+A Gemini job on the account pool adds `metadata.account` (the account that
+served its last attempt), `metadata.attempts` (each attempt's `account`,
+`agent_session`, `outcome`, `message`, `before_work`, `resets_at`, `started_at`
+and `finished_at`) and, on a stop the pool decided, `metadata.usage_scope`
+(`pool` or `account`). A running job's `--status` shows the account it is on.
+
 When available, `metadata.agent_session` contains the target-agent session id
 that can be passed back with `--resume`. Every CLI launch, including blocking
 and resumed calls, carries top-level `job_id` and matching `metadata.job_id`, and persists tracked job state.
@@ -281,13 +299,22 @@ command while running; blocking text calls also print the ID to stderr before wa
   the reset time (RFC 3339, UTC) and the summary ends with it. An Antigravity
   quota stop always carries `metadata.usage_resets_at`: its reset timestamp,
   reset delay, retry delay or "Resets in" duration, from the turn, agy's
-  stderr or agy's log, and one hour after the stop when none names it.
+  stderr or agy's log, and one hour after the stop when none names it. With an
+  account pool a quota stop moves the job to another account instead; the job
+  ends `usage_limited` with `metadata.usage_scope: "pool"` only when every
+  enabled automatic account is spent for the model's quota group, and
+  `metadata.usage_resets_at` is then the earliest time any of them takes it
+  again (the later of its hold and its cooldown). A job pinned with `--account`
+  ends with `usage_scope: "account"` and that account's return.
 - `output_limit`: Codex stopped at `max_output_tokens`; terminal unless the shared
   retry budget permits its one immediate continuation. Session and resume command
   are reported as described below.
 - `auth_required`: Codex reported a revoked or invalidated login. Terminal
   unless the shared async retry budget permits its one immediate continuation
-  using the current login. The conversation remains resumable when known.
+  using the current login. The conversation remains resumable when known. With
+  an Antigravity account pool it means every account not spent for the model
+  needs signing in again (or verifying with Google); the summary names them
+  and the `peeragent agy-pool login NAME` to run, with `metadata.usage_scope`.
 - `interrupted`: The recorded worker is gone, belongs to a prior boot, or its
   PID belongs to a different process; or Codex could not record rollout items
   because its thread was not found, with no structured terminal outcome. Preserve the session and
@@ -403,6 +430,70 @@ agy's log: a quota stop is `usage_limited`; `Authentication required` (JSON-RPC
 without a quota reason, a 5xx, a 403 or an overloaded model is
 `capacity_exhausted`; `max_tokens` is `output_limit`; anything else is
 `failed`. An agent reply that only quotes such an error stays a success.
+
+A Gemini job on the Antigravity account pool starts agy on the account's folder:
+
+```text
+SSH_CONNECTION="127.0.0.1 0 127.0.0.1 0" \
+agy acp --gemini-dir <pool>/accounts/<name> --app-data-dir antigravity-acp \
+  --log-file <job>/agy-acp-<n>.log [--sandbox] --dangerously-skip-permissions --add-dir <repo>
+```
+
+`SSH_CONNECTION` is what makes agy 1.5.21 keep a Google sign-in in the folder;
+without it agy uses the desktop's keyring account whatever `--gemini-dir` says.
+
+## Antigravity Account Pool
+
+The pool lives in `<user config dir>/peeragent/agy-pool/`
+(`PEERAGENT_AGY_POOL_DIR` overrides it): `pool.json` (accounts: name,
+priority, enabled, automatic), `state.json`, `events.jsonl` (the last 500
+events), `pool.lock` and `accounts/<name>/`. Folders are 0700 and files 0600.
+With no account in it, every Gemini job runs on agy's default sign-in, and so
+does a resumed session with no pool account in its job history.
+
+- `add NAME` makes the account's folder, writes `antigravity-acp/settings.json`
+  (`{"auth":{"type":"oauth-personal"}}`), links `config` to the user's
+  `~/.gemini/config` (a junction on Windows), registers the account (priority
+  after the others unless `--priority`; automatic unless `--manual`) and signs
+  it in. `login NAME` signs it in again. Sign-in runs
+  `agy acp --gemini-dir DIR --app-data-dir antigravity-acp --login` with
+  `SSH_CONNECTION` set and no display: peeragent prints Google's link, opens
+  it in the browser unless `--no-browser` or there is no display, and agy reads
+  the code that page shows from the terminal. A finished sign-in clears the
+  account's sign-in and verification flags and runs `test`.
+- `test NAME` starts agy on the account and opens a session without a prompt,
+  proving the sign-in without spending quota; exit `1` when it is not signed in.
+- `status [--json]` shows each quota group's active account and how many
+  accounts are ready, spent, cooling or waiting for sign-in, and per account
+  its sign-in state, priority, each group's state with its time, the next
+  reset the pool knows, and the jobs running on it.
+- `enable|disable NAME` and `priority NAME N` (lower first among equals).
+  `remove NAME --yes` refuses while jobs run on the account, then deletes its
+  folder with its sign-in and every conversation in it.
+
+A job's attempt takes an account that is enabled, automatic (or pinned), not
+waiting for sign-in or verification, not cooling, not holding the model's quota
+group, and not yet tried by this job. Every Gemini model shares one quota
+group, every non-Google model (Opus) the other. Each group has one active
+account that every job of the group takes while it is a candidate, parallel
+jobs included; a resumed session takes its own account first. Otherwise the
+group moves to the account whose known reset for the group is soonest (resets
+told by earlier stops, carried forward by the period two of them show; unknown
+last), then lower priority, then least recently used, then name. The choice
+and the write that names the job's account happen under `pool.lock`.
+
+How an attempt ended changes the pool: a quota stop holds the account's group
+until its reset; `Authentication required` or a 401 marks it for sign-in, and
+Google's verification for verifying, until `login`; a busy stop cools it for
+its retry delay up to 30 minutes, or 30 seconds doubling with each busy stop in
+a row up to 30 minutes, and a success clears the streak. After a quota,
+sign-in or busy stop the job continues on the next account under the same job
+id: with the same prompt when the stop came before any tool call or agent text,
+otherwise in a fresh conversation whose prompt adds that an earlier
+conversation's work is in the working tree. A saved conversation agy can no
+longer send gets one fresh conversation on the same account. Each account is
+tried at most once a job; with none left the job stops as `usage_limited`,
+`auth_required` or `capacity_exhausted` above.
 
 Default Claude:
 

@@ -312,7 +312,8 @@ to `gemini-4-neon` at `high` effort and accepts only `neon` (`gemini-4-neon`,
 subscription, `low|medium|high`). Peeragent passes the normalized model and
 effort to `agy`; other Gemini models are rejected. When Antigravity answers with
 its quota stop ("Individual quota reached ... Resets in 131h5m8s"), the job ends
-`usage_limited` and `metadata.usage_resets_at` carries the reset time. Z.AI accepts only `--model glm-5.2`;
+`usage_limited` and `metadata.usage_resets_at` carries the reset time, unless an
+account pool (below) has another account with room. Z.AI accepts only `--model glm-5.2`;
 peeragent intentionally does not surface the other Z.AI models that Pi may
 list.
 
@@ -321,6 +322,32 @@ bin/peeragent --agent gemini --model neon --effort xhigh "Implement the requeste
 bin/peeragent --agent gemini --model carbon --effort high "Implement the requested change."
 bin/peeragent --agent zai --model glm-5.2 "Implement the requested change."
 ```
+
+### Several Antigravity accounts
+
+Gemini jobs can rotate across several Google accounts. Sign each in once:
+
+```sh
+peeragent agy-pool add work        # prints Google's link and opens it; paste the code back
+peeragent agy-pool add personal --manual   # only used when a job names it
+peeragent agy-pool status          # per account: ready, spent until, cooling, needs sign-in
+```
+
+Every job of a quota group (all Gemini models; all non-Google models such as
+Opus) goes to that group's one active account while it has room, so the prompt
+cache stays warm; when it is spent the group moves to the account whose quota
+is known to reset soonest, then by priority. A job that meets an account's
+quota continues on the next account under the same job id (with the same prompt
+before any work, otherwise in a fresh conversation told to read the working
+tree's changes), and ends `usage_limited` with `metadata.usage_scope: "pool"`
+only when every account is spent for its model. `metadata.account` names the
+account that served it and `metadata.attempts` lists each attempt.
+`--account NAME` pins a job to one account. `peeragent agy-pool login NAME`
+signs an account in again, `test NAME` checks it without spending quota, and
+`enable`, `disable`, `priority NAME N` and `remove NAME --yes` (which deletes
+its conversations) manage the pool. The pool lives in
+`~/.config/peeragent/agy-pool/` (`PEERAGENT_AGY_POOL_DIR` overrides it); with no
+account in it Gemini runs on agy's own sign-in.
 
 Codex also supports profiles:
 

@@ -8,6 +8,13 @@
 - An Antigravity quota stop ("Individual quota reached ... Resets in 131h5m8s") ends the job `usage_limited` instead of
   `failed`, and `metadata.usage_resets_at` gives the reset time.
 
+- Antigravity account pool: `peeragent agy-pool add NAME` signs a Google account in once from the terminal, and Gemini
+  jobs then rotate across the pool by themselves. Each quota group (Gemini models; non-Google models) stays on one
+  active account until it is spent, then moves to the account whose quota resets soonest; a job that meets an
+  account's quota continues on the next one, and stops `usage_limited` with `metadata.usage_scope: "pool"` only when
+  every account is spent. `--account NAME` pins a job; `agy-pool status`, `login`, `test`, `enable`, `disable`,
+  `priority` and `remove` manage the pool; results carry `metadata.account` and `metadata.attempts`.
+
 ### Changes
 - Antigravity (`--agent gemini`) runs through agy's ACP server (`agy acp`, 1.5.15 or later) instead of `agy --print`.
   The prompt travels over stdin and no longer appears in the process list; mode, model and thinking level are chosen

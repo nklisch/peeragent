@@ -31,7 +31,7 @@ func (targetExecutor) Execute(ctx context.Context, delegation input.Delegation) 
 	agentPrompt := prompt.BuildWithOptions(definition.PromptIdentity, delegation.TaskText, delegation.NoPreamble)
 	switch definition.ID {
 	case agent.GeminiID:
-		return gemini.Exec(ctx, gemini.Options{
+		return execGemini(ctx, delegation, gemini.Options{
 			CWD:             delegation.CWD,
 			Prompt:          agentPrompt,
 			FullAccess:      delegation.FullAccess,
@@ -113,6 +113,9 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 			status = result.StatusAuthRequired
 		}
 		summary = result.RecoverySummary(status, agentSession(delegation, execResult))
+		if execResult.UsageScope != "" {
+			summary = "stopped: " + string(status) + "; " + execResult.FailureMessage
+		}
 		if execResult.ExitCode == 0 {
 			execResult.ExitCode = 1
 		}
@@ -175,6 +178,9 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 			AgentSession:    agentSession(delegation, execResult),
 			ExitCode:        execResult.ExitCode,
 			AgentLogPath:    execResult.AgentLogPath,
+			UsageScope:      execResult.UsageScope,
+			Account:         execResult.Account,
+			Attempts:        execResult.Attempts,
 		},
 	}
 }

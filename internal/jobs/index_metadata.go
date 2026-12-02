@@ -27,6 +27,7 @@ type IndexedJob struct {
 	CWD           string           `json:"cwd"`
 	Status        Status           `json:"status"`
 	AgentSession  string           `json:"agent_session"`
+	Account       string           `json:"account,omitempty"`
 	Summary       string           `json:"summary,omitempty"`
 	FailureReason string           `json:"failure_reason,omitempty"`
 	Failure       string           `json:"failure,omitempty"`
@@ -40,7 +41,7 @@ type IndexedJob struct {
 func JobIndexEntry(job Job) IndexedJob {
 	entry := IndexedJob{Worker: job.Worker, ID: job.ID, Agent: job.Spec.Agent, Model: job.Spec.Model,
 		Effort: job.Spec.Effort, CWD: job.CWD, Status: job.Status,
-		AgentSession: job.Session(), StartedAt: job.CreatedAt}
+		AgentSession: job.Session(), Account: job.Account, StartedAt: job.CreatedAt}
 	if IsTerminalStatus(job.Status) {
 		entry.FinishedAt = &job.UpdatedAt
 	}

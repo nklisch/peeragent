@@ -25,6 +25,9 @@ func setResultJobMetadata(res *result.Result, job jobs.Job) {
 	if res.Metadata.AgentSession == "" {
 		res.Metadata.AgentSession = job.Session()
 	}
+	if res.Metadata.Account == "" {
+		res.Metadata.Account = job.Account
+	}
 	if res.Metadata.IndexWarning == "" {
 		res.Metadata.IndexWarning = job.IndexWarning
 	}

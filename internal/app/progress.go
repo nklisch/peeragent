@@ -93,7 +93,7 @@ func enrichJobResult(res *result.Result, job jobs.Job) error {
 	if res.Status == result.StatusOutputLimit {
 		res.Summary = result.OutputLimitSummary(res.Metadata.AgentSession)
 	}
-	if res.Status == result.StatusAuthRequired || res.Status == result.StatusInterrupted {
+	if (res.Status == result.StatusAuthRequired || res.Status == result.StatusInterrupted) && res.Metadata.UsageScope == "" {
 		res.Summary = result.RecoverySummary(res.Status, res.Metadata.AgentSession)
 	}
 	// A running job's message file holds its final message once the target

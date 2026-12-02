@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/nklisch/peeragent/internal/agent"
 	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/heavy"
 	"github.com/nklisch/peeragent/internal/input"
@@ -170,10 +171,16 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 		}
 	}
 	delegation, warning, err := resumeOptions(delegation, previous)
+	if err == nil {
+		err = checkAccount(delegation.Account)
+	}
 	if err != nil {
 		res := failedDelegationResult(delegation, err)
 		res.Metadata.ExitCode = 2
 		return res, err
+	}
+	if delegation.Resume != "" && delegation.Agent == string(agent.GeminiID) {
+		delegation.ResumeAccount = sessionAccount(previous)
 	}
 	store := jobs.NewStore(delegation.CWD)
 	job, err := store.Create(delegation.CWD, execSpecFromDelegation(delegation), delegation.TaskText)
@@ -231,6 +238,8 @@ func execSpecFromDelegation(delegation input.Delegation) jobs.ExecSpec {
 		Effort:          delegation.Effort,
 		Model:           delegation.Model,
 		Resume:          delegation.Resume,
+		Account:         delegation.Account,
+		ResumeAccount:   delegation.ResumeAccount,
 		JSON:            true,
 		FullAccess:      delegation.FullAccess,
 	}

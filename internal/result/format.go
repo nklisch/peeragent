@@ -146,6 +146,22 @@ func FormatText(res Result) string {
 	if res.Metadata.AgentSession != "" {
 		fmt.Fprintf(&b, "- agent_session: %s\n", res.Metadata.AgentSession)
 	}
+	if res.Metadata.Account != "" {
+		fmt.Fprintf(&b, "- account: %s\n", res.Metadata.Account)
+	}
+	for _, attempt := range res.Metadata.Attempts {
+		fmt.Fprintf(&b, "- attempt: %s %s", attempt.Account, attempt.Outcome)
+		if attempt.AgentSession != "" {
+			fmt.Fprintf(&b, " (session %s)", attempt.AgentSession)
+		}
+		b.WriteString("\n")
+	}
+	if res.Metadata.UsageResetsAt != nil {
+		fmt.Fprintf(&b, "- usage_resets_at: %s\n", res.Metadata.UsageResetsAt.UTC().Format(time.RFC3339))
+	}
+	if res.Metadata.UsageScope != "" {
+		fmt.Fprintf(&b, "- usage_scope: %s\n", res.Metadata.UsageScope)
+	}
 	if res.Metadata.MessagePath != "" {
 		fmt.Fprintf(&b, "- message_path: %s\n", res.Metadata.MessagePath)
 	}

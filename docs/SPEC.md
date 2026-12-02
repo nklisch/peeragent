@@ -216,6 +216,25 @@ Claude supports `--model fable`, `--model sonnet`, `--model opus`, and `--model
 haiku`, which pass through to Claude Code. Z.AI is treated as fixed `glm-5.2`;
 peeragent rejects every other Z.AI model name even if Pi lists it.
 
+### Antigravity Accounts
+
+Gemini jobs can run on a pool of Google accounts, each signed in once from the
+terminal (`peeragent agy-pool add NAME`, which prints Google's link, opens it
+in the browser and reads the code the page shows) into its own folder. Each
+quota group (every Gemini model; every non-Google model such as Opus) keeps
+one active account that all its jobs share while it has room, so the
+provider's prompt cache stays warm; when that account is spent, cooling or
+signed out, the group moves to the account whose quota is known to reset
+soonest, then by priority. A job that meets an account's quota continues on
+the next account under the same job id: with the same prompt before any work,
+otherwise in a fresh conversation told to read the working tree's changes. It
+stops `usage_limited` (`metadata.usage_scope: "pool"`) only when every account
+is spent for that model, with the time the first returns. `--account NAME`
+pins a job to one account; `peeragent agy-pool status` shows where each
+account stands. The pool learns about quota only from its own jobs' stops and
+calls no Google API. With no account in the pool, Gemini runs on agy's own
+default sign-in.
+
 ## Session Continuity
 
 Blocking and async results include `metadata.agent_session` when the target
@@ -238,7 +257,9 @@ Codex exposes session ids through JSONL output and resumes with
 `codex exec resume`. Claude exposes session ids through JSON output and resumes
 with `--resume`. Antigravity's ACP session id is the conversation id, which
 peeragent resumes with `session/resume` (`session/load` as the fallback),
-including conversations started by `agy --print`. Pi exposes
+including conversations started by `agy --print`; a resumed session runs on
+the pool account it lives on, and continues on another account in a fresh
+conversation when that one has no room. Pi exposes
 `--session` for a known session id, but the wrapper does not scrape logs to
 capture new Pi session ids. Fresh Z.AI calls use `--no-session`.
 

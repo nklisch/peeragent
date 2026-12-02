@@ -121,7 +121,12 @@ Gemini defaults to `gemini-4-neon` at `high` effort and accepts only three model
 An Antigravity quota stop ("Individual quota reached ... Resets in 131h5m8s",
 or for Opus "Third-party quota reached ...") ends the job as `usage_limited`,
 with `metadata.usage_resets_at` set to the reset time (one hour on when agy
-names none).
+names none). With an account pool (`peeragent agy-pool status`), a job that
+meets one account's quota continues on the next account by itself, and
+`metadata.account` names the account that served it. It ends `usage_limited`
+only when every account is spent for that model (`metadata.usage_scope:
+"pool"`, `usage_resets_at` the first account's return). `--account NAME` pins
+a job to one account (`usage_scope: "account"` when it has no room).
 
 No other Gemini models are accepted. `agy` runs as its ACP server (`agy acp`,
 1.5.15 or later) with the prompt over stdin, so session IDs and live progress
@@ -251,11 +256,14 @@ Put `--` before literal task text starting with a dash.
 - `status: capacity_exhausted` — preserve `metadata.agent_session` for resume
   (or use `--retry-capacity N` for async Codex).
 - `status: usage_limited` — surface `summary` and `failure_reason`; never
-  auto-retried. Wait for quota reset before resuming manually.
+  auto-retried. Wait for quota reset before resuming manually. A Gemini
+  `usage_scope: "account"` stop (a pinned job) needs no wait: start a fresh
+  job without `--account`.
 - `status: output_limit` — preserve session and resume command (async Codex
   with `--retry-capacity` gets one automatic continuation).
 - `status: auth_required` — refresh target login and resume with
-  `metadata.agent_session`.
+  `metadata.agent_session`. For Gemini pool accounts the summary names them;
+  tell the user to run `peeragent agy-pool login NAME`.
 - `status: interrupted` — preserve session for manual resume; no auto-retry.
 - `status: running` — keep monitoring until terminal before concluding.
 - `status: cancelled` — report cleanly after `--cancel`.
@@ -274,6 +282,8 @@ Do not claim success unless the wrapper reports `success`.
   only for intentional overlap).
 - `--async`, `--retry-capacity <N>`, `--capacity-backoff <duration>` — async
   execution and Codex capacity recovery.
+- `--account <name>` — Gemini only: run on that Antigravity pool account and
+  no other.
 - `--cwd <path>`, `--prompt-file <path>`, `--profile <name>`, `--full-access`,
   `--keep-terminal-env`, `--no-preamble`, `--worktree` (reserved),
   `--json` / `--text`.

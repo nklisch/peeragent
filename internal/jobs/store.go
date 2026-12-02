@@ -60,6 +60,8 @@ type Job struct {
 	LogPath              string        `json:"log_path"`
 	ResultPath           string        `json:"result_path"`
 	PromptPath           string        `json:"prompt_path"`
+	// Account is the pool account the job's latest attempt runs on.
+	Account string `json:"account,omitempty"`
 }
 
 // A pointer distinguishes an absent legacy marker from an explicitly disabled
@@ -84,6 +86,10 @@ type ExecSpec struct {
 	JSON            bool          `json:"json"`
 	FullAccess      bool          `json:"full_access,omitempty"`
 	Worktree        bool          `json:"worktree,omitempty"`
+	// Account pins a Gemini job to one pool account; ResumeAccount is the
+	// account the resumed session lives on, found at launch.
+	Account       string `json:"account,omitempty"`
+	ResumeAccount string `json:"resume_account,omitempty"`
 }
 
 type Store struct {
@@ -290,6 +296,9 @@ func (s Store) WithJobLock(id string, fn func() error) error {
 	}
 	return withFileLock(filepath.Join(dir, "lock"), fn)
 }
+
+// WithFileLock runs fn holding the lock at lockPath, as job locks are held.
+func WithFileLock(lockPath string, fn func() error) error { return withFileLock(lockPath, fn) }
 
 func withFileLock(lockPath string, fn func() error) error {
 	// The guard inode stays in place: unlinking a kernel-locked inode would

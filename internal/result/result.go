@@ -3,6 +3,7 @@ package result
 import (
 	"time"
 
+	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/heavy"
 	"github.com/nklisch/peeragent/internal/jobs"
 )
@@ -83,4 +84,12 @@ type Metadata struct {
 	// AgentLogPath is the target's own log of the attempt that produced this
 	// result (Antigravity's ACP server log), kept in the job folder.
 	AgentLogPath string `json:"agent_log_path,omitempty"`
+	// UsageScope is set on a stop the Antigravity account pool decided:
+	// "pool" when no account in it has room for the model, "account" for a
+	// job pinned with --account.
+	UsageScope string `json:"usage_scope,omitempty"`
+	// Account is the pool account that served the job's last attempt, and
+	// Attempts each attempt across the pool's accounts.
+	Account  string                    `json:"account,omitempty"`
+	Attempts []executil.AccountAttempt `json:"attempts,omitempty"`
 }

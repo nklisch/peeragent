@@ -36,6 +36,13 @@ type Result struct {
 	// AgentLogPath is the target's own log for this attempt, when the
 	// adapter asked the target to write one into the job folder.
 	AgentLogPath string
+	// Account is the pool account that served the job's last attempt;
+	// Attempts lists every attempt across the pool's accounts.
+	Account  string
+	Attempts []AccountAttempt
+	// UsageScope is set on a stop the account pool decided: "pool" when no
+	// account in the pool has room, "account" for a job pinned to one.
+	UsageScope string
 }
 
 type Runner interface {

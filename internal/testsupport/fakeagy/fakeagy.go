@@ -6,7 +6,9 @@ package fakeagy
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -42,16 +44,32 @@ type Script struct {
 	Log string `json:"log,omitempty"`
 	// NoModelChoice offers no model option, as agy does offline.
 	NoModelChoice bool `json:"no_model_choice,omitempty"`
+	// ByAccount replaces the script for an agy started with --gemini-dir
+	// naming a folder of that base name: one pool account each.
+	ByAccount map[string]Script `json:"by_account,omitempty"`
+	// LoginCode is the code `--login` waits for; RequireSignIn answers
+	// session/new with -32000 until a --login on the folder succeeded.
+	LoginCode     string `json:"login_code,omitempty"`
+	RequireSignIn bool   `json:"require_sign_in,omitempty"`
 }
+
+// LoginLink is the link the fake's --login prints.
+const LoginLink = "https://accounts.google.com/o/oauth2/auth?client_id=fake&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s"
+
+// tokenFile is what a successful fake sign-in writes beneath the folder.
+const tokenFile = "antigravity-acp/antigravity-oauth-token"
 
 // Entry is one line of the record: the process start (PID, Args, JobID), or
 // one message it was sent.
 type Entry struct {
-	PID    int             `json:"pid,omitempty"`
-	Args   []string        `json:"args,omitempty"`
-	JobID  string          `json:"job_id,omitempty"`
-	Method string          `json:"method,omitempty"`
-	Params json.RawMessage `json:"params,omitempty"`
+	PID   int      `json:"pid,omitempty"`
+	Args  []string `json:"args,omitempty"`
+	JobID string   `json:"job_id,omitempty"`
+	// SSHConnection and Display are the start's environment.
+	SSHConnection string          `json:"ssh_connection,omitempty"`
+	Display       string          `json:"display,omitempty"`
+	Method        string          `json:"method,omitempty"`
+	Params        json.RawMessage `json:"params,omitempty"`
 }
 
 // Text is an agent_message_chunk update.
@@ -108,8 +126,29 @@ func Main() {
 	Serve(script)
 }
 
+// GeminiDir is the --gemini-dir an agy start was given.
+func GeminiDir(args []string) string {
+	for i, arg := range args {
+		if arg == "--gemini-dir" && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
 // Serve answers ACP on stdin and stdout until stdin closes.
 func Serve(script Script) {
+	dir := GeminiDir(os.Args)
+	if override, ok := script.ByAccount[filepath.Base(dir)]; ok && dir != "" {
+		override.LoginCode, override.RequireSignIn = script.LoginCode, script.RequireSignIn
+		script = override
+	}
+	for _, arg := range os.Args {
+		if arg == "--login" {
+			login(script, dir)
+			return
+		}
+	}
 	if script.Version == "" {
 		script.Version = "1.5.21"
 	}
@@ -119,8 +158,8 @@ func Serve(script Script) {
 	if script.StopReason == "" {
 		script.StopReason = "end_turn"
 	}
-	s := &server{script: script, out: bufio.NewWriter(os.Stdout), current: map[string]string{"model": "gemini-4-neon", "thought_level": "high", "mode": "default"}}
-	s.record(Entry{PID: os.Getpid(), Args: os.Args[1:], JobID: os.Getenv("PEERAGENT_JOB_ID")})
+	s := &server{script: script, dir: dir, out: bufio.NewWriter(os.Stdout), current: map[string]string{"model": "gemini-4-neon", "thought_level": "high", "mode": "default"}}
+	s.record(startEntry())
 	for i, arg := range os.Args {
 		if arg == "--log-file" && i+1 < len(os.Args) && script.Log != "" {
 			_ = os.WriteFile(os.Args[i+1], []byte(script.Log), 0o600)
@@ -142,7 +181,34 @@ func Serve(script Script) {
 	}
 }
 
+func startEntry() Entry {
+	return Entry{PID: os.Getpid(), Args: os.Args[1:], JobID: os.Getenv("PEERAGENT_JOB_ID"), SSHConnection: os.Getenv("SSH_CONNECTION"), Display: os.Getenv("DISPLAY")}
+}
+
+// login is `agy acp --login`: it prints Google's link, waits for the code on
+// stdin, and keeps a sign-in in the folder when the code is right.
+func login(script Script, dir string) {
+	(&server{}).record(startEntry())
+	fmt.Println("Please visit the following URL to authorize the application:")
+	fmt.Println()
+	fmt.Println(LoginLink)
+	fmt.Println()
+	fmt.Print("Enter the authorization code: ")
+	code, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	code = strings.TrimSpace(code)
+	if code == "" || script.LoginCode != "" && code != script.LoginCode {
+		fmt.Fprintln(os.Stderr, "Failed to authenticate: invalid authorization code")
+		os.Exit(1)
+	}
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(tokenFile)), []byte("fake sign-in"), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println("Authentication successful.")
+}
+
 type server struct {
+	dir     string
 	script  Script
 	out     *bufio.Writer
 	mu      sync.Mutex
@@ -224,6 +290,12 @@ func (s *server) handle(id json.RawMessage, method string, params json.RawMessag
 		s.answer(id, map[string]any{"protocolVersion": 1, "agentInfo": map[string]any{"name": "Antigravity ACP Server", "version": s.script.Version},
 			"agentCapabilities": map[string]any{"loadSession": true, "sessionCapabilities": map[string]any{"resume": map[string]any{}, "load": map[string]any{}}}}, nil)
 	case "session/new":
+		if s.script.RequireSignIn {
+			if _, err := os.Stat(filepath.Join(s.dir, filepath.FromSlash(tokenFile))); err != nil {
+				s.answer(id, nil, &RPCError{Code: -32000, Message: "Authentication required"})
+				return
+			}
+		}
 		if s.script.NewError != nil {
 			s.answer(id, nil, s.script.NewError)
 			return

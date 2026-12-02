@@ -1,0 +1,271 @@
+package agypool
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/gemini"
+)
+
+// Request is one attempt asking for an account.
+type Request struct {
+	Model string
+	Tried []string
+	// Prefer is taken first while it is a candidate (a resumed session's
+	// account); Only pins the attempt to one account.
+	Prefer string
+	Only   string
+}
+
+// How a decision was reached.
+const (
+	ReasonActive  = "active"  // the group's active account
+	ReasonNext    = "next"    // the group moved to the next account
+	ReasonResumed = "resumed" // the resumed session's own account
+	ReasonPinned  = "pinned"  // --account
+)
+
+// Decision is the account an attempt takes, or the pool's refusal.
+type Decision struct {
+	Account string
+	Reason  string
+	// From is the group's active account before a move to the next.
+	From    string
+	Refusal *gemini.Refusal
+}
+
+// Choose picks the account for an attempt on req.Model.
+//
+// Candidates are enabled, automatic, signed in, not cooling, not holding the
+// model's quota group, and not yet tried by this job. The group's active
+// account is kept while it is a candidate, however many jobs run on it;
+// otherwise the next account is the candidate whose known reset for the group
+// is soonest (unknown last), then lower priority, then least recently used,
+// then name. A pinned attempt takes only its account, automatic or not.
+func Choose(cfg Config, st State, req Request, now time.Time) Decision {
+	group := gemini.QuotaGroup(req.Model)
+	tried := map[string]bool{}
+	for _, name := range req.Tried {
+		tried[name] = true
+	}
+	available := func(account Account) bool {
+		return !tried[account.Name] && st.account(account.Name).available(group, now)
+	}
+	if req.Only != "" {
+		account, ok := cfg.find(req.Only)
+		switch {
+		case !ok:
+			return refuse(gemini.KindFailed, fmt.Sprintf("the account pool has no account named %s; `peeragent agy-pool status` lists them", req.Only), gemini.ScopeAccount)
+		case !account.Enabled:
+			return refuse(gemini.KindFailed, fmt.Sprintf("account %s is disabled; enable it with `peeragent agy-pool enable %s`", req.Only, req.Only), gemini.ScopeAccount)
+		case available(account):
+			return Decision{Account: account.Name, Reason: ReasonPinned}
+		}
+		return Decision{Refusal: refusal(st, []Account{account}, group, now, gemini.ScopeAccount)}
+	}
+
+	var scope, candidates []Account
+	for _, account := range cfg.Accounts {
+		if account.Enabled && account.Automatic {
+			scope = append(scope, account)
+			if available(account) {
+				candidates = append(candidates, account)
+			}
+		}
+	}
+	if len(scope) == 0 {
+		return refuse(gemini.KindFailed, "the account pool has no enabled automatic account; enable one with `peeragent agy-pool enable NAME`, or pin a job with --account NAME", gemini.ScopePool)
+	}
+	if len(candidates) == 0 {
+		return Decision{Refusal: refusal(st, scope, group, now, gemini.ScopePool)}
+	}
+	active := st.Active[group]
+	for _, want := range []struct{ name, reason string }{{req.Prefer, ReasonResumed}, {active, ReasonActive}} {
+		if want.name == "" {
+			continue
+		}
+		for _, account := range candidates {
+			if account.Name == want.name {
+				return Decision{Account: account.Name, Reason: want.reason}
+			}
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b Account) int { return compareNext(st, group, a, b, now) })
+	return Decision{Account: candidates[0].Name, Reason: ReasonNext, From: active}
+}
+
+func (a AccountState) available(group string, now time.Time) bool {
+	return !a.signInBlocked() && !a.cooling(now) && !a.held(group, now)
+}
+
+// compareNext orders the accounts a group can move to.
+func compareNext(st State, group string, a, b Account, now time.Time) int {
+	ra, knownA := NextReset(st.account(a.Name).Groups[group].Resets, now)
+	rb, knownB := NextReset(st.account(b.Name).Groups[group].Resets, now)
+	switch {
+	case knownA != knownB:
+		if knownA {
+			return -1
+		}
+		return 1
+	case knownA && !ra.Equal(rb):
+		return ra.Compare(rb)
+	case a.Priority != b.Priority:
+		return a.Priority - b.Priority
+	}
+	if c := st.account(a.Name).LastUsedAt.Compare(st.account(b.Name).LastUsedAt); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Name, b.Name)
+}
+
+// NextReset is the soonest reset still ahead that the pool knows for one
+// account and group. A told reset ahead of now is known; once it has passed,
+// the next is carried forward by the window's period, which the last two
+// resets show when they are at least as far apart as the later one was told
+// ahead (a reset lies within one period of the moment it is told). One told
+// reset that has passed, or two that show no period, leave it unknown.
+func NextReset(resets []Reset, now time.Time) (time.Time, bool) {
+	if len(resets) == 0 {
+		return time.Time{}, false
+	}
+	last := resets[len(resets)-1]
+	if last.At.After(now) {
+		return last.At, true
+	}
+	if len(resets) < 2 {
+		return time.Time{}, false
+	}
+	period := last.At.Sub(resets[len(resets)-2].At)
+	if period <= 0 || period < last.At.Sub(last.Told) {
+		return time.Time{}, false
+	}
+	periods := now.Sub(last.At)/period + 1
+	return last.At.Add(periods * period), true
+}
+
+func refuse(kind gemini.Kind, message, scope string) Decision {
+	return Decision{Refusal: &gemini.Refusal{Kind: kind, Message: message, Scope: scope}}
+}
+
+// refusal says why none of accounts can take the group: every one is spent
+// (usage limited, until the first returns); or every one not spent needs
+// signing in (auth required); or what stands in the way is cooldowns, or that
+// this job already tried them (capacity).
+func refusal(st State, accounts []Account, group string, now time.Time, scope string) *gemini.Refusal {
+	var spent, signIn, rest []Account
+	for _, account := range accounts {
+		state := st.account(account.Name)
+		switch {
+		case state.held(group, now):
+			spent = append(spent, account)
+		case state.signInBlocked():
+			signIn = append(signIn, account)
+		default:
+			rest = append(rest, account)
+		}
+	}
+	pinned := scope == gemini.ScopeAccount
+	if len(signIn) == 0 && len(rest) == 0 {
+		at, first := firstBack(st, spent, group, now)
+		message := fmt.Sprintf("every account in the pool is spent for %s; the first back is %s at %s", GroupLabel(group), first, at.Format(time.RFC3339))
+		if pinned {
+			message = fmt.Sprintf("account %s is spent for %s until %s", first, GroupLabel(group), at.Format(time.RFC3339))
+		}
+		if stop := st.account(first).Groups[group].Stop; stop != "" {
+			message += " (" + stop + ")"
+		}
+		return &gemini.Refusal{Kind: gemini.KindQuota, Message: message, ResetsAt: at, Scope: scope}
+	}
+	if len(rest) == 0 {
+		var steps []string
+		for _, account := range signIn {
+			step := fmt.Sprintf("`peeragent agy-pool login %s`", account.Name)
+			if v := st.account(account.Name).NeedsVerification; v != nil && v.URL != "" {
+				step += fmt.Sprintf(" (Google asks to verify %s at %s)", account.Name, v.URL)
+			}
+			steps = append(steps, step)
+		}
+		message := fmt.Sprintf("Antigravity account %s needs signing in again: run %s", names(signIn), strings.Join(steps, ", "))
+		if len(spent) > 0 {
+			message += fmt.Sprintf("; %s spent for %s", names(spent), GroupLabel(group))
+		}
+		return &gemini.Refusal{Kind: gemini.KindSignIn, Message: message, Scope: scope}
+	}
+	var until time.Time
+	var cooling []string
+	for _, account := range rest {
+		state := st.account(account.Name)
+		if state.cooling(now) {
+			cooling = append(cooling, account.Name)
+			if until.IsZero() || state.CooldownUntil.Before(until) {
+				until = state.CooldownUntil
+			}
+		}
+	}
+	message := fmt.Sprintf("the accounts with room for %s were already tried in this job (%s); start it again", GroupLabel(group), names(rest))
+	if len(cooling) > 0 {
+		message = fmt.Sprintf("Antigravity is turning away %s for a while, until %s", strings.Join(cooling, ", "), until.Format(time.RFC3339))
+	}
+	if len(signIn) > 0 {
+		message += fmt.Sprintf("; %s needs signing in (`peeragent agy-pool login %s`)", names(signIn), signIn[0].Name)
+	}
+	return &gemini.Refusal{Kind: gemini.KindBusy, Message: message, ResetsAt: until, Scope: scope}
+}
+
+// firstBack is the earliest time an account takes the group again: the later
+// of its hold and its cooldown, minimised over the accounts. Accounts that
+// also need signing in count only when every one does.
+func firstBack(st State, accounts []Account, group string, now time.Time) (time.Time, string) {
+	var at time.Time
+	var first string
+	for _, wantSignedIn := range []bool{true, false} {
+		for _, account := range accounts {
+			state := st.account(account.Name)
+			if wantSignedIn && state.signInBlocked() {
+				continue
+			}
+			back := state.Groups[group].HeldUntil
+			if state.CooldownUntil.After(back) {
+				back = state.CooldownUntil
+			}
+			if first == "" || back.Before(at) {
+				at, first = back, account.Name
+			}
+		}
+		if first != "" {
+			break
+		}
+	}
+	return at.UTC(), first
+}
+
+func names(accounts []Account) string {
+	var out []string
+	for _, account := range accounts {
+		out = append(out, account.Name)
+	}
+	return strings.Join(out, ", ")
+}
+
+// Take applies a decision: a move to the next account makes it the group's
+// active account, and the account chosen is marked used. Pinned and resumed
+// attempts leave the group's active account where it is.
+func Take(st State, model string, decision Decision, job string, now time.Time) (State, []Event) {
+	if decision.Account == "" {
+		return st, nil
+	}
+	st = st.clone()
+	group := gemini.QuotaGroup(model)
+	account := st.account(decision.Account)
+	account.LastUsedAt = now
+	st.Accounts[decision.Account] = account
+	var events []Event
+	if decision.Reason == ReasonNext {
+		st.Active[group] = decision.Account
+		events = append(events, Event{At: now, Kind: EventActive, Account: decision.Account, From: decision.From, Group: group, Model: model, Job: job})
+	}
+	return st, events
+}

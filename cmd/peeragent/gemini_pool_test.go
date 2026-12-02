@@ -1,0 +1,322 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/gemini"
+	"github.com/nklisch/peeragent/internal/jobs"
+	"github.com/nklisch/peeragent/internal/result"
+	"github.com/nklisch/peeragent/internal/testsupport/fakeagy"
+)
+
+const (
+	poolSSH   = "127.0.0.1 0 127.0.0.1 0"
+	neonQuota = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h0m0s."
+	poolTask  = "a task for the pool"
+)
+
+// poolEnvironment is the fake agy with a pool of throwaway accounts, each a
+// folder of its own, in priority order.
+func poolEnvironment(t *testing.T, script fakeagy.Script, names ...string) (string, string, agypool.Store) {
+	t.Helper()
+	cwd, record := fakeAgyEnvironment(t, script)
+	t.Setenv("SSH_CONNECTION", "")
+	store := agypool.Store{Root: filepath.Join(cwd, "agy-pool")}
+	t.Setenv(agypool.RootEnv, store.Root)
+	for i, name := range names {
+		if err := store.Prepare(name); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Update(time.Now(), func(cfg *agypool.Config, _ *agypool.State) ([]agypool.Event, error) {
+			cfg.Accounts = append(cfg.Accounts, agypool.Account{Name: name, Priority: i, Enabled: true, Automatic: true})
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cwd, record, store
+}
+
+// starts are the fake agy processes a test started, with the prompt each was sent.
+type start struct {
+	account, ssh, prompt, resumed string
+}
+
+func starts(t *testing.T, record string) []start {
+	t.Helper()
+	if _, err := os.Stat(record); os.IsNotExist(err) {
+		return nil
+	}
+	var out []start
+	for _, entry := range fakeagy.Read(t, record) {
+		switch {
+		case entry.PID != 0:
+			out = append(out, start{account: filepath.Base(fakeagy.GeminiDir(entry.Args)), ssh: entry.SSHConnection})
+		case entry.Method == "session/prompt" && len(out) > 0:
+			var params struct {
+				Prompt []struct{ Text string } `json:"prompt"`
+			}
+			_ = json.Unmarshal(entry.Params, &params)
+			out[len(out)-1].prompt = params.Prompt[0].Text
+		case entry.Method == "session/resume" && len(out) > 0:
+			var params struct{ SessionID string }
+			_ = json.Unmarshal(entry.Params, &params)
+			out[len(out)-1].resumed = params.SessionID
+		}
+	}
+	return out
+}
+
+func holdAll(t *testing.T, store agypool.Store, holds map[string]time.Duration) {
+	t.Helper()
+	now := time.Now().UTC()
+	if err := store.Update(now, func(_ *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
+		for name, d := range holds {
+			*st, _ = agypool.Observe(*st, name, "gemini-4-neon", gemini.Outcome{Kind: gemini.KindQuota, ResetsAt: now.Add(d), QuotaGroup: gemini.QuotaGroupGemini}, "", now)
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPooledJobMovesOnWhenAnAccountIsSpent(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		spent        fakeagy.Script
+		continuation bool
+	}{
+		{"before work: the same prompt", fakeagy.Script{SessionID: "sess-a", StopReason: "refusal", Reply: neonQuota}, false},
+		{"after a tool call: a fresh conversation that continues", fakeagy.Script{SessionID: "sess-a", Updates: []map[string]any{
+			fakeagy.Text("Reading."), fakeagy.Tool("Read file"),
+		}, Reply: neonQuota}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd, record, store := poolEnvironment(t, fakeagy.Script{ByAccount: map[string]fakeagy.Script{
+				"a": tc.spent,
+				"b": {SessionID: "sess-b", Reply: "Done on b."},
+			}}, "a", "b", "c")
+			res := geminiJob(t, cwd, poolTask)
+			if res.Status != result.StatusSuccess || finalMessage(res) != "Done on b." || res.Metadata.Account != "b" || res.Metadata.AgentSession != "sess-b" {
+				t.Fatalf("status=%s final=%q account=%q session=%q summary=%q", res.Status, finalMessage(res), res.Metadata.Account, res.Metadata.AgentSession, res.Summary)
+			}
+			if got := res.Metadata.Attempts; len(got) != 2 || got[0].Account != "a" || got[0].Outcome != "quota" || got[0].AgentSession != "sess-a" || got[1].Account != "b" || got[1].Outcome != "success" {
+				t.Fatalf("attempts %+v", got)
+			}
+			seen := starts(t, record)
+			if len(seen) != 2 || seen[0].account != "a" || seen[1].account != "b" {
+				t.Fatalf("starts %+v", seen)
+			}
+			for _, s := range seen {
+				if s.ssh != poolSSH {
+					t.Fatalf("a pool start without SSH_CONNECTION: %+v", s)
+				}
+			}
+			if !strings.Contains(seen[0].prompt, poolTask) || strings.Contains(seen[0].prompt, "earlier conversation") {
+				t.Fatalf("first prompt %q", seen[0].prompt)
+			}
+			continued := strings.Contains(seen[1].prompt, "earlier conversation on another Antigravity account")
+			if continued != tc.continuation || !strings.Contains(seen[1].prompt, poolTask) || !tc.continuation && seen[1].prompt != seen[0].prompt {
+				t.Fatalf("second prompt (continuation %v): %q", tc.continuation, seen[1].prompt)
+			}
+			job, err := jobs.NewStore(cwd).Load(res.Metadata.JobID)
+			if err != nil || job.Account != "b" {
+				t.Fatalf("job account %q %v", job.Account, err)
+			}
+			_, st, err := store.Load()
+			if err != nil || st.Active[gemini.QuotaGroupGemini] != "b" || !st.Accounts["a"].Groups[gemini.QuotaGroupGemini].HeldUntil.After(time.Now().Add(3*time.Hour)) {
+				t.Fatalf("state %+v %v", st, err)
+			}
+		})
+	}
+}
+
+func TestEverySpentAccountStopsTheJobWithTheFirstReturn(t *testing.T) {
+	cwd, record, store := poolEnvironment(t, fakeagy.Script{Reply: "never"}, "a", "b")
+	holdAll(t, store, map[string]time.Duration{"a": 2 * time.Hour, "b": time.Hour})
+	res := geminiJob(t, cwd, "work")
+	at := res.Metadata.UsageResetsAt
+	if res.Status != result.StatusUsageLimited || res.Metadata.UsageScope != "pool" || at == nil || at.Sub(time.Now().Add(time.Hour)).Abs() > time.Minute {
+		t.Fatalf("status=%s scope=%q resets=%v summary=%q", res.Status, res.Metadata.UsageScope, at, res.Summary)
+	}
+	if seen := starts(t, record); len(seen) != 0 {
+		t.Fatalf("agy started: %+v", seen)
+	}
+	// Control: pinned to a spent account, the scope is that account and its own return.
+	pinned := geminiJob(t, cwd, "--account", "a", "work")
+	if pinned.Status != result.StatusUsageLimited || pinned.Metadata.UsageScope != "account" || pinned.Metadata.UsageResetsAt == nil || pinned.Metadata.UsageResetsAt.Sub(time.Now().Add(2*time.Hour)).Abs() > time.Minute {
+		t.Fatalf("pinned: status=%s scope=%q resets=%v", pinned.Status, pinned.Metadata.UsageScope, pinned.Metadata.UsageResetsAt)
+	}
+	var status agypool.Status
+	out := poolCLI(t, cwd, "", "status", "--json")
+	if err := json.Unmarshal(out, &status); err != nil || status.Groups[0].Spent != 2 || status.Groups[0].FirstBack.IsZero() {
+		t.Fatalf("status %s %v", out, err)
+	}
+}
+
+func TestAResumeGoesToItsSessionsAccountAndContinuesElsewhereWhenSpent(t *testing.T) {
+	cwd, record, store := poolEnvironment(t, fakeagy.Script{ByAccount: map[string]fakeagy.Script{
+		"a": {SessionID: "sess-a", Reply: "on a"},
+		"b": {SessionID: "sess-b", Reply: "on b"},
+	}}, "a", "b")
+	first := geminiJob(t, cwd, "--account", "b", "start")
+	if first.Metadata.Account != "b" || first.Metadata.AgentSession != "sess-b" {
+		t.Fatalf("first %+v", first.Metadata)
+	}
+	resumed := geminiJob(t, cwd, "--resume", "sess-b", "go on")
+	if resumed.Status != result.StatusSuccess || resumed.Metadata.Account != "b" {
+		t.Fatalf("resumed on %q: %s %q", resumed.Metadata.Account, resumed.Status, resumed.Summary)
+	}
+	seen := starts(t, record)
+	if last := seen[len(seen)-1]; last.account != "b" || last.resumed != "sess-b" {
+		t.Fatalf("resume start %+v", last)
+	}
+
+	holdAll(t, store, map[string]time.Duration{"b": time.Hour})
+	moved := geminiJob(t, cwd, "--resume", "sess-b", "go on")
+	if moved.Status != result.StatusSuccess || moved.Metadata.Account != "a" || moved.Metadata.AgentSession != "sess-a" {
+		t.Fatalf("moved: %s on %q session %q", moved.Status, moved.Metadata.Account, moved.Metadata.AgentSession)
+	}
+	seen = starts(t, record)
+	last := seen[len(seen)-1]
+	if last.account != "a" || last.resumed != "" || !strings.Contains(last.prompt, "go on") || !strings.Contains(last.prompt, "earlier conversation") {
+		t.Fatalf("moved start %+v", last)
+	}
+}
+
+func TestJobsStartedTogetherShareTheActiveAccount(t *testing.T) {
+	cwd, _, store := poolEnvironment(t, fakeagy.Script{Reply: "done"}, "a", "b", "c")
+	var wg sync.WaitGroup
+	ids := make([]string, 3)
+	for i := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cmd := exec.Command(os.Args[0], "--async", "--agent", "gemini", "work")
+			cmd.Dir = cwd
+			out, err := cmd.Output()
+			var res result.Result
+			if err != nil || json.Unmarshal(out, &res) != nil {
+				t.Errorf("launch: %v %s", err, out)
+				return
+			}
+			ids[i] = res.Metadata.JobID
+		}()
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id == "" {
+			t.FailNow()
+		}
+		res := cliResult(t, cwd, "--wait", id)
+		if res.Status != result.StatusSuccess || res.Metadata.Account != "a" {
+			t.Fatalf("job %s: %s on %q", id, res.Status, res.Metadata.Account)
+		}
+	}
+	events, err := store.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moves int
+	for _, event := range events {
+		if event.Kind == agypool.EventActive {
+			moves++
+		}
+	}
+	if moves != 1 {
+		t.Fatalf("the group moved %d times: %+v", moves, events)
+	}
+}
+
+func TestOnlyPoolStartsCarrySSHConnection(t *testing.T) {
+	cwd, record := fakeAgyEnvironment(t, fakeagy.Script{Reply: "done"})
+	t.Setenv("SSH_CONNECTION", "")
+	if res := geminiJob(t, cwd, "work"); res.Status != result.StatusSuccess || res.Metadata.Account != "" {
+		t.Fatalf("no pool: %s on %q", res.Status, res.Metadata.Account)
+	}
+	seen := starts(t, record)
+	if len(seen) != 1 || seen[0].ssh != "" || seen[0].account != "." {
+		t.Fatalf("a start with no pool: %+v", seen)
+	}
+}
+
+// poolCLI runs `peeragent agy-pool ...` with stdin and returns its output.
+func poolCLI(t *testing.T, cwd, stdin string, args ...string) []byte {
+	t.Helper()
+	out, err := poolCommand(cwd, stdin, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("agy-pool %q: %v\n%s", args, err, out)
+	}
+	return out
+}
+
+func poolCommand(cwd, stdin string, args ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], append([]string{"agy-pool"}, args...)...)
+	cmd.Dir = cwd
+	cmd.Stdin = strings.NewReader(stdin)
+	return cmd
+}
+
+func TestAddSignsAnAccountInWithTheCodeTypedAndTestsIt(t *testing.T) {
+	cwd, record, store := poolEnvironment(t, fakeagy.Script{LoginCode: "4/right-code", RequireSignIn: true})
+	t.Setenv("DISPLAY", ":0")
+	out := poolCLI(t, cwd, "4/right-code\n", "add", "main", "--no-browser")
+	if !strings.Contains(string(out), fakeagy.LoginLink) || !strings.Contains(string(out), "main works") {
+		t.Fatalf("output:\n%s", out)
+	}
+	cfg, st, err := store.Load()
+	if err != nil || !cfg.Has("main") || !cfg.Accounts[0].Automatic || !st.Accounts["main"].NeedsSignIn.IsZero() {
+		t.Fatalf("pool %+v state %+v %v", cfg, st, err)
+	}
+	entries := fakeagy.Read(t, record)
+	login := entries[0]
+	if !strings.Contains(strings.Join(login.Args, " "), "--login") || login.SSHConnection != poolSSH || login.Display != "" ||
+		fakeagy.GeminiDir(login.Args) != store.AccountDir("main") {
+		t.Fatalf("sign-in start %+v", login)
+	}
+	if got := methods(entries); strings.Join(got, ",") != "initialize,session/new" {
+		t.Fatalf("test sent %v", got)
+	}
+	if probe := entries[1]; probe.PID == 0 || probe.SSHConnection != poolSSH || fakeagy.GeminiDir(probe.Args) != store.AccountDir("main") {
+		t.Fatalf("test start %+v", probe)
+	}
+
+	// Control: a wrong code leaves the account waiting for sign-in.
+	failed := poolCommand(cwd, "4/wrong\n", "add", "spare", "--no-browser")
+	if out, err := failed.CombinedOutput(); err == nil || !strings.Contains(string(out), "peeragent agy-pool login spare") {
+		t.Fatalf("wrong code: %v\n%s", err, out)
+	}
+	var status agypool.Status
+	if err := json.Unmarshal(poolCLI(t, cwd, "", "status", "--json"), &status); err != nil || status.Accounts[1].SignIn != "needs_sign_in" || status.Accounts[0].SignIn != "signed_in" {
+		t.Fatalf("status %+v %v", status.Accounts, err)
+	}
+	poolCLI(t, cwd, "4/right-code\n", "login", "spare", "--no-browser")
+	if _, st, _ := store.Load(); !st.Accounts["spare"].NeedsSignIn.IsZero() {
+		t.Fatalf("login left spare waiting: %+v", st.Accounts["spare"])
+	}
+}
+
+func TestRemoveAsksForYesAndDeletesTheFolder(t *testing.T) {
+	cwd, _, store := poolEnvironment(t, fakeagy.Script{}, "a")
+	if out, err := poolCommand(cwd, "", "remove", "a").CombinedOutput(); err == nil || !strings.Contains(string(out), "--yes") {
+		t.Fatalf("remove without --yes: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(store.AccountDir("a")); err != nil {
+		t.Fatalf("the folder went without --yes: %v", err)
+	}
+	poolCLI(t, cwd, "", "remove", "a", "--yes")
+	if cfg, _, _ := store.Load(); cfg.Has("a") {
+		t.Fatal("a is still in the pool")
+	}
+	if _, err := os.Stat(store.AccountDir("a")); !os.IsNotExist(err) {
+		t.Fatalf("the folder is still there: %v", err)
+	}
+}

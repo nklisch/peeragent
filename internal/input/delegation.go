@@ -27,6 +27,10 @@ type Delegation struct {
 	InheritEffort          bool
 	InheritModel           bool
 	Resume                 string
+	// Account pins a Gemini job to one pool account; ResumeAccount is the
+	// account a resumed session lives on, found at launch.
+	Account       string
+	ResumeAccount string
 }
 
 // NormalizeDelegation applies boundary defaults and validation for direct and
@@ -72,6 +76,15 @@ func NormalizeDelegation(raw Delegation, getwd func() (string, error)) (Delegati
 		return Delegation{}, err
 	}
 	raw.Profile = strings.TrimSpace(raw.Profile)
+	raw.Account = strings.TrimSpace(raw.Account)
+	if raw.Account != "" {
+		if raw.Agent != "gemini" {
+			return Delegation{}, errors.New("--account selects an Antigravity pool account and needs --agent gemini; --profile is Codex's")
+		}
+		if !accountName.MatchString(raw.Account) {
+			return Delegation{}, fmt.Errorf("--account %q is not an account name; `peeragent agy-pool status` lists them", raw.Account)
+		}
+	}
 	return raw, nil
 }
 
