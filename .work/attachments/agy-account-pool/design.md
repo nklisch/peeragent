@@ -200,8 +200,8 @@ uses by default, so they resume through the new runner.
 
 ## Commands
 
-- `peeragent agy-pool add NAME [--priority N] [--manual] [--no-browser]`: makes the folder,
-  registers it, signs it in. `login NAME`: signs in again and clears `needs_sign_in`/`needs_verification`.
+- `peeragent agy-pool add [NAME] [--priority N] [--manual] [--no-browser]`: makes the folder,
+  signs it in, and registers it under NAME or, without one, the email agy reports. `login NAME`: signs in again and clears `needs_sign_in`/`needs_verification`.
 - Sign-in: `agy acp --gemini-dir DIR --app-data-dir antigravity-acp --login` with `SSH_CONNECTION`
   set and no display. agy prints a Google link (redirect `https://antigravity.google/oauth-callback`)
   and waits for the code that page shows. peeragent opens the link in the browser (or prints it),

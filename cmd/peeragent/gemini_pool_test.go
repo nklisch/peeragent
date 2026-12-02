@@ -265,6 +265,13 @@ func poolCommand(cwd, stdin string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// newFolders are sign-in folders an add left behind unnamed.
+func newFolders(t *testing.T, store agypool.Store) []string {
+	t.Helper()
+	matches, _ := filepath.Glob(filepath.Join(store.Root, "accounts", ".new-*"))
+	return matches
+}
+
 func TestAddSignsAnAccountInWithTheCodeTypedAndTestsIt(t *testing.T) {
 	cwd, record, store := poolEnvironment(t, fakeagy.Script{LoginCode: "4/right-code", RequireSignIn: true})
 	t.Setenv("DISPLAY", ":0")
@@ -276,31 +283,77 @@ func TestAddSignsAnAccountInWithTheCodeTypedAndTestsIt(t *testing.T) {
 	if err != nil || !cfg.Has("main") || !cfg.Accounts[0].Automatic || !st.Accounts["main"].NeedsSignIn.IsZero() {
 		t.Fatalf("pool %+v state %+v %v", cfg, st, err)
 	}
+	if _, err := os.Stat(filepath.Join(store.AccountDir("main"), "antigravity-acp", "antigravity-oauth-token")); err != nil || len(newFolders(t, store)) != 0 {
+		t.Fatalf("main's folder: %v; left behind %v", err, newFolders(t, store))
+	}
 	entries := fakeagy.Read(t, record)
 	login := entries[0]
 	if !strings.Contains(strings.Join(login.Args, " "), "--login") || login.SSHConnection != poolSSH || login.Display != "" ||
-		fakeagy.GeminiDir(login.Args) != store.AccountDir("main") {
+		!strings.HasPrefix(filepath.Base(fakeagy.GeminiDir(login.Args)), ".new-") {
 		t.Fatalf("sign-in start %+v", login)
 	}
 	if got := methods(entries); strings.Join(got, ",") != "initialize,session/new" {
 		t.Fatalf("test sent %v", got)
 	}
-	if probe := entries[1]; probe.PID == 0 || probe.SSHConnection != poolSSH || fakeagy.GeminiDir(probe.Args) != store.AccountDir("main") {
+	if probe := entries[1]; probe.PID == 0 || probe.SSHConnection != poolSSH || fakeagy.GeminiDir(probe.Args) != fakeagy.GeminiDir(login.Args) {
 		t.Fatalf("test start %+v", probe)
 	}
 
-	// Control: a wrong code leaves the account waiting for sign-in.
+	// Control: a wrong code adds nothing and leaves nothing behind.
 	failed := poolCommand(cwd, "4/wrong\n", "add", "spare", "--no-browser")
-	if out, err := failed.CombinedOutput(); err == nil || !strings.Contains(string(out), "peeragent agy-pool login spare") {
+	if out, err := failed.CombinedOutput(); err == nil || !strings.Contains(string(out), "nothing was added") {
 		t.Fatalf("wrong code: %v\n%s", err, out)
 	}
-	var status agypool.Status
-	if err := json.Unmarshal(poolCLI(t, cwd, "", "status", "--json"), &status); err != nil || status.Accounts[1].SignIn != "needs_sign_in" || status.Accounts[0].SignIn != "signed_in" {
-		t.Fatalf("status %+v %v", status.Accounts, err)
+	if cfg, _, _ := store.Load(); len(cfg.Accounts) != 1 || len(newFolders(t, store)) != 0 {
+		t.Fatalf("a failed add changed the pool: %+v, %v", cfg.Accounts, newFolders(t, store))
 	}
-	poolCLI(t, cwd, "4/right-code\n", "login", "spare", "--no-browser")
-	if _, st, _ := store.Load(); !st.Accounts["spare"].NeedsSignIn.IsZero() {
-		t.Fatalf("login left spare waiting: %+v", st.Accounts["spare"])
+	poolCLI(t, cwd, "4/right-code\n", "login", "main", "--no-browser")
+	if _, st, _ := store.Load(); !st.Accounts["main"].NeedsSignIn.IsZero() {
+		t.Fatalf("login left main waiting: %+v", st.Accounts["main"])
+	}
+}
+
+func TestAddNamesTheAccountByItsEmail(t *testing.T) {
+	cwd, _, store := poolEnvironment(t, fakeagy.Script{LoginEmail: "First.Last@example.com", Reply: "done"})
+	out := poolCLI(t, cwd, "4/code\n", "add", "--no-browser")
+	cfg, _, _ := store.Load()
+	if !strings.Contains(string(out), "Added first.last") || len(cfg.Accounts) != 1 || cfg.Accounts[0].Name != "first.last" || cfg.Accounts[0].Email != "first.last@example.com" {
+		t.Fatalf("pool %+v\n%s", cfg.Accounts, out)
+	}
+	if info, err := os.Stat(store.AccountDir("first.last")); err != nil || !info.IsDir() {
+		t.Fatalf("folder: %v", err)
+	}
+
+	// The same Google account again changes nothing.
+	out = poolCLI(t, cwd, "4/code\n", "add", "--no-browser")
+	if cfg, _, _ := store.Load(); !strings.Contains(string(out), "already in the pool as first.last; nothing changed") || len(cfg.Accounts) != 1 || len(newFolders(t, store)) != 0 {
+		t.Fatalf("second add: %+v %v\n%s", cfg.Accounts, newFolders(t, store), out)
+	}
+
+	// Another address with the same name before the @ is named in full.
+	fakeagy.Use(t, cwd, fakeagy.Script{LoginEmail: "first.last@other.org", Reply: "done"})
+	poolCLI(t, cwd, "4/code\n", "add", "--no-browser")
+	// Control: a sign-in that names no account falls back to account1.
+	fakeagy.Use(t, cwd, fakeagy.Script{Reply: "done"})
+	out = poolCLI(t, cwd, "4/code\n", "add", "--no-browser")
+	if !strings.Contains(string(out), "did not say which Google account") {
+		t.Fatalf("no email:\n%s", out)
+	}
+	cfg, _, _ = store.Load()
+	var names []string
+	for _, account := range cfg.Accounts {
+		names = append(names, account.Name)
+	}
+	if strings.Join(names, ",") != "first.last,first.last@other.org,account1" {
+		t.Fatalf("names %v", names)
+	}
+
+	// A job names the account and never its email.
+	cmd := exec.Command(os.Args[0], "--agent", "gemini", "--account", "first.last", "work")
+	cmd.Dir = cwd
+	raw, err := cmd.Output()
+	if err != nil || !strings.Contains(string(raw), `"account":"first.last"`) || strings.Contains(string(raw), "example.com") {
+		t.Fatalf("job result: %v\n%s", err, raw)
 	}
 }
 

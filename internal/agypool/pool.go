@@ -12,9 +12,11 @@
 package agypool
 
 import (
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/gemini"
@@ -37,11 +39,51 @@ func GroupLabel(group string) string {
 	return "Gemini models (Neon, Carbon)"
 }
 
-var accountName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+var accountName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$`)
 
 // ValidName reports whether name can name an account: it is also the
-// account's folder name.
-func ValidName(name string) bool { return accountName.MatchString(name) }
+// account's folder name, so an email address fits and a path does not.
+func ValidName(name string) bool {
+	return accountName.MatchString(name) && !strings.Contains(name, "..") && !strings.HasSuffix(name, ".")
+}
+
+// NameFor names a new account in the pool: the part of its email before the
+// @ while no other account has that name or that part, else the whole
+// address; with no email, or neither free, the first free account1,
+// account2, ... fromEmail says the name came from the email.
+func NameFor(cfg Config, email string) (name string, fromEmail bool) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if local, _, ok := strings.Cut(email, "@"); ok {
+		clash := cfg.Has(local) || !ValidName(local)
+		for _, account := range cfg.Accounts {
+			if other, _, _ := strings.Cut(account.Email, "@"); other == local {
+				clash = true
+			}
+		}
+		if !clash {
+			return local, true
+		}
+		if ValidName(email) && !cfg.Has(email) {
+			return email, true
+		}
+	}
+	for n := 1; ; n++ {
+		if name := fmt.Sprintf("account%d", n); !cfg.Has(name) {
+			return name, false
+		}
+	}
+}
+
+// WithEmail is the account whose Google account is email, if any.
+func (c Config) WithEmail(email string) (Account, bool) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	for _, account := range c.Accounts {
+		if email != "" && account.Email == email {
+			return account, true
+		}
+	}
+	return Account{}, false
+}
 
 // Account is one account in pool.json.
 type Account struct {
@@ -52,6 +94,9 @@ type Account struct {
 	// --account.
 	Automatic  bool   `json:"automatic"`
 	T3Instance string `json:"t3_instance,omitempty"`
+	// Email is the Google account agy said it signed in as. It stays in the
+	// pool's own files (0600): job results name the account, never this.
+	Email string `json:"email,omitempty"`
 }
 
 // Config is pool.json: the accounts the designer set up.

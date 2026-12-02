@@ -3,6 +3,8 @@ package agypool
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/gemini"
@@ -180,9 +183,42 @@ func (s Store) Events() ([]Event, error) {
 // agy's credential.
 func (s Store) Prepare(name string) error {
 	if !ValidName(name) {
-		return fmt.Errorf("account name %q: use letters, digits, - and _, starting with a letter or digit", name)
+		return fmt.Errorf("account name %q: use letters, digits and . _ @ + -, starting with a letter or digit", name)
 	}
-	dir := s.AccountDir(name)
+	return s.prepareDir(s.AccountDir(name))
+}
+
+// PrepareNew makes a folder for an account not yet named: it is signed in
+// first, and named by the account it turns out to be (Adopt), or discarded.
+func (s Store) PrepareNew() (string, error) {
+	var suffix [6]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(s.Root, "accounts", ".new-"+hex.EncodeToString(suffix[:]))
+	return dir, s.prepareDir(dir)
+}
+
+// Adopt makes a folder from PrepareNew the named account's folder.
+func (s Store) Adopt(dir, name string) error {
+	if !ValidName(name) {
+		return fmt.Errorf("account name %q is not valid", name)
+	}
+	if _, err := os.Lstat(s.AccountDir(name)); err == nil {
+		return fmt.Errorf("a folder for %s is already there (%s)", name, s.AccountDir(name))
+	}
+	return os.Rename(dir, s.AccountDir(name))
+}
+
+// Discard deletes a folder from PrepareNew, with whatever sign-in is in it.
+func (s Store) Discard(dir string) error {
+	if filepath.Dir(dir) != filepath.Join(s.Root, "accounts") || !strings.HasPrefix(filepath.Base(dir), ".new-") {
+		return fmt.Errorf("%s is not a new account's folder", dir)
+	}
+	return removeAccountDir(dir)
+}
+
+func (s Store) prepareDir(dir string) error {
 	for _, folder := range []string{s.Root, filepath.Dir(dir), dir, filepath.Join(dir, gemini.AppDataDir)} {
 		if err := os.MkdirAll(folder, 0o700); err != nil {
 			return err
@@ -246,10 +282,13 @@ func (s Store) RemoveFolder(name string) error {
 	if !ValidName(name) {
 		return fmt.Errorf("account name %q is not valid", name)
 	}
-	dir := s.AccountDir(name)
+	return removeAccountDir(s.AccountDir(name))
+}
+
+func removeAccountDir(dir string) error {
 	if err := os.Remove(filepath.Join(dir, "config")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		if info, statErr := os.Lstat(filepath.Join(dir, "config")); statErr == nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return fmt.Errorf("remove the config link of %s: %w", name, err)
+			return fmt.Errorf("remove the config link in %s: %w", dir, err)
 		}
 	}
 	return os.RemoveAll(dir)

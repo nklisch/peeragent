@@ -35,7 +35,7 @@ peeragent --result <job-id>
 peeragent --wait <job-id>
 peeragent --cancel <job-id>
 peeragent messages <job-id> [--cwd DIR] [--json | --text]
-peeragent agy-pool add NAME [--priority N] [--manual] [--no-browser]
+peeragent agy-pool add [NAME] [--priority N] [--manual] [--no-browser]
 peeragent agy-pool login NAME [--no-browser]
 peeragent agy-pool test NAME
 peeragent agy-pool status [--json]
@@ -459,16 +459,23 @@ without it agy uses the desktop's keyring account whatever `--gemini-dir` says.
 
 The pool lives in `<user config dir>/peeragent/agy-pool/`
 (`PEERAGENT_AGY_POOL_DIR` overrides it): `pool.json` (accounts: name,
-priority, enabled, automatic), `state.json`, `events.jsonl` (the last 500
+priority, enabled, automatic, and the Google account's email agy reported),
+`state.json`, `events.jsonl` (the last 500
 events), `pool.lock` and `accounts/<name>/`. Folders are 0700 and files 0600.
 With no account in it, every Gemini job runs on agy's default sign-in, and so
 does a resumed session with no pool account in its job history.
 
-- `add NAME` makes the account's folder, writes `antigravity-acp/settings.json`
+- `add [NAME]` makes a folder, writes `antigravity-acp/settings.json`
   (`{"auth":{"type":"oauth-personal"}}`), links `config` to the user's
-  `~/.gemini/config` (a junction on Windows), registers the account (priority
-  after the others unless `--priority`; automatic unless `--manual`) and signs
-  it in. `login NAME` signs it in again. Sign-in runs
+  `~/.gemini/config` (a junction on Windows) and signs it in, then registers
+  the account (priority after the others unless `--priority`; automatic
+  unless `--manual`). Without NAME the account is named by the email agy says
+  it signed in as (in its output or its logs under `antigravity-acp/log`): the
+  part before the `@` while no other account has that name or that part, else
+  the whole address; when agy names none, `account1`, `account2` and so on.
+  Adding a Google account the pool already has changes nothing, and a failed
+  sign-in adds nothing. The email stays in the pool's files; job results name
+  only the account. `login NAME` signs an account in again. Sign-in runs
   `agy acp --gemini-dir DIR --app-data-dir antigravity-acp --login` with
   `SSH_CONNECTION` set and no display: peeragent prints Google's link, opens
   it in the browser unless `--no-browser` or there is no display, and agy reads
