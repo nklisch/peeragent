@@ -222,12 +222,36 @@ function groupRow(account, g) {
   } else if (g.next_reset) {
     when.push("last told reset " + at(time(g.next_reset)));
   }
+  const spend = ((view.spend || {})[account.name] || []).find((x) => x.group === g.group);
   return el("div", { class: "row" },
     el("span", { class: "model" }, groupName(g.group)),
     el("span", { class: "pill " + tone }, word),
     g.active ? el("span", { class: "active", title: "Every job of this group goes to this account while it has room" }, "active") : null,
     el("span", { class: "when" }, when),
-    why ? el("span", { class: "why" }, why) : null);
+    why ? el("span", { class: "why" }, why) : null,
+    spend ? spendLine(g.group, spend) : null);
+}
+
+// tokens is a count in plain words: 950, 12.5 k, 1.2 M.
+function tokens(n) {
+  if (n < 1000) return String(n);
+  if (n < 1e6) return (n / 1e3).toFixed(n < 1e4 ? 1 : 0) + " k";
+  return (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + " M";
+}
+
+function spendLine(group, s) {
+  const total = s.input + s.cached + s.cache_write + s.output;
+  const since = s.since_reset ? "since it reset at " + at(time(s.since)) : "in the last day (no reset known yet)";
+  const parts = [total ? tokens(total) + " tokens of " + groupName(group) + " " + since : "No " + groupName(group) + " tokens " + since];
+  if (total) {
+    const split = ["input " + tokens(s.input), "output " + tokens(s.output), "cached " + tokens(s.cached + s.cache_write)];
+    parts.push(": " + split.join(" · "));
+  }
+  parts.push(".");
+  if (s.last_ran_out) {
+    parts.push(" It ran out last time at about " + tokens(s.last_ran_out) + " tokens (an estimate: Google does not say what it counts).");
+  }
+  return el("span", { class: "spend", title: "Read from this account's own conversations on this machine" }, parts);
 }
 
 function card(account) {

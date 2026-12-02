@@ -336,7 +336,13 @@ reading the recent events to skip one already told.
 The page (`internal/poolpage`, `agy-pool serve`) is a loopback HTTP server with
 one embedded page that polls the pool's status and ticks its countdowns in the
 browser. It answers only a loopback Host, needs a per-run CSRF value on every
-write, and serves T3 Code's HTTP quota shape beside its own JSON.
+write, and serves T3 Code's HTTP quota shape beside its own JSON. Each
+account's token spend comes from agy's own conversation stores in the
+account's folder, opened read-only through a pure-Go SQLite (no cgo, so every
+platform builds the same way): the generation and step blobs are decoded with
+a small protobuf reader, copies of one generation merged, and each store's
+records kept until its size or modification time changes, so a poll decodes
+only stores that changed. It is spend history, never quota left.
 
 The runner keeps stdin copying and stdout/stderr draining inside its cancellable
 lifecycle, independently of leader exit. It passes a file-backed stdin to

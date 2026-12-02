@@ -14,6 +14,7 @@ import (
 
 	"github.com/nklisch/peeragent/internal/agypool"
 	"github.com/nklisch/peeragent/internal/gemini"
+	"github.com/nklisch/peeragent/internal/testsupport/agystore"
 	"github.com/nklisch/peeragent/internal/testsupport/fakeagy"
 )
 
@@ -285,7 +286,10 @@ func TestNoResponseCarriesACredential(t *testing.T) {
 		bodies = append(bodies, out)
 	}
 	for i, body := range bodies {
-		if strings.Contains(body, "antigravity-oauth-token") || strings.Contains(body, "token") || strings.Contains(body, "fake sign-in") {
+		// "token" alone is the page's word for model tokens spent; a
+		// credential would show as its file's name, its content or OAuth's
+		// own field names.
+		if strings.Contains(body, "antigravity-oauth-token") || strings.Contains(body, "fake sign-in") || strings.Contains(body, "access_token") || strings.Contains(body, "refresh_token") || strings.Contains(strings.ToLower(body), "oauth-token") {
 			t.Fatalf("response %d carries a credential or its name:\n%s", i, body)
 		}
 	}
@@ -302,13 +306,51 @@ func mixedPool(t *testing.T, store agypool.Store, now time.Time) {
 			{Name: "c", Priority: 2, Enabled: true, Automatic: true},
 		}
 		st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
-		*st, _ = agypool.Observe(*st, "b", "gemini-4-neon", gemini.Outcome{Kind: gemini.KindQuota, ResetsAt: now.Add(2 * time.Hour), QuotaGroup: gemini.QuotaGroupGemini, Message: "Individual quota reached."}, "", now)
+		*st, _ = agypool.Observe(*st, "b", "gemini-4-neon", gemini.Outcome{Kind: gemini.KindQuota, ResetsAt: now.Add(2 * time.Hour), QuotaGroup: gemini.QuotaGroupGemini, Message: "Individual quota reached. Resets in 2h0m0s.", ResetNamed: true}, "", now)
 		*st, _ = agypool.Observe(*st, "b", "claude-opus-5-5", gemini.Outcome{Kind: gemini.KindBusy, RetryDelay: 3 * time.Minute, Message: "busy (429)"}, "", now)
 		*st, _ = agypool.Observe(*st, "c", "", gemini.Outcome{Kind: gemini.KindSignIn, Message: "sign-in rejected (401)"}, "", now)
+		// b ran out of Gemini quota an hour ago; the reset before was 6
+		// hours ago.
+		state := st.Accounts["b"]
+		group := state.Groups[gemini.QuotaGroupGemini]
+		group.Resets = append([]agypool.Reset{{At: now.Add(-6 * time.Hour), Told: now.Add(-8 * time.Hour)}}, group.Resets...)
+		state.Groups[gemini.QuotaGroupGemini] = group
+		st.Accounts["b"] = state
 		return nil, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"a", "b", "c"} {
+		if err := store.Prepare(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(d time.Duration) time.Time { return now.Add(-d) }
+	stores := map[string][]agystore.Generation{
+		"a": {
+			{Idx: 0, ModelID: 1532, Model: "Gemini 4 Neon", At: at(40 * time.Minute), Usage: agystore.Usage{ModelID: 1532, Input: 180_000, Cached: 1_050_000, Output: 22_000, ID: "a-1"}},
+			{Idx: 1, ModelID: 1402, At: at(3 * time.Hour), Usage: agystore.Usage{ModelID: 1402, Input: 64_000, Cached: 310_000, Output: 9_500, ID: "a-2"}},
+		},
+		"b": {
+			{Idx: 0, ModelID: 1532, Model: "Gemini 4 Neon", At: at(3 * time.Hour), Usage: agystore.Usage{ModelID: 1532, Input: 900_000, Cached: 4_100_000, Output: 120_000, ID: "b-1"}},
+		},
+	}
+	for name, generations := range stores {
+		if err := agystore.Write(filepath.Join(agypool.ConversationsDir(store.AccountDir(name)), "conv-"+name+".db"), generations, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestWriteThePageFixture writes the mixed pool to PEERAGENT_PAGE_FIXTURE_DIR
+// for looking at the page by eye; without it, it does nothing.
+func TestWriteThePageFixture(t *testing.T) {
+	dir := os.Getenv("PEERAGENT_PAGE_FIXTURE_DIR")
+	if dir == "" {
+		t.Skip("PEERAGENT_PAGE_FIXTURE_DIR names where to write the fixture")
+	}
+	t.Setenv("HOME", t.TempDir())
+	mixedPool(t, agypool.Store{Root: dir}, time.Now().UTC())
 }
 
 func TestThePageViewShowsEachAccountsState(t *testing.T) {
@@ -333,6 +375,13 @@ func TestThePageViewShowsEachAccountsState(t *testing.T) {
 	}
 	if g := view.Groups[0]; g.Ready != 1 || g.Spent != 1 || g.SignIn != 1 || g.Active != "a" {
 		t.Fatalf("gemini group %+v", g)
+	}
+	spend := view.Spend["b"]
+	if len(spend) != 2 || spend[0].Group != gemini.QuotaGroupGemini || spend[0].LastRanOut != 5_120_000 || spend[0].Total() != 5_120_000 || !spend[0].SinceReset {
+		t.Fatalf("b's spend %+v", spend)
+	}
+	if a := view.Spend["a"]; a[0].Input != 180_000 || a[0].SinceReset || a[1].Output != 9_500 || len(view.Spend["c"]) != 2 || view.SpendProblems != nil {
+		t.Fatalf("a's spend %+v, c's %+v, problems %v", a, view.Spend["c"], view.SpendProblems)
 	}
 	if view.SignIns == nil || view.Events == nil {
 		t.Fatal("empty lists must be lists for the page")

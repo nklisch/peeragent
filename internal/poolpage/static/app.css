@@ -39,6 +39,7 @@ main{max-width:1100px;margin:0 auto;padding:16px}
 .off-pill{background:var(--offbg);color:var(--mute);border:1px solid var(--line)}
 .when{color:var(--mute);font-size:12px;margin-left:auto;text-align:right}
 .why{flex-basis:100%;color:var(--mute);font-size:12px;overflow-wrap:anywhere}
+.spend{flex-basis:100%;color:var(--mute);font-size:12px}
 .active{font-size:11px;color:var(--acc);border:1px solid var(--acc);border-radius:999px;padding:0 6px}
 .jobs{margin:8px 0 4px;display:flex;flex-wrap:wrap;gap:6px}
 .job{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid var(--line);border-radius:6px;padding:1px 6px;overflow-wrap:anywhere}

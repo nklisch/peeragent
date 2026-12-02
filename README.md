@@ -351,8 +351,9 @@ its conversations) manage the pool. The pool lives in
 account in it Gemini runs on agy's own sign-in.
 
 The pool has a local page: each account's state per quota group (ready, spent
-until a time, cooling, needs sign-in) with live countdowns, the jobs running on
-it, recent events, and Add account and Sign in again with a field for the code
+until a time, cooling, needs sign-in) with live countdowns, the tokens it has
+used since the group last reset (read from the account's own conversations on
+this machine; a guide, not a quota), the jobs running on it, recent events, and Add account and Sign in again with a field for the code
 Google's page leads to.
 
 ```sh

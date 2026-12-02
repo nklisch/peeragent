@@ -498,8 +498,15 @@ does a resumed session with no pool account in its job history.
   served with in `X-Peeragent-Csrf`, and a foreign `Origin` is refused; it
   sends no CORS headers and a strict content security policy. No response
   carries a credential or a credential's path. `GET /api/pool` is `status
-  --json` with the last 40 events (newest first) and the sign-ins in flight;
-  the page polls it every 5 seconds while visible. Each button runs the code
+  --json` with the last 40 events (newest first), the sign-ins in flight and
+  each account's token spend per quota group (`spend`); the page polls it
+  every 5 seconds while visible. Spend is read offline from the account's own
+  conversation stores (`accounts/NAME/antigravity-acp/conversations/*.db`,
+  opened read-only; nothing else in the folder is read): input, output and
+  cached tokens since the group's last known reset, else over the last day,
+  and, when an earlier quota stop and the reset before it are known, the
+  tokens used in that window as an estimate of where the account ran out.
+  Tokens are a guide only: Google does not say what its quota counts. Each button runs the code
   its command runs: `POST /api/accounts/NAME/{enable,disable,priority,test,remove}`
   (`priority` takes `{"priority": N}`, `remove` `{"confirm": "NAME"}`), and
   sign-in is `POST /api/sign-in` (`{"account": NAME}` to sign in again, `{}`

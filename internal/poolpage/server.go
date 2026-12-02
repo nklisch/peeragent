@@ -58,6 +58,7 @@ type Server struct {
 	csrf    string
 	port    int
 	signIns *relay
+	spend   *agypool.SpendReader
 	mux     *http.ServeMux
 }
 
@@ -67,7 +68,7 @@ func New(opts Options, port int) (*Server, error) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, csrf: hex.EncodeToString(raw[:]), port: port, signIns: newRelay(opts.Store, opts.OpenLink)}
+	s := &Server{opts: opts, csrf: hex.EncodeToString(raw[:]), port: port, signIns: newRelay(opts.Store, opts.OpenLink), spend: agypool.NewSpendReader()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.page)
 	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
@@ -166,11 +167,15 @@ func (s *Server) asset(path, contentType string) http.HandlerFunc {
 }
 
 // PoolView is what the page polls: the pool's status, recent events newest
-// first, and the sign-ins in flight.
+// first, the sign-ins in flight, and each account's token spend per quota
+// group read from its own conversation stores.
 type PoolView struct {
 	agypool.Status
-	Events  []agypool.Event `json:"events"`
-	SignIns []SignInView    `json:"sign_ins"`
+	Events  []agypool.Event                 `json:"events"`
+	SignIns []SignInView                    `json:"sign_ins"`
+	Spend   map[string][]agypool.GroupSpend `json:"spend"`
+	// SpendProblems names accounts some of whose stores could not be read.
+	SpendProblems []string `json:"spend_problems,omitempty"`
 }
 
 func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
@@ -191,7 +196,16 @@ func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
 	if events == nil {
 		events = []agypool.Event{}
 	}
-	writeJSON(w, http.StatusOK, PoolView{Status: status, Events: events, SignIns: s.signIns.views()})
+	view := PoolView{Status: status, Events: events, SignIns: s.signIns.views(), Spend: map[string][]agypool.GroupSpend{}}
+	_, st, _ := s.opts.Store.Load()
+	for _, account := range status.Accounts {
+		records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), time.Time{})
+		if err != nil {
+			view.SpendProblems = append(view.SpendProblems, account.Name)
+		}
+		view.Spend[account.Name] = agypool.AccountSpend(records, st.Accounts[account.Name], status.Now)
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 // write guards a route that changes something: the CSRF header must match,
