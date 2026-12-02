@@ -165,6 +165,9 @@ func printGroups(out io.Writer, store agypool.Store, name string) {
 		if account.Name == name {
 			for _, group := range account.Groups {
 				fmt.Fprintf(table, "  %s\t%s\n", capitalized(agypool.GroupLabel(group.Group)), groupState(account, group, status.Now))
+				for _, line := range quotaLines(group, status) {
+					fmt.Fprintf(table, "  \t%s\n", line)
+				}
 			}
 		}
 	}
@@ -244,6 +247,12 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 		fmt.Fprintf(table, "%s\t%s\n", account.Name, strings.Join(flags, ", "))
 		for _, group := range account.Groups {
 			fmt.Fprintf(table, "  %s\t%s\n", capitalized(agypool.GroupLabel(group.Group)), groupState(account, group, status.Now))
+			for _, line := range quotaLines(group, status) {
+				fmt.Fprintf(table, "  \t%s\n", line)
+			}
+		}
+		if account.BankedResets > 0 {
+			fmt.Fprintf(table, "  \t%d banked reset(s) you can claim in the desktop app\n", account.BankedResets)
 		}
 		for _, job := range account.Running {
 			fmt.Fprintf(table, "  running\t%s %s (%s)\n", job.JobID, job.Model, job.CWD)
@@ -317,6 +326,28 @@ func openBrowser(link string) error {
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+// quotaLines are agy's reading of a group's limits: "Weekly 30% left,
+// resets 2026-12-09 04:22 (in 6d 6h)", one a limit, and how old the reading is.
+func quotaLines(group agypool.AccountGroupStatus, status agypool.Status) []string {
+	q := group.Quota
+	if !status.QuotaReadable || q == nil {
+		return nil
+	}
+	var lines []string
+	for _, w := range q.Windows {
+		line := fmt.Sprintf("%s %d%% left", agypool.WindowName(w.Window), int(w.Fraction*100))
+		if w.Fraction < 1 && !w.ResetAt.IsZero() {
+			line += ", resets " + when(w.ResetAt, status.Now)
+		}
+		lines = append(lines, line)
+	}
+	read := "read " + shortDuration(status.Now.Sub(q.ReadAt).Round(time.Minute)) + " ago"
+	if q.Stale {
+		read += " (too old to move jobs; it only orders them)"
+	}
+	return append(lines, read)
 }
 
 // groupState is one quota group of an account as status shows it.

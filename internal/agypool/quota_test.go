@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,19 +25,27 @@ const (
 	secretEmail = "pat.secret@example.com"
 )
 
-// statusBody is a GetUserStatus answer: Gemini at geminiLeft, Opus with its
-// fraction left out (none left), an orchestrator that fits no group, and the
-// account fields the pool must never keep.
-func statusBody(geminiLeft float64, reset time.Time) string {
-	r := reset.UTC().Format(time.RFC3339)
-	return fmt.Sprintf(`{"userStatus":{"name":%q,"email":%q,"profilePictureUrl":"https://example.com/p.png","planStatus":{"planInfo":{"planName":"Pro"}},
-"cascadeModelConfigData":{"clientModelConfigs":[
- {"label":"Gemini 4 Neon (High)","modelOrAlias":{"model":"M1"},"quotaInfo":{"remainingFraction":%v,"resetTime":%q}},
- {"label":"Gemini 4 Carbon (Low)","modelOrAlias":{"model":"M2"},"quotaInfo":{"remainingFraction":%v,"resetTime":%q}},
- {"label":"Claude Opus 5.5 (Medium)","modelOrAlias":{"model":"M3"},"quotaInfo":{"resetTime":%q}},
- {"label":"Orchestrator (Neon)","modelOrAlias":{"model":"M4"},"quotaInfo":{"remainingFraction":1,"resetTime":%q}},
- {"label":"No quota at all","modelOrAlias":{"model":"M5"}}]}}}`,
-		secretName, secretEmail, geminiLeft, r, geminiLeft+0.2, r, r, r)
+// fakeSummary is a RetrieveUserQuotaSummary answer in agy's shape: Gemini
+// with its weekly limit at geminiWeekly and its 5-hour limit at geminiFive,
+// Claude/GPT with the 5-hour fraction left out (none left), a disabled daily
+// bucket, a group that fits neither, a banked reset, and an account name and
+// email the pool must never keep (the real answer carries none; a fake that
+// does proves they are not decoded).
+func fakeSummary(geminiWeekly, geminiFive float64, weekly, five time.Time) string {
+	w, f := weekly.UTC().Format(time.RFC3339), five.UTC().Format(time.RFC3339)
+	return fmt.Sprintf(`{"response":{"name":%q,"email":%q,"groups":[
+ {"displayName":"Gemini Models","description":"Models within this group: Gemini 4 Neon","buckets":[
+  {"bucketId":"gemini-weekly","displayName":"Weekly Limit Remaining","description":"d","window":"weekly","remainingFraction":%v,"resetTime":%q},
+  {"bucketId":"gemini-5h","displayName":"Five Hour Limit Remaining","description":"d","window":"5h","remainingFraction":%v,"resetTime":%q},
+  {"bucketId":"gemini-daily","window":"daily","remainingFraction":0,"disabled":true,"resetTime":%q}]},
+ {"displayName":"Claude and GPT models","buckets":[
+  {"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.3,"resetTime":%q},
+  {"bucketId":"3p-5h","window":"5h","resetTime":%q}]},
+ {"displayName":"Something New","buckets":[{"bucketId":"x-weekly","window":"weekly","remainingFraction":1}]}],
+ "description":"Within each group, models share a weekly limit and a 5-hour limit.",
+ "modelAvailabilities":{"m":{"state":"AVAILABLE","explanation":"e"}},
+ "bankedResets":[{"resetId":"r1","displayLabel":"1 reset","claimable":true,"remainingCount":1}]}}`,
+		secretName, secretEmail, geminiWeekly, w, geminiFive, f, f, w, f)
 }
 
 // fakeServer is agy's language server: it answers GetUserStatus as agy does,
@@ -45,7 +54,8 @@ func fakeServer(t *testing.T, tls bool, body func() string) (*httptest.Server, *
 	t.Helper()
 	var asked atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != statusPath || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Connect-Protocol-Version") != "1" {
+		sent, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || r.URL.Path != summaryPath || string(sent) != summaryBody || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Connect-Protocol-Version") != "1" {
 			http.Error(w, "unexpected", http.StatusBadRequest)
 			return
 		}
@@ -73,27 +83,34 @@ func serverPort(t *testing.T, server *httptest.Server) int {
 	return port
 }
 
-func TestParseUserStatusReadsEachGroupsLowestModel(t *testing.T) {
-	reset := t0.Add(3 * time.Hour)
-	readings, err := ParseUserStatus([]byte(statusBody(0.42, reset)))
+func TestParseQuotaSummaryReadsEachGroupsLimits(t *testing.T) {
+	weekly, five := t0.Add(6*24*time.Hour), t0.Add(3*time.Hour)
+	readings, err := ParseQuotaSummary([]byte(fakeSummary(0.84, 0.42, weekly, five)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := readings.Groups[gemini.QuotaGroupGemini]; got.Fraction != 0.42 || !got.ResetAt.Equal(reset) {
-		t.Fatalf("gemini %+v", got)
+	g := readings.Groups[gemini.QuotaGroupGemini].Windows
+	if len(g) != 2 || g[0].Window != "weekly" || g[0].Fraction != 0.84 || !g[0].ResetAt.Equal(weekly) || g[1].Window != "5h" || g[1].Fraction != 0.42 || !g[1].ResetAt.Equal(five) {
+		t.Fatalf("gemini %+v (the disabled daily bucket must be left out)", g)
 	}
-	// A model with a reset and no fraction has none left.
-	if got, ok := readings.Groups[gemini.QuotaGroupNonGoogle]; !ok || got.Fraction != 0 || !got.ResetAt.Equal(reset) {
-		t.Fatalf("non-google %+v %v", got, ok)
+	// A bucket with its fraction left out has none left.
+	p := readings.Groups[gemini.QuotaGroupNonGoogle].Windows
+	if len(p) != 2 || p[0].Fraction != 0.3 || p[1].ID != "3p-5h" || p[1].Fraction != 0 {
+		t.Fatalf("claude/gpt %+v", p)
 	}
-	if len(readings.Unknown) != 1 || readings.Unknown[0] != "Orchestrator (Neon)" {
-		t.Fatalf("unknown %q", readings.Unknown)
+	if len(readings.Unknown) != 1 || readings.Unknown[0] != "Something New" || readings.Banked != 1 {
+		t.Fatalf("unknown %q, banked %d", readings.Unknown, readings.Banked)
 	}
-	if _, err := ParseUserStatus([]byte(`{"userStatus":{"email":"x@y","cascadeModelConfigData":{}}}`)); err != errNoQuota {
-		t.Fatalf("an answer without quota: %v", err)
+	if _, err := ParseQuotaSummary([]byte(`{"response":{"groups":[]}}`)); err != errNoQuota {
+		t.Fatalf("an answer without groups: %v", err)
 	}
-	if _, err := ParseUserStatus([]byte(`{"userStatus":{"email":"` + secretEmail + `"`)); err == nil || strings.Contains(err.Error(), secretEmail) {
+	if _, err := ParseQuotaSummary([]byte(`{"response":{"email":"` + secretEmail + `"`)); err == nil || strings.Contains(err.Error(), secretEmail) {
 		t.Fatalf("a broken answer: %v", err)
+	}
+	// An amount instead of a fraction (protobuf's JSON int64 is a string).
+	amount, _ := ParseQuotaSummary([]byte(`{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"daily","remainingAmount":"12"},{"window":"5h","remainingAmount":"0"}]}]}}`))
+	if w := amount.Groups[gemini.QuotaGroupGemini].Windows; len(w) != 2 || w[0].Fraction != 1 || *w[0].Amount != 12 || w[1].Fraction != 0 {
+		t.Fatalf("amounts %+v", w)
 	}
 }
 
@@ -102,8 +119,8 @@ func TestReadQuotaFindsTheProcessPortsAndAsksOverHTTPOrHTTPS(t *testing.T) {
 		t.Skip("ports are read from /proc")
 	}
 	reset := time.Now().Add(time.Hour)
-	plain, plainAsked := fakeServer(t, false, func() string { return statusBody(0.5, reset) })
-	secure, secureAsked := fakeServer(t, true, func() string { return statusBody(0.5, reset) })
+	plain, plainAsked := fakeServer(t, false, func() string { return fakeSummary(0.5, 0.5, reset, reset) })
+	secure, secureAsked := fakeServer(t, true, func() string { return fakeSummary(0.5, 0.5, reset, reset) })
 
 	ports, err := listeningPorts(os.Getpid())
 	if err != nil {
@@ -120,7 +137,7 @@ func TestReadQuotaFindsTheProcessPortsAndAsksOverHTTPOrHTTPS(t *testing.T) {
 	}
 	for name, port := range map[string]int{"http": serverPort(t, plain), "https": serverPort(t, secure)} {
 		readings, err := readStatus(context.Background(), []int{port})
-		if err != nil || readings.Groups[gemini.QuotaGroupGemini].Fraction != 0.5 {
+		if err != nil || readings.Groups[gemini.QuotaGroupGemini].Windows[0].Fraction != 0.5 {
 			t.Fatalf("%s: %+v %v", name, readings, err)
 		}
 	}
@@ -134,7 +151,7 @@ func TestReadQuotaFindsTheProcessPortsAndAsksOverHTTPOrHTTPS(t *testing.T) {
 
 func dryAt(fraction float64, reset, read time.Time) State {
 	st := State{}
-	return ApplyQuota(st, "a", Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: {Fraction: fraction, ResetAt: reset}}}, QuotaFromJob, read)
+	return ApplyQuota(st, "a", Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: fiveHour(fraction, reset)}}, QuotaFromJob, read)
 }
 
 func TestAnEmptyReadingHoldsUntilItsResetWhileFresh(t *testing.T) {
@@ -178,19 +195,11 @@ func TestTheActiveAccountMovesOnBeforeItRunsDry(t *testing.T) {
 	}
 	// With every candidate low, the low active account still takes the job.
 	for _, name := range []string{"b", "c"} {
-		st = ApplyQuota(st, name, Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: {Fraction: 0.01, ResetAt: t0.Add(time.Hour)}}}, QuotaFromProbe, t0)
+		st = ApplyQuota(st, name, Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: fiveHour(0.01, t0.Add(time.Hour))}}, QuotaFromProbe, t0)
 	}
 	st.Active[gemini.QuotaGroupGemini] = "a"
 	if d := Choose(cfg, st, Request{Model: neon}, t0.Add(time.Minute)); d.Account != "a" {
 		t.Fatalf("every account low: %+v", d)
-	}
-	// The next account is the one whose agy-named reset is soonest.
-	soon := ApplyQuota(State{Active: map[string]string{gemini.QuotaGroupGemini: "a"}}, "a", Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: {Fraction: 0}}}, QuotaFromJob, t0)
-	soon = ApplyQuota(soon, "a", Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: {Fraction: 0, ResetAt: t0.Add(5 * time.Hour)}}}, QuotaFromJob, t0)
-	soon = ApplyQuota(soon, "b", Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: {Fraction: 0.6, ResetAt: t0.Add(4 * time.Hour)}}}, QuotaFromProbe, t0)
-	soon = ApplyQuota(soon, "c", Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: {Fraction: 0.9, ResetAt: t0.Add(time.Hour)}}}, QuotaFromProbe, t0)
-	if d := Choose(cfg, soon, Request{Model: neon}, t0.Add(time.Minute)); d.Account != "c" {
-		t.Fatalf("next by agy's reset: %+v", d)
 	}
 }
 
@@ -248,7 +257,7 @@ func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
 	}
 	store := poolWith(t)
 	reset := time.Now().Add(2 * time.Hour).Truncate(time.Second)
-	_, asked := fakeServer(t, true, func() string { return statusBody(0.07, reset) })
+	_, asked := fakeServer(t, true, func() string { return fakeSummary(0.5, 0.07, reset.Add(5*24*time.Hour), reset) })
 	var probes atomic.Int32
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return map[string][]RunningJob{"b": {{JobID: "j"}}}, nil })
 	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
@@ -275,7 +284,7 @@ func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := st.Accounts["a"].Groups[gemini.QuotaGroupGemini].Quota
-	if q == nil || q.Fraction != 0.07 || !q.ResetAt.Equal(reset) || q.Source != QuotaFromProbe {
+	if q == nil || len(q.Windows) != 2 || q.Windows[1].Fraction != 0.07 || !q.Windows[1].ResetAt.Equal(reset) || q.Source != QuotaFromProbe {
 		t.Fatalf("reading %+v", q)
 	}
 	// Below the threshold, the active account a gives way to b.
@@ -284,7 +293,7 @@ func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
 		t.Fatalf("chose %+v", d)
 	}
 	// The unknown model is logged once, however often it is read.
-	if err := store.keepReadings("a", Readings{Groups: map[string]GroupQuota{}, Unknown: []string{"Orchestrator (Neon)"}}, QuotaFromJob, time.Now()); err != nil {
+	if err := store.keepReadings("a", Readings{Groups: map[string]GroupQuota{}, Unknown: []string{"Something New"}}, QuotaFromJob, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	events, _ := store.Events()
@@ -302,7 +311,7 @@ func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
 		data, _ := os.ReadFile(filepath.Join(store.Root, file))
 		view = append(view, data...)
 	}
-	for _, secret := range []string{secretName, secretEmail, "Pro", "example.com/p.png"} {
+	for _, secret := range []string{secretName, secretEmail} {
 		if strings.Contains(string(view), secret) {
 			t.Fatalf("%q reached the pool's files or view", secret)
 		}
@@ -314,7 +323,7 @@ func TestAJobsAgyIsReadAsTheAttemptEnds(t *testing.T) {
 	var reads atomic.Int32
 	seam(t, &readAgyQuota, func(context.Context, int) (Readings, error) {
 		reads.Add(1)
-		return Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupNonGoogle: {Fraction: 0.5, ResetAt: time.Now().Add(time.Hour)}}}, nil
+		return Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupNonGoogle: fiveHour(0.5, time.Now().Add(time.Hour))}}, nil
 	})
 	port := JobPort{Store: store}
 	port.WatchQuota(context.Background(), "a", 1)(false)
@@ -334,4 +343,9 @@ func TestAJobsAgyIsReadAsTheAttemptEnds(t *testing.T) {
 	if q := st.Accounts["a"].Groups[gemini.QuotaGroupNonGoogle].Quota; q == nil || q.Source != QuotaFromJob {
 		t.Fatalf("reading %+v", q)
 	}
+}
+
+// fiveHour is a group read with one limit, its 5-hour one.
+func fiveHour(fraction float64, reset time.Time) GroupQuota {
+	return GroupQuota{Windows: []Window{{ID: "gemini-5h", Window: "5h", Fraction: fraction, ResetAt: reset}}}
 }

@@ -313,10 +313,10 @@ an attempt's verdict makes, and the status view. A thin store keeps
 quota group's active account and the resets each account was told) and
 `events.jsonl` under one file lock, written atomically. Each quota group (all
 Gemini models; all non-Google models) has one active account that every job of
-the group takes while it has room, so the provider's prompt cache stays warm;
-when it stops being a candidate the group moves to the account whose known
-reset is soonest, resets agy named being carried forward only by a period three
-of them show, then priority, then least recently used. `pool.json` is the
+the group takes, so the provider's prompt cache stays warm: the first
+candidate in a stable order, the account whose weekly limit resets soonest
+(from agy's reading), then priority, then least recently used; a 5-hour limit
+empty or low only steps around an account. `pool.json` is the
 commit point of every update: `state.json` is written first, so an account the
 config names has its state, and readers take the lock for one consistent view.
 Stops of parallel jobs merge by keeping the later live deadline. Nothing runs between
@@ -338,10 +338,12 @@ language server in the same process, on two loopback ports (one plain HTTP,
 one HTTPS with a certificate it made itself); on Linux the pool finds them
 from the process's socket inodes in `/proc/PID/fd` and the listening sockets
 in `/proc/PID/net/tcp{,6}` bound to 127.0.0.1, the one address it dials,
-and asks `GetUserStatus` on each both ways, the whole read bounded at once. The
-answer gives every model's remaining fraction and reset; the pool decodes only
-those fields (the answer also names the Google account) and keeps each quota
-group's lowest model, by label, logging once a model that fits neither group.
+and asks `RetrieveUserQuotaSummary` (with `forceRefresh`, or agy answers
+from hours before) on each both ways, the whole read bounded at once. The
+answer gives each quota group's weekly and 5-hour limits with the share left
+and their resets, the same summary the desktop app shows; the pool decodes
+only those fields, maps groups by display name, logs once a group that fits
+neither, and never calls `ClaimBankedQuotaReset`.
 A running job's agy is asked through the runner's watch hook at most once a
 minute per account and again as each attempt ends; ending the watch abandons
 a read in flight, so a cancel reaches agy's group at once. Readings are

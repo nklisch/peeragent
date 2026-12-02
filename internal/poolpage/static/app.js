@@ -187,7 +187,7 @@ function renderStrip() {
       parts.push(" · on ", el("b", {}, g.active));
       const active = view.accounts.find((a) => a.name === g.active);
       const q = active && (active.groups.find((x) => x.group === g.group) || {}).quota;
-      if (q && !q.stale && g.ready > 0) parts.push(" (" + Math.floor(q.fraction * 100) + "% left)");
+      if (q && !q.stale && q.lowest && g.ready > 0) parts.push(" (" + Math.floor(q.lowest.fraction * 100) + "% left)");
     }
     parts.push(running ? " · " + running + (running === 1 ? " job" : " jobs") + " running" : " · idle");
     return el("div", { class: "tile" },
@@ -224,7 +224,7 @@ function groupRow(account, g) {
     why = account.cooldown_reason;
   } else if (running) {
     when.push(running + " running");
-  } else if (g.next_reset && !(g.quota && g.quota.fraction < 1 && !g.quota.stale)) {
+  } else if (g.next_reset && !(g.quota && !g.quota.stale)) {
     when.push("last told reset " + at(time(g.next_reset)));
   }
   // The token count is a guide for a group agy has not reported.
@@ -250,19 +250,28 @@ function quotaLine(account, g) {
     const probing = account.running.length === 0 && account.enabled && account.sign_in === "signed_in";
     return el("span", { class: "quota none" }, probing && account.quota_probe_due ? "Quota not read yet: asking agy…" : "Quota not read yet.");
   }
-  const left = Math.max(0, Math.min(1, q.fraction));
-  const pct = Math.floor(left * 100);
-  const tone = left <= 0 ? "bad" : left < view.quota_low ? "bad" : left < 0.3 ? "warn" : "ok";
-  const text = [pct + "% left"];
-  if (left < 1 && q.reset_at) {
-    text.push(" · resets " + at(time(q.reset_at)) + " (", live(time(q.reset_at), countdown), ")");
-  }
   const source = q.source === "job" ? "from a running job's agy" : "from an agy started to ask";
-  const age = live(time(q.read_at), (ms) => "read " + ago(ms));
+  const rows = (q.windows || []).map((w) => windowRow(w));
+  if (rows.length === 0) rows.push(el("span", { class: "quota none" }, "Every limit has refilled since it was read."));
   return el("span", { class: "quota" + (q.stale ? " stale-q" : ""), title: "Reported by agy " + source + (q.stale ? "; too old to move jobs, it only orders them" : "") },
-    el("span", { class: "bar", role: "img", "aria-label": pct + "% left" }, el("span", { class: "fill " + tone, dataset: { w: String(pct) } })),
-    el("span", { class: "qt" }, text),
-    el("span", { class: "age" }, age));
+    rows,
+    el("span", { class: "age" }, live(time(q.read_at), (ms) => "read " + ago(ms))));
+}
+
+const WINDOW_NAMES = { weekly: "Weekly", "5h": "5-hour", daily: "Daily" };
+
+// windowRow is one limit: "Weekly 30% left · resets Wed 21:22 (in 6d 2h)".
+function windowRow(w) {
+  const left = Math.max(0, Math.min(1, w.fraction));
+  const pct = Math.floor(left * 100);
+  const tone = left <= 0 || left < view.quota_low ? "bad" : left < 0.3 ? "warn" : "ok";
+  const text = [(WINDOW_NAMES[w.window] || w.window) + " " + pct + "% left"];
+  if (left < 1 && w.reset_at) {
+    text.push(" · resets " + at(time(w.reset_at)) + " (", live(time(w.reset_at), countdown), ")");
+  }
+  return el("span", { class: "win" },
+    el("span", { class: "bar", role: "img", "aria-label": text[0] }, el("span", { class: "fill " + tone, dataset: { w: String(pct) } })),
+    el("span", { class: "qt" }, text));
 }
 
 // tokens is a count in plain words: 950, 12.5 k, 1.2 M.
@@ -300,6 +309,7 @@ function card(account) {
       account.automatic ? null : el("span", { class: "who", title: "Only jobs that name it with --account run on it" }, "manual"),
       el("span", { class: "prio" }, "priority " + account.priority)),
     el("div", { class: "rows" }, account.groups.map((g) => groupRow(account, g))),
+    account.banked_resets ? el("div", { class: "banked", title: "peeragent never claims one" }, account.banked_resets + (account.banked_resets === 1 ? " banked reset" : " banked resets") + " you can claim in the desktop app") : null,
     account.running.length ? el("div", { class: "jobs" }, account.running.map((j) =>
       el("span", { class: "job", title: j.cwd }, j.job_id + " " + shortModel(j.model || "") + " · " + folderName(j.cwd)))) : null,
     el("div", { class: "foot" },

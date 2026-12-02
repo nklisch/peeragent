@@ -55,6 +55,9 @@ type AccountStatus struct {
 	CooldownReason  string    `json:"cooldown_reason,omitempty"`
 	LastUsedAt      time.Time `json:"last_used_at,omitzero"`
 	QuotaProbedAt   time.Time `json:"quota_probed_at,omitzero"`
+	// BankedResets is how many banked resets agy says the account could
+	// claim in the desktop app; the pool never claims one.
+	BankedResets int `json:"banked_resets,omitempty"`
 	// QuotaProbeDue says an idle account may be probed for its quota now.
 	QuotaProbeDue bool                 `json:"quota_probe_due,omitempty"`
 	Groups        []AccountGroupStatus `json:"groups"`
@@ -79,8 +82,10 @@ type AccountGroupStatus struct {
 // hold or move anything; Low that it is below the threshold.
 type QuotaView struct {
 	Quota
-	Stale bool `json:"stale,omitempty"`
-	Low   bool `json:"low,omitempty"`
+	// Lowest is the window that binds.
+	Lowest *Window `json:"lowest,omitempty"`
+	Stale  bool    `json:"stale,omitempty"`
+	Low    bool    `json:"low,omitempty"`
 }
 
 // View builds the status at now.
@@ -93,7 +98,7 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 		state := st.account(account.Name)
 		view := AccountStatus{
 			Name: account.Name, Priority: account.Priority, Enabled: account.Enabled, Automatic: account.Automatic,
-			SignIn: "signed_in", LastUsedAt: state.LastUsedAt, QuotaProbedAt: state.QuotaProbedAt, QuotaProbeDue: QuotaReadable() && probeDue(st, account.Name, Groups, now), Running: running[account.Name],
+			SignIn: "signed_in", LastUsedAt: state.LastUsedAt, QuotaProbedAt: state.QuotaProbedAt, BankedResets: state.BankedResets, QuotaProbeDue: QuotaReadable() && probeDue(st, account.Name, Groups, now), Running: running[account.Name],
 		}
 		if view.Running == nil {
 			view.Running = []RunningJob{}
@@ -116,7 +121,13 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 			}
 			if q := groupState.Quota; q != nil {
 				_, counts := state.reading(group, now)
-				entry.Quota = &QuotaView{Quota: *q, Stale: !counts, Low: state.low(group, now)}
+				view := QuotaView{Quota: *q, Stale: !counts, Low: state.low(group, now)}
+				// A window that has refilled since says nothing now.
+				view.Windows = q.live(now)
+				if low, ok := q.Lowest(now); ok {
+					view.Lowest = &low
+				}
+				entry.Quota = &view
 			}
 			switch {
 			case !account.Enabled:

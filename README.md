@@ -337,12 +337,12 @@ peeragent agy-pool                 # per account: ready, spent until, cooling, n
 ```
 
 Every job of a quota group (all Gemini models; all non-Google models such as
-Opus) goes to that group's one active account while it has room, so the prompt
-cache stays warm; when it is spent the group moves to the account whose quota
-is known to reset soonest, then by priority. The pool reads each account's quota
-left from agy itself (the language server of an agy it started, on loopback; on
-Linux): an account read empty waits for its reset, and the active account hands
-the group on below a tenth left, before a job runs it dry. A job that meets an account's
+Opus) goes to that group's one active account, so the prompt cache stays warm:
+the account whose weekly limit resets soonest, then by priority; a 5-hour limit
+only steps around an account. The pool reads each account's weekly and 5-hour
+limits from agy itself (the quota summary of an agy it started, on loopback; on
+Linux): an account with a limit empty waits for that limit's reset, and one
+below a tenth left is stepped around before a job runs it dry. A job that meets an account's
 quota continues on the next account under the same job id (with the same prompt
 before any work, otherwise in a fresh conversation told where the work began
 and what to check before repeating anything), and ends `usage_limited` with
@@ -359,8 +359,8 @@ its conversations) manage the pool. The pool lives in
 account in it Gemini runs on agy's own sign-in.
 
 The pool has a local page: each account's state per quota group (ready, spent
-until a time, cooling, needs sign-in) with live countdowns, the share of each
-quota group's window left as agy reports it (with a bar, its reset and how old
+until a time, cooling, needs sign-in) with live countdowns, each quota
+group's weekly and 5-hour limits as agy reports them (each with a bar, its reset and how old
 the reading is; an idle account is read by a short agy start at most every ten
 minutes while the page is open), the tokens it has used since the group last
 reset where agy has not reported (read from the account's own conversations on

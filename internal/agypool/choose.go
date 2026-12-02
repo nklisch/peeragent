@@ -43,14 +43,16 @@ type Decision struct {
 //
 // Candidates are enabled, automatic, signed in, not cooling, not holding the
 // model's quota group (a stop's hold, or a fresh reading of none left), and
-// not yet tried by this job. A resumed session's account is taken first
-// while it is a candidate, low or not. Otherwise, while some candidate has
-// room, one whose fresh reading is below the low threshold is passed over, so
-// a group moves on before it runs dry. The group's active account is kept while it is a
-// candidate, however many jobs run on it; otherwise the next account is the
-// candidate whose known reset for the group is soonest (unknown last), then
-// lower priority, then least recently used, then name. A pinned attempt takes
-// only its account, automatic or not.
+// not yet tried by this job; a limit read empty (weekly or 5-hour) holds the
+// account until that limit refills. A resumed session's account is taken
+// first while it is a candidate, low or not. Otherwise, while some candidate
+// has room, one whose fresh reading of either limit is below the low
+// threshold is passed over, so a group steps around it before it runs dry.
+// Of the rest, the first in compareNext's order takes the job and is the
+// group's active account: the one whose weekly limit resets soonest. Its
+// order is stable, so every job of the group stays on one account, for the
+// prompt cache, until a limit steps around it, and returns to it when that
+// limit refills. A pinned attempt takes only its account, automatic or not.
 func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 	group := gemini.QuotaGroup(req.Model)
 	tried := map[string]bool{}
@@ -98,16 +100,15 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 	if len(roomy) > 0 {
 		if active != "" && st.account(active).low(group, now) && slices.ContainsFunc(candidates, func(a Account) bool { return a.Name == active }) {
 			q, _ := st.account(active).reading(group, now)
-			why = fmt.Sprintf("%s had %d%% of %s left", active, int(q.Fraction*100), GroupLabel(group))
+			w, _ := q.Lowest(now)
+			why = fmt.Sprintf("%s had %d%% of its %s limit for %s left", active, int(w.Fraction*100), strings.ToLower(WindowName(w.Window)), GroupLabel(group))
 		}
 		candidates = roomy
 	}
-	for _, account := range candidates {
-		if active != "" && account.Name == active {
-			return Decision{Account: account.Name, Reason: ReasonActive}
-		}
-	}
 	slices.SortStableFunc(candidates, func(a, b Account) int { return compareNext(st, group, a, b, now) })
+	if candidates[0].Name == active {
+		return Decision{Account: active, Reason: ReasonActive}
+	}
 	return Decision{Account: candidates[0].Name, Reason: ReasonNext, From: active, Why: why}
 }
 
@@ -129,20 +130,23 @@ func (a AccountState) available(group string, now time.Time) bool {
 	return !a.signInBlocked() && !a.cooling(now) && !a.held(group, now)
 }
 
-// compareNext orders the accounts a group can move to.
+// compareNext orders a group's accounts: the account whose weekly limit
+// resets soonest first, so a week's quota is used before it is lost; an
+// account whose weekly reset is unknown (never read, or its week unused, when
+// agy's reset is only a week from now) after every known one; then priority,
+// then least recently used, then name. Resets within resetSameWithin are one
+// moment. The 5-hour limit never orders: it only steps around an account
+// (Choose).
 func compareNext(st State, group string, a, b Account, now time.Time) int {
-	ra, knownA := NextReset(st.account(a.Name).Groups[group].Resets, now)
-	rb, knownB := NextReset(st.account(b.Name).Groups[group].Resets, now)
+	ra, knownA := st.account(a.Name).weeklyReset(group, now)
+	rb, knownB := st.account(b.Name).weeklyReset(group, now)
 	switch {
 	case knownA != knownB:
 		if knownA {
 			return -1
 		}
 		return 1
-	case knownA && sameReset(ra, rb):
-		// Resets several stops read a little apart are one moment: priority
-		// breaks the tie.
-	case knownA:
+	case knownA && !sameReset(ra, rb):
 		return ra.Compare(rb)
 	case a.Priority != b.Priority:
 		return a.Priority - b.Priority
@@ -151,6 +155,22 @@ func compareNext(st State, group string, a, b Account, now time.Time) int {
 		return c
 	}
 	return strings.Compare(a.Name, b.Name)
+}
+
+// weeklyReset is when the group's weekly limit on the account refills, from
+// agy's latest reading of it, stale or not (a reading too old to hold still
+// orders): known while that week is in use and its reset is ahead.
+func (a AccountState) weeklyReset(group string, now time.Time) (time.Time, bool) {
+	q := a.Groups[group].Quota
+	if q == nil || !QuotaReadable() {
+		return time.Time{}, false
+	}
+	for _, w := range q.live(now) {
+		if w.Window == "weekly" && w.Fraction < 1 && w.ResetAt.After(now) {
+			return w.ResetAt, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // ceilSecond rounds a time up to the second it is shown in: a caller waking

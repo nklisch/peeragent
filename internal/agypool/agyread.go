@@ -17,10 +17,16 @@ import (
 	"github.com/nklisch/peeragent/internal/gemini"
 )
 
-// statusPath is agy's language server's user-status call (Connect, JSON).
-const statusPath = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
+// summaryPath is agy's language server's quota-summary call (Connect, JSON):
+// the weekly and 5-hour limits per group the desktop app shows. Its body asks
+// agy to refresh the summary first; without that agy can answer from hours
+// before.
+const (
+	summaryPath = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+	summaryBody = `{"forceRefresh":true}`
+)
 
-// statusBodyLimit bounds the answer read: it is some tens of kilobytes.
+// statusBodyLimit bounds the answer read: it is a few kilobytes.
 const statusBodyLimit = 4 << 20
 
 // QuotaReadable says this host can read quota from agy: Linux, where agy's
@@ -91,8 +97,8 @@ var loopbackClient = &http.Client{
 func askStatus(ctx context.Context, scheme string, port int) (Readings, error) {
 	ctx, cancel := context.WithTimeout(ctx, quotaLimits.ask)
 	defer cancel()
-	url := scheme + "://127.0.0.1:" + strconv.Itoa(port) + statusPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte("{}")))
+	url := scheme + "://127.0.0.1:" + strconv.Itoa(port) + summaryPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte(summaryBody)))
 	if err != nil {
 		return Readings{}, err
 	}
@@ -110,7 +116,7 @@ func askStatus(ctx context.Context, scheme string, port int) (Readings, error) {
 	if err != nil {
 		return Readings{}, fmt.Errorf("%s port %d: %w", scheme, port, err)
 	}
-	return ParseUserStatus(body)
+	return ParseQuotaSummary(body)
 }
 
 // readWhenUp asks agy until its language server answers with quota, or ctx

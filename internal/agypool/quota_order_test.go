@@ -11,7 +11,7 @@ import (
 )
 
 func reading(fraction float64, reset, at time.Time) Readings {
-	return Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: {Fraction: fraction, ResetAt: reset}}, At: at}
+	return Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: fiveHour(fraction, reset)}, At: at}
 }
 
 // Ending a watch abandons a read in flight: a cancel reaches agy's group at
@@ -169,7 +169,7 @@ func TestAnOlderReadingNeverReplacesANewerOne(t *testing.T) {
 				st = ApplyQuota(st, "a", r, QuotaFromJob, t0.Add(2*time.Minute))
 			}
 			q := st.Accounts["a"].Groups[gemini.QuotaGroupGemini].Quota
-			if q.Fraction != 0.6 || !q.ReadAt.Equal(t0.Add(time.Minute)) {
+			if q.Windows[0].Fraction != 0.6 || !q.ReadAt.Equal(t0.Add(time.Minute)) {
 				t.Fatalf("kept %+v", q)
 			}
 			if d := Choose(three(), st, Request{Model: neon, Only: "a"}, t0.Add(3*time.Minute)); d.Refusal != nil {
@@ -190,7 +190,7 @@ func TestAnOlderReadingNeverReplacesANewerOne(t *testing.T) {
 	}
 	wg.Wait()
 	_, st, _ := store.Load()
-	if q := st.Accounts["a"].Groups[gemini.QuotaGroupGemini].Quota; q == nil || q.Fraction != 0.7 {
+	if q := st.Accounts["a"].Groups[gemini.QuotaGroupGemini].Quota; q == nil || q.Windows[0].Fraction != 0.7 {
 		t.Fatalf("kept %+v", q)
 	}
 }

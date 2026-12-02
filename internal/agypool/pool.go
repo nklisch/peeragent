@@ -145,6 +145,9 @@ type AccountState struct {
 	// QuotaProbing is when the probe in flight ends at the latest: until then
 	// no job takes the account, so a probe's agy and a job's never meet.
 	QuotaProbing time.Time `json:"quota_probing,omitzero"`
+	// BankedResets is how many banked resets agy last said the account could
+	// claim in the desktop app. The pool never claims one.
+	BankedResets int `json:"banked_resets,omitempty"`
 	// Groups holds each quota group's hold and the resets the account was
 	// told for it.
 	Groups map[string]GroupState `json:"groups,omitempty"`
@@ -192,6 +195,7 @@ func (s State) clone() State {
 			state.Resets = slices.Clone(state.Resets)
 			if state.Quota != nil {
 				quota := *state.Quota
+				quota.Windows = slices.Clone(quota.Windows)
 				state.Quota = &quota
 			}
 			groups[group] = state
@@ -242,7 +246,7 @@ func Tidy(cfg Config, st State, now time.Time) State {
 			if !now.Before(state.HeldUntil) {
 				state.HeldUntil, state.Stop, state.Model = time.Time{}, "", ""
 			}
-			if state.Quota != nil && !state.Quota.ResetAt.IsZero() && !now.Before(state.Quota.ResetAt) {
+			if state.Quota != nil && len(state.Quota.live(now)) == 0 {
 				// The window it read has reset: it says nothing now.
 				state.Quota = nil
 			}

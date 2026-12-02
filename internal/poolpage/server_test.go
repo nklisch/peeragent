@@ -320,9 +320,15 @@ func mixedPool(t *testing.T, store agypool.Store, now time.Time) {
 		*st, _ = agypool.Observe(*st, "b", "claude-opus-5-5", gemini.Outcome{Kind: gemini.KindBusy, RetryDelay: 3 * time.Minute, Message: "busy (429)"}, "", now)
 		*st, _ = agypool.Observe(*st, "c", "", gemini.Outcome{Kind: gemini.KindSignIn, Message: "sign-in rejected (401)"}, "", now)
 		*st = agypool.ApplyQuota(*st, "a", agypool.Readings{Groups: map[string]agypool.GroupQuota{
-			gemini.QuotaGroupGemini: {Fraction: 0.953, ResetAt: now.Add(6*time.Hour + 12*time.Minute)}}}, agypool.QuotaFromJob, now.Add(-8*time.Minute))
+			gemini.QuotaGroupGemini: {Windows: []agypool.Window{
+				{ID: "gemini-weekly", Window: "weekly", Fraction: 0.846, ResetAt: now.Add(6*24*time.Hour + 6*time.Hour)},
+				{ID: "gemini-5h", Window: "5h", Fraction: 0.953, ResetAt: now.Add(2*time.Hour + 12*time.Minute)}}}}, Banked: 1},
+			agypool.QuotaFromJob, now.Add(-8*time.Minute))
 		*st = agypool.ApplyQuota(*st, "a", agypool.Readings{Groups: map[string]agypool.GroupQuota{
-			gemini.QuotaGroupNonGoogle: {Fraction: 0.08, ResetAt: now.Add(2*time.Hour + 5*time.Minute)}}}, agypool.QuotaFromProbe, now.Add(-2*time.Minute))
+			gemini.QuotaGroupNonGoogle: {Windows: []agypool.Window{
+				{ID: "3p-weekly", Window: "weekly", Fraction: 0.30, ResetAt: now.Add(6 * 24 * time.Hour)},
+				{ID: "3p-5h", Window: "5h", Fraction: 0.08, ResetAt: now.Add(2*time.Hour + 5*time.Minute)}}}}, Banked: 1},
+			agypool.QuotaFromProbe, now.Add(-2*time.Minute))
 		// b ran out of Gemini quota an hour ago; the reset before was 6
 		// hours ago.
 		state := st.Accounts["b"]
@@ -452,7 +458,7 @@ func TestTheT3FeedDecodesAsT3Reads(t *testing.T) {
 	}
 	// A ready group carries the share agy reported used; a group agy has not
 	// reported has no window, and an account with neither has none at all.
-	if a := windows["a"]; len(a) != 2 || a[0]["usedPercent"] != 4.7 || a[1]["usedPercent"] != float64(92) || a[0]["resetsAt"] == nil || instances["a"] != "antigravity-a" || instances["b"] != nil {
+	if a := windows["a"]; len(a) != 4 || a[0]["usedPercent"] != 15.4 || a[0]["kind"] != "weekly" || a[1]["usedPercent"] != 4.7 || a[1]["kind"] != "session" || a[3]["usedPercent"] != float64(92) || a[0]["resetsAt"] == nil || instances["a"] != "antigravity-a" || instances["b"] != nil {
 		t.Fatalf("a: %v %v", windows["a"], instances)
 	}
 	if b := windows["b"]; len(b) != 2 || b[0]["label"] != "Gemini spent" || b[0]["usedPercent"] != float64(100) || b[1]["label"] != "Opus cooling" {
@@ -510,7 +516,7 @@ func TestTheT3FeedSendsOnlyReadingsThatCount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			status := agypool.Status{Accounts: []agypool.AccountStatus{{Name: "a", Groups: []agypool.AccountGroupStatus{{
 				Group: gemini.QuotaGroupGemini, State: "ready",
-				Quota: &agypool.QuotaView{Quota: agypool.Quota{Fraction: 0, ResetAt: time.Now().Add(-time.Hour), ReadAt: time.Now().Add(-2 * time.Hour)}, Stale: tc.stale},
+				Quota: &agypool.QuotaView{Quota: agypool.Quota{Windows: []agypool.Window{{Window: "5h", Fraction: 0, ResetAt: time.Now().Add(-time.Hour)}}, ReadAt: time.Now().Add(-2 * time.Hour)}, Stale: tc.stale},
 			}}}}}
 			feed := T3Feed(agypool.Config{}, status)
 			if got := len(feed.Accounts[0].Windows); got != tc.windows {

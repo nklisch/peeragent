@@ -76,57 +76,6 @@ func withResets(st State, account string, resets ...Reset) State {
 	return st
 }
 
-func TestASpentGroupMovesToTheSoonestKnownReset(t *testing.T) {
-	week := 7 * 24 * time.Hour
-	// Three resets a week apart, all past: c's next is carried to t0+1d.
-	weekly := []Reset{
-		{At: t0.Add(-3*week + 24*time.Hour), Told: t0.Add(-3*week - 48*time.Hour)},
-		{At: t0.Add(-2*week + 24*time.Hour), Told: t0.Add(-2*week - 48*time.Hour)},
-		{At: t0.Add(-week + 24*time.Hour), Told: t0.Add(-week)},
-	}
-	for _, tc := range []struct {
-		name   string
-		resets []Reset
-		want   string
-	}{
-		{"carried forward", weekly, "c"},
-		// Control: told once, the reset has passed and nothing carries it.
-		{"control: told once", weekly[2:], "b"},
-		// Control: two dates show no period; they may lie cycles apart.
-		{"control: two dates", weekly[1:], "b"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := three()
-			active := State{Active: map[string]string{gemini.QuotaGroupGemini: "a"}}
-			st, first := take(t, cfg, withResets(active, "c", tc.resets...), Request{Model: neon}, t0)
-			if first.Account != "a" || first.Reason != ReasonActive {
-				t.Fatalf("first took %+v", first)
-			}
-			st, _ = Observe(st, "a", neon, quota(neon, t0.Add(4*time.Hour)), "job", t0)
-			// A new job, and a job failing over from a, both go to the same account.
-			if failover := Choose(cfg, st, Request{Model: neon, Tried: []string{"a"}}, t0); failover.Account != tc.want {
-				t.Fatalf("failover took %q, want %q", failover.Account, tc.want)
-			}
-			st, next := take(t, cfg, st, Request{Model: neon}, t0.Add(time.Minute))
-			if next.Account != tc.want || next.Reason != ReasonNext || next.From != "a" || st.Active[gemini.QuotaGroupGemini] != tc.want {
-				t.Fatalf("next %+v active %q, want %q", next, st.Active[gemini.QuotaGroupGemini], tc.want)
-			}
-
-			// a's hold ends; it does not take the group back from the account
-			// now active while that one has room.
-			later := t0.Add(5 * time.Hour)
-			if back := Choose(cfg, st, Request{Model: neon}, later); back.Account != tc.want || back.Reason != ReasonActive {
-				t.Fatalf("after a's hold: %+v", back)
-			}
-			// Control: once the active one stops being a candidate, a rejoins.
-			st, _ = Observe(st, tc.want, neon, quota(neon, later.Add(time.Hour)), "job", later)
-			if back := Choose(cfg, st, Request{Model: neon}, later); back.Account != "a" {
-				t.Fatalf("active spent, then %+v", back)
-			}
-		})
-	}
-}
-
 func TestNextResetCarriesAToldResetForwardByItsPeriod(t *testing.T) {
 	hour := time.Hour
 	for _, tc := range []struct {

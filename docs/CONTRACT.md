@@ -537,10 +537,12 @@ does a resumed session with no pool account in its job history.
 - `GET /t3/quota.json` is T3 Code's HTTP quota source (`version: 1`): one
   account per pool account (`id` its name, `label` `Antigravity · NAME`,
   `providerInstanceId` from the account's `t3_instance` in `pool.json` when
-  set) and one window per quota group (`kind: "other"`): a spent or cooling
-  group at `usedPercent: 100` with `resetsAt` its return; otherwise the share
-  agy reported used while that reading counts (fresh, its window not yet
-  reset), with `resetsAt` while its window is in use. A group
+  set) and, per quota group, each of its limits while agy's reading of it
+  counts (fresh, the limit not yet refilled): the weekly one as
+  `kind: "weekly"` and the 5-hour one as `kind: "session"`, at the share used,
+  with `resetsAt` while it is in use; a group held by a stop its reading does
+  not explain, or cooling, adds a `kind: "other"` window at
+  `usedPercent: 100` with `resetsAt` its return. A group
   agy has not reported has no window.
 - `install-service` writes the systemd user unit
   `peeragent-agy-pool.service` (running `serve --no-browser` with this
@@ -561,13 +563,19 @@ group, and not yet tried by this job. Every Gemini model shares one quota
 group, every non-Google model (Opus) the other.
 
 The pool reads each account's quota from agy's own local language server
-(`GetUserStatus` on the loopback ports of an agy it started; never a Google
-endpoint, never a credential): every model's remaining fraction and reset,
-kept per group as its lowest model's, with when it was read and whether from
-a job's agy or a probe; a reading taken before the newest a group has seen
-is dropped, whatever order they arrive in, and a reading from before a reset
-never holds after it. A model whose fraction is left out
-with a reset has none left. A job's agy is read at most once a minute per
+(`RetrieveUserQuotaSummary` with `{"forceRefresh":true}` on the loopback
+ports of an agy it started; never a Google endpoint, never a credential, and
+never `ClaimBankedQuotaReset`, which spends a banked reset): each quota group's
+limits, a weekly and a 5-hour one, with the share left and when each refills,
+as the desktop app shows them. Groups are matched by agy's display name
+("Gemini Models"; "Claude and GPT models" is the non-Google group); another
+group is logged once and left out, as is a disabled limit. A limit with its
+fraction left out has none left. Only the groups' names and their limits'
+ids, windows, fractions or amounts, disabled flags and resets are decoded.
+Each reading is kept with when it was read and whether from a job's agy or a
+probe; a reading taken before the newest a group has seen is dropped,
+whatever order they arrive in, and a reading from before a reset never holds
+after it. The banked resets agy reports are shown, never claimed. A job's agy is read at most once a minute per
 account while it runs and as each attempt ends; a cancel never waits on a
 read. An idle account is probed, at most once every ten minutes, when the
 page or the T3 feed is polled or before a choice that keeps or moves to it,
@@ -580,24 +588,27 @@ a minute from that moment; the probe, its agy's stop included, ends inside
 the reservation. Until then a job whose choice falls on that account waits,
 then probes what its new choice turns on, so a probe's agy and a job's never
 run at once on one account. A reading
-counts for ten minutes. While it counts, a group read empty
-holds the account until its reset as a quota stop does, and an account below
-a tenth left is passed over, the active one included, while another candidate
-is above it; with none above it the low accounts still take jobs. A stale
-reading holds nothing and moves nothing. A used window's reset is a reset agy
-named and orders the next account as a stop's does; an unused window's reset
-is a window from now and is not kept. A reading never lifts a stop's hold:
-Antigravity's limit on non-Google models can stop an account whose Opus still
-reads full. Hosts other than Linux read no quota, and readings carried in a
-state file from another host steer nothing. Each group has one active
-account that every job of the group takes while it is a candidate, parallel
-jobs included; a resumed session takes its own account first, low or not,
-while it has any room: moving it would lose its saved conversation. Otherwise the
-group moves to the account whose known reset for the group is soonest (resets
-agy named in earlier stops, or in its diagnostics of them, never the one-hour
-default; once passed, carried forward only by the period three of them show
-with equal gaps; unknown last; resets within five minutes count as one), then
-lower priority, then least recently used, then name. The choice and the write
+counts for ten minutes. While it counts, a group whose weekly or 5-hour limit
+is empty holds the account until that limit refills (the later of the two
+when both are), as a quota stop does, and an account whose lower limit is
+below a tenth left is passed over while another candidate is above it; with
+none above it the low accounts still take jobs. A limit past its reset counts
+as refilled. A stale reading holds nothing and moves nothing; it still
+orders. A reading never lifts a stop's hold. Hosts other than Linux read no quota, and readings carried in a
+state file from another host steer nothing.
+
+The order is a ruling: the account whose weekly limit resets soonest goes
+first, so a week's quota is used before it is lost, and a 5-hour limit only
+steps around an account, never orders it. Within a group, candidates are
+ordered by their weekly limit's reset from agy's latest reading (known while
+that week is in use; resets within five minutes count as one); an account
+whose weekly reset is unknown comes after every known one; then lower
+priority, then least recently used, then name. The first in that order takes
+every job of the group and is its active account, parallel jobs included, so
+jobs stay on one account for the prompt cache until a limit (5-hour or weekly)
+steps around it, and return to it when an account with a sooner weekly reset
+is eligible again. A resumed session takes its own account first, low or
+not, while it has any room: moving it would lose its saved conversation. The choice and the write
 that names the job's account happen under `pool.lock`.
 
 How an attempt ended changes the pool: a quota stop holds the account's group

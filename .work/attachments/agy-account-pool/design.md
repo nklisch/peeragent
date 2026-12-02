@@ -28,8 +28,8 @@ evidence.
   signing in again.
 - No call is made to Google's internal APIs by peeragent. What the pool knows about quota it learns
   from its own jobs' stops and from agy itself: the language server inside every agy the pool starts
-  answers `GetUserStatus` on loopback with each model's remaining fraction and reset ("Reading quota
-  from agy", below).
+  answers `RetrieveUserQuotaSummary` on loopback with each quota group's weekly and 5-hour limits
+  ("Reading quota from agy", below).
 
 ## Where each part lives
 
@@ -109,16 +109,19 @@ Candidates for a job's next attempt on model M are the accounts that are enabled
 needing sign-in or verification, not cooling (`now >= cooldown_until`), not holding M
 (`now >= held_until[M]`) and not yet tried in this job. M's quota group (every Gemini model is one
 group, every non-Google model the other) has one active account, recorded in the state file; every
-job of the group takes it while it is a candidate, however many jobs already run there, because a
-warm prompt cache is worth more than spreading. Only when the active account stops being a candidate
-(its group is spent, it is cooling, it needs sign-in, or it was tried in this job) does the group's
-next account become active, in this order: the soonest known reset of the group's quota on that
-account first, so quota that would refill anyway is spent before quota that would wait; an account
-with no known reset after every account with one; then priority (lower first), then least recently
-used, then name. Antigravity names a reset only when an account is spent, so the pool keeps each
-reset it is told for each account and group, and carries it forward by the window's period once two
-resets of the same window show one. A spent account rejoins in priority order once its hold ends; it does not take the group back
-from the account now active unless that one stops being a candidate.
+job of the group takes it, however many jobs already run there, because a warm prompt cache is worth
+more than spreading.
+
+**The order [required]:** the account whose weekly limit resets soonest goes first, and a 5-hour
+limit only steps around an account. Candidates are ordered by their weekly limit's reset from agy's
+latest reading (known while that week is in use), so a week's quota is used before it is lost; an
+account whose weekly reset is unknown after every one known; ties and unknowns by priority (lower
+first), then least recently used, then name. An account whose 5-hour limit is empty or below the
+move-on threshold is skipped until that limit refills; one whose weekly limit is at 0 is skipped until
+its weekly reset; neither decides the order. The first candidate in the order is the active account:
+jobs stay on it until a limit steps around it (one account until its limit, not round robin, for the
+prompt cache), and new jobs return to an account with a sooner weekly reset as soon as it is eligible
+again. A resumed session stays on its own account while it has room.
 
 - `--account NAME` (Gemini only; `--profile` stays Codex's): that account only, automatic or not.
   Its stops are recorded so unpinned jobs route round it; nothing is substituted. When it has no
@@ -137,21 +140,26 @@ so two jobs starting together see each other.
 
 Every `agy acp` runs agy's language server in its own process on two loopback ports, one plain HTTP
 and one HTTPS with a certificate it made itself. `POST
-/exa.language_server_pb.LanguageServerService/GetUserStatus` (`Content-Type: application/json`,
-`Connect-Protocol-Version: 1`, body `{}`) answers with no token: `userStatus.cascadeModelConfigData
-.clientModelConfigs[]` carries each model's `label` and `quotaInfo {remainingFraction, resetTime}`.
-agy fetches that status as its own client, as the desktop app does; the pool asks only the local
-agy. The answer also names the Google account, its picture and its plan: only the quota fields are
-decoded, and nothing else is logged, stored or shown.
+/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary` (`Content-Type:
+application/json`, `Connect-Protocol-Version: 1`, body `{"forceRefresh":true}`; without the refresh
+agy answers from hours before) answers with no token: `response.groups[]`, each with a
+`displayName` ("Gemini Models", "Claude and GPT models") and `buckets[]` (`bucketId` such as
+`gemini-weekly` or `3p-5h`, `window` `weekly`, `5h` or `daily`, `remainingFraction` or
+`remainingAmount`, `disabled`, `resetTime`), and `bankedResets[]`. It is the summary the desktop app
+shows. agy fetches it as its own client; the pool asks only the local agy and decodes only those
+fields. `GetUserStatus`'s per-model `quotaInfo` is not read: it showed every Claude model full while
+the summary showed the Claude/GPT 5-hour limit empty and the week at 0.30.
+`ClaimBankedQuotaReset` is never called (it spends a banked reset); banked resets are shown on the
+page, to claim in the desktop app.
 
 - **Ports:** on Linux, the process's socket inodes (`/proc/PID/fd`) matched against the sockets
   listening on 127.0.0.1 (the one address dialled) in `/proc/PID/net/tcp` and `tcp6`; each port is
   asked over HTTP, then HTTPS, the whole read bounded at once.
   Other platforms read no quota and say so on the page; the pool works from stops alone there.
-- **Groups:** a label starting `Gemini` is the Gemini group; `Claude` or `GPT` the non-Google group;
-  anything else (agy's `Orchestrator (...)` entries) is logged once as an event and left out. A
-  group's reading is its lowest model's. protobuf's JSON leaves a zero out, so a model with a reset
-  and no fraction has none left.
+- **Groups:** a display name naming Gemini is the Gemini group; Claude or GPT the non-Google group;
+  anything else is logged once as an event and left out. A disabled bucket is left out. protobuf's
+  JSON leaves a zero out, so a bucket with no fraction or amount has none left; an amount counts as
+  room while above 0.
 - **When:** a running job's agy through the runner's watch hook, at most once a minute per account
   across every job, and once more as each attempt ends (not when it was cancelled); ending the watch
   abandons a read in flight, never waits on it. An idle account is probed when the page or the T3
@@ -164,23 +172,18 @@ decoded, and nothing else is logged, stored or shown.
   variables dropped), opens a session without a prompt (the language server starts with the first
   session), is asked once, and is stopped by its own pid with its process group; at most once every
   ten minutes per account. All three bounds are starting values.
-- **What it changes:** a reading counts for ten minutes. While it counts, a group read empty holds
-  the account until its reset, as a stop's hold does; a group below a tenth left passes the account
-  over while another candidate is above it, so the active account hands the group on before a job
+- **What it changes:** a reading counts for ten minutes. While it counts, a group whose weekly or
+  5-hour limit is empty holds the account until that limit refills (the later when both are), as a
+  stop's hold does; a group whose lower limit is below a tenth left passes the account over while
+  another candidate is above it, so the active account hands the group on before a job
   runs it dry mid-turn (a turn often spends a few hundredths of a five-hour window, and the jobs
   already there keep running). A resumed session keeps its own account while it has any room. A
   stale reading holds nothing and moves nothing; it only orders. Readings are ordered by when they
   were taken: an older one arriving late is dropped, even after the newer reading lapsed with its
   window, so a reading from before a reset never holds after it.
-- **Resets:** a used window's reset (fraction below one) is a reset agy named and is kept with the
-  stops' resets, so the next account is still the one whose reset is soonest. A full window's reset
-  moves with the clock (a window from now) and is not kept. A reading never lifts a stop's hold:
-  on 1.5.21 Antigravity's third-party limit stopped an account whose Opus models all read full.
-
-claude-unlimited orders by the soonest known reset first, and so does this pool, by the designer's
-ruling. Antigravity tells a reset only once an account is spent, so the key comes from the resets the
-pool has been told and carried forward by their period; where none is known the account sorts after
-those with one.
+- **Resets:** the weekly limit's reset orders accounts (above) while that week is in use; a full
+  limit's reset moves with the clock (a window from now) and says nothing. A limit past its reset
+  counts as refilled. A reading never lifts a stop's hold.
 
 ## Classifying how an attempt ended
 
@@ -339,10 +342,10 @@ Google account, and an Opus-on-agy stop marks `agy` down. With the pool:
    `load`, `close` and `list`; T3 resumes with `resume`.
 8. **Holds are per quota group.** Every Gemini model shares one group and every non-Google model
    the other (settled): a stop on one model holds its whole group on that account.
-9. **No separate five-hour and weekly windows.** Antigravity's stops carry short resets (minutes) and
-   long ones (about five days); each is a hold until a time.
-10. **Leases are derived from the job index**, not kept with process ids to reap; the reset-first
-    order comes from the resets the pool was told (above).
+9. **Separate five-hour and weekly limits.** agy's quota summary names both per group; each empty
+   limit holds until its own reset, and a stop's hold stands beside them.
+10. **Leases are derived from the job index**, not kept with process ids to reap; the order comes
+    from agy's weekly resets (above).
 11. **`--profile` is taken** (Codex's profile); pinning is `--account`.
 12. **Pre-work versus mid-work is read from the stream**, not from a planner-step query.
 13. **The account folders get the user's agy config by a link**, or pool jobs would lose the hooks,

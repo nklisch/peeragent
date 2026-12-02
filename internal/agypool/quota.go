@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,10 +13,11 @@ import (
 )
 
 // An account's quota is read from agy's own language server, which every
-// `agy acp` the pool starts runs on loopback: its GetUserStatus answer names,
-// for each model, the fraction of its window left and when the window resets.
-// agy fetches that status as its own client; peeragent asks only the local
-// agy, never Google.
+// `agy acp` the pool starts runs on loopback: its RetrieveUserQuotaSummary
+// answer names, for each quota group, each limit (weekly, 5-hour) with the
+// share left and when it refills, as the desktop app shows them. agy fetches
+// the summary as its own client; peeragent asks only the local agy, never
+// Google, and never claims a banked reset (ClaimBankedQuotaReset spends one).
 
 // Where a quota reading came from.
 const (
@@ -83,95 +86,150 @@ var quotaLimits = struct {
 	newestKept: 24 * time.Hour,
 }
 
-// Quota is one quota group's reading on one account.
+// Quota is one quota group's reading on one account: each of the group's
+// limits (Antigravity keeps a weekly and a 5-hour one), as agy reported it.
 type Quota struct {
-	// Fraction is the share of the window left, 0 to 1.
-	Fraction float64 `json:"fraction"`
-	// ResetAt is when agy says the window resets. While the group is unused
-	// it is a window from now, not a moment anything waits for.
-	ResetAt time.Time `json:"reset_at,omitzero"`
+	Windows []Window  `json:"windows"`
 	ReadAt  time.Time `json:"read_at"`
 	Source  string    `json:"source"`
 }
 
-// GroupQuota is one quota group as one reading saw it.
-type GroupQuota struct {
-	Fraction float64
-	ResetAt  time.Time
+// Window is one limit of a quota group.
+type Window struct {
+	// ID is agy's bucket id (gemini-weekly, 3p-5h) and Window its length
+	// (weekly, 5h, daily).
+	ID     string `json:"id"`
+	Window string `json:"window"`
+	// Fraction is the share left, 0 to 1. A limit agy counts in units
+	// instead has Amount, and Fraction 1 while any is left.
+	Fraction float64 `json:"fraction"`
+	Amount   *int64  `json:"amount,omitempty"`
+	// ResetAt is when agy says the limit refills. While it is unused it is a
+	// window from now, not a moment anything waits for.
+	ResetAt time.Time `json:"reset_at,omitzero"`
 }
 
-// Readings are one GetUserStatus answer by quota group, with the labels of
-// models that fit no group. At is when the read began: readings are ordered
-// by it, never by when they reach the store.
+// live are the windows a reading still says something about at now: those
+// whose reset has not passed. A window that has reset is full again.
+func (q Quota) live(now time.Time) []Window {
+	var out []Window
+	for _, w := range q.Windows {
+		if w.ResetAt.IsZero() || now.Before(w.ResetAt) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// Lowest is the live window with the least left: the one that binds.
+func (q Quota) Lowest(now time.Time) (Window, bool) {
+	var low Window
+	found := false
+	for _, w := range q.live(now) {
+		if !found || w.Fraction < low.Fraction {
+			low, found = w, true
+		}
+	}
+	return low, found
+}
+
+// GroupQuota is one quota group as one reading saw it.
+type GroupQuota struct {
+	Windows []Window
+}
+
+// Readings are one RetrieveUserQuotaSummary answer by quota group, with the
+// names of groups that fit neither of the pool's, and how many banked resets
+// the account could claim in the desktop app (the pool never claims one). At
+// is when the read began: readings are ordered by it, never by when they
+// reach the store.
 type Readings struct {
 	Groups  map[string]GroupQuota
 	Unknown []string
+	Banked  int
 	At      time.Time
 }
 
-// errNoQuota says agy answered without any model's quota: its language
-// server is up but has not fetched the status yet.
-var errNoQuota = errors.New("agy's status names no model quota yet")
+// errNoQuota says agy answered without any group's quota: its language
+// server is up but has not fetched the summary yet.
+var errNoQuota = errors.New("agy's quota summary names no group yet")
 
-// userStatus is the part of GetUserStatus's answer the pool reads. The
-// answer also names the Google account; those fields are never decoded.
-type userStatus struct {
-	UserStatus *struct {
-		CascadeModelConfigData struct {
-			ClientModelConfigs []struct {
-				Label     string `json:"label"`
-				QuotaInfo *struct {
-					RemainingFraction *float64 `json:"remainingFraction"`
-					ResetTime         string   `json:"resetTime"`
-				} `json:"quotaInfo"`
-			} `json:"clientModelConfigs"`
-		} `json:"cascadeModelConfigData"`
-	} `json:"userStatus"`
+// quotaSummary is the part of RetrieveUserQuotaSummary's answer the pool
+// reads; nothing else in it is decoded.
+type quotaSummary struct {
+	Response *struct {
+		Groups []struct {
+			DisplayName string `json:"displayName"`
+			Buckets     []struct {
+				BucketID          string          `json:"bucketId"`
+				Window            string          `json:"window"`
+				RemainingFraction *float64        `json:"remainingFraction"`
+				RemainingAmount   json.RawMessage `json:"remainingAmount"`
+				Disabled          bool            `json:"disabled"`
+				ResetTime         string          `json:"resetTime"`
+			} `json:"buckets"`
+		} `json:"groups"`
+		BankedResets []struct {
+			Claimable      bool `json:"claimable"`
+			RemainingCount int  `json:"remainingCount"`
+		} `json:"bankedResets"`
+	} `json:"response"`
 }
 
-// ParseUserStatus reads each quota group's fraction left and reset from
-// GetUserStatus's answer: a group's reading is its lowest model's. agy
-// writes protobuf's JSON, which leaves a zero out, so a model with a reset
-// and no fraction has none left. A model whose label fits no group is named
-// in Unknown and left out. Errors never quote the answer.
-func ParseUserStatus(body []byte) (Readings, error) {
-	var status userStatus
-	if err := json.Unmarshal(body, &status); err != nil {
-		return Readings{}, errors.New("agy's status is not the JSON expected")
+// ParseQuotaSummary reads each quota group's limits from
+// RetrieveUserQuotaSummary's answer. A group is mapped by its display name;
+// one that fits neither of the pool's groups is named in Unknown and left
+// out. A disabled bucket is left out. A bucket with neither a fraction nor an
+// amount has none left (protobuf's JSON leaves a zero out). Errors never
+// quote the answer.
+func ParseQuotaSummary(body []byte) (Readings, error) {
+	var summary quotaSummary
+	if err := json.Unmarshal(body, &summary); err != nil {
+		return Readings{}, errors.New("agy's quota summary is not the JSON expected")
 	}
-	if status.UserStatus == nil {
-		return Readings{}, errors.New("agy's answer carries no user status")
+	if summary.Response == nil {
+		return Readings{}, errors.New("agy's answer carries no quota summary")
 	}
 	out := Readings{Groups: map[string]GroupQuota{}}
-	seen := map[string]bool{}
-	for _, model := range status.UserStatus.CascadeModelConfigData.ClientModelConfigs {
-		info := model.QuotaInfo
-		if info == nil {
-			continue
+	for _, banked := range summary.Response.BankedResets {
+		if banked.Claimable {
+			out.Banked += max(banked.RemainingCount, 1)
 		}
-		reset, err := time.Parse(time.RFC3339, info.ResetTime)
-		if info.ResetTime != "" && err != nil {
-			continue
-		}
-		var fraction float64
-		switch {
-		case info.RemainingFraction != nil:
-			fraction = min(max(*info.RemainingFraction, 0), 1)
-		case !reset.IsZero():
-			fraction = 0
-		default:
-			continue
-		}
-		group := labelGroup(model.Label)
+	}
+	for _, g := range summary.Response.Groups {
+		group := summaryGroup(g.DisplayName)
 		if group == "" {
-			if !seen[model.Label] {
-				seen[model.Label] = true
-				out.Unknown = append(out.Unknown, model.Label)
+			if !slices.Contains(out.Unknown, g.DisplayName) {
+				out.Unknown = append(out.Unknown, g.DisplayName)
 			}
 			continue
 		}
-		if have, ok := out.Groups[group]; !ok || fraction < have.Fraction {
-			out.Groups[group] = GroupQuota{Fraction: fraction, ResetAt: reset.UTC()}
+		var windows []Window
+		for _, b := range g.Buckets {
+			if b.Disabled {
+				continue
+			}
+			w := Window{ID: b.BucketID, Window: b.Window}
+			if b.ResetTime != "" {
+				reset, err := time.Parse(time.RFC3339, b.ResetTime)
+				if err != nil {
+					continue
+				}
+				w.ResetAt = reset.UTC()
+			}
+			switch amount, ok := parseAmount(b.RemainingAmount); {
+			case b.RemainingFraction != nil:
+				w.Fraction = min(max(*b.RemainingFraction, 0), 1)
+			case ok:
+				w.Amount = &amount
+				if amount > 0 {
+					w.Fraction = 1
+				}
+			}
+			windows = append(windows, w)
+		}
+		if len(windows) > 0 {
+			out.Groups[group] = GroupQuota{Windows: windows}
 		}
 	}
 	if len(out.Groups) == 0 {
@@ -180,14 +238,27 @@ func ParseUserStatus(body []byte) (Readings, error) {
 	return out, nil
 }
 
-// labelGroup is the quota group of a model agy names by label ("Gemini 4
-// Neon (High)", "Claude Opus 5.5 (Medium)"), or "" when it fits neither.
-func labelGroup(label string) string {
-	lower := strings.ToLower(strings.TrimSpace(label))
+// parseAmount reads protobuf's JSON int64: a string, or a number.
+func parseAmount(raw json.RawMessage) (int64, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0, false
+	}
+	var text string
+	if json.Unmarshal(raw, &text) != nil {
+		text = string(raw)
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+	return n, err == nil
+}
+
+// summaryGroup is the pool's quota group for one of agy's ("Gemini Models",
+// "Claude and GPT models"), or "" when it fits neither.
+func summaryGroup(name string) string {
+	lower := strings.ToLower(name)
 	switch {
-	case strings.HasPrefix(lower, "gemini"):
+	case strings.Contains(lower, "gemini"):
 		return gemini.QuotaGroupGemini
-	case strings.HasPrefix(lower, "claude"), strings.HasPrefix(lower, "gpt"):
+	case strings.Contains(lower, "claude"), strings.Contains(lower, "gpt"):
 		return gemini.QuotaGroupNonGoogle
 	}
 	return ""
@@ -195,13 +266,11 @@ func labelGroup(label string) string {
 
 // ApplyQuota keeps a reading of account name, stamped with when it was read
 // (readings.At, else now). A group's reading taken before the newest it has
-// seen is dropped, even once that reading is gone with its window: jobs and
+// seen is dropped, even once that reading is gone with its windows: jobs and
 // probes finish in any order, and a reading from before a reset never holds
-// after it. A reset a used window names
-// is a reset agy named, kept as a quota stop's is; an unused window's reset
-// is only a window from now and is not kept. A reading never lifts a hold a
-// stop set: Antigravity's limit on non-Google models can stop an account
-// whose models still read full.
+// after it. The reset of the window that binds, when it is in use, is a reset
+// agy named and kept as a quota stop's is; an unused window's reset is only a
+// window from now and is not kept. A reading never lifts a hold a stop set.
 func ApplyQuota(st State, name string, readings Readings, source string, now time.Time) State {
 	at := readings.At
 	if at.IsZero() {
@@ -210,6 +279,7 @@ func ApplyQuota(st State, name string, readings Readings, source string, now tim
 	at = at.UTC()
 	st = st.clone()
 	account := st.account(name)
+	newest := false
 	for _, group := range Groups {
 		reading, ok := readings.Groups[group]
 		if !ok {
@@ -219,41 +289,71 @@ func ApplyQuota(st State, name string, readings Readings, source string, now tim
 		if state.NewestRead.After(at) || state.Quota != nil && state.Quota.ReadAt.After(at) {
 			continue
 		}
+		newest = true
 		state.NewestRead = at
-		state.Quota = &Quota{Fraction: reading.Fraction, ResetAt: reading.ResetAt, ReadAt: at, Source: source}
-		if reading.Fraction < 1 && reading.ResetAt.After(at) {
-			state.Resets = addReset(state.Resets, Reset{At: reading.ResetAt, Told: at})
+		q := &Quota{Windows: slices.Clone(reading.Windows), ReadAt: at, Source: source}
+		state.Quota = q
+		if low, ok := q.Lowest(at); ok && low.Fraction < 1 && low.ResetAt.After(at) {
+			state.Resets = addReset(state.Resets, Reset{At: low.ResetAt, Told: at})
 		}
 		account.Groups[group] = state
+	}
+	if newest {
+		account.BankedResets = readings.Banked
 	}
 	st.Accounts[name] = account
 	return st
 }
 
-// reading is the group's reading while it counts: fresh, for a window that
+// reading is the group's reading while it counts: fresh, with a window that
 // has not reset since, and on a host that reads quota (a state file carried
 // from another machine steers nothing here).
 func (a AccountState) reading(group string, now time.Time) (Quota, bool) {
 	q := a.Groups[group].Quota
-	if q == nil || !QuotaReadable() || now.Sub(q.ReadAt) > quotaLimits.fresh || !q.ResetAt.IsZero() && !now.Before(q.ResetAt) {
+	if q == nil || !QuotaReadable() || now.Sub(q.ReadAt) > quotaLimits.fresh || len(q.live(now)) == 0 {
 		return Quota{}, false
 	}
 	return *q, true
 }
 
-// dryUntil is the reset of a group a fresh reading found empty; zero when it
-// did not.
+// dryUntil is when a group a fresh reading found empty has room again: the
+// latest reset among its empty windows; zero when none is empty.
 func (a AccountState) dryUntil(group string, now time.Time) time.Time {
-	if q, ok := a.reading(group, now); ok && q.Fraction <= 0 && q.ResetAt.After(now) {
-		return q.ResetAt
+	q, ok := a.reading(group, now)
+	if !ok {
+		return time.Time{}
 	}
-	return time.Time{}
+	var until time.Time
+	for _, w := range q.live(now) {
+		if w.Fraction <= 0 && w.ResetAt.After(until) {
+			until = w.ResetAt
+		}
+	}
+	return until
 }
 
-// low says a fresh reading found the group below the threshold.
+// low says a fresh reading found the group's binding window below the
+// threshold.
 func (a AccountState) low(group string, now time.Time) bool {
 	q, ok := a.reading(group, now)
-	return ok && q.Fraction < quotaLimits.low
+	if !ok {
+		return false
+	}
+	w, ok := q.Lowest(now)
+	return ok && w.Fraction < quotaLimits.low
+}
+
+// WindowName is a window's length for people: Weekly, 5-hour, Daily.
+func WindowName(window string) string {
+	switch window {
+	case "weekly":
+		return "Weekly"
+	case "5h":
+		return "5-hour"
+	case "daily":
+		return "Daily"
+	}
+	return window
 }
 
 // holdUntil is when the group takes jobs again: the later of a stop's hold
@@ -276,7 +376,14 @@ func (a AccountState) holdReason(group string, now time.Time) string {
 		return state.Stop
 	}
 	if !a.dryUntil(group, now).IsZero() {
-		return "agy reports none of this quota left"
+		q, _ := a.reading(group, now)
+		var spent []string
+		for _, w := range q.live(now) {
+			if w.Fraction <= 0 {
+				spent = append(spent, strings.ToLower(WindowName(w.Window)))
+			}
+		}
+		return "agy reports the " + strings.Join(spent, " and ") + " limit used up"
 	}
 	return state.Stop
 }
