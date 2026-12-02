@@ -119,7 +119,9 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 			if state.held(group, now) {
 				entry.HeldUntil, entry.Stop = state.holdUntil(group, now), state.holdReason(group, now)
 			}
-			if q := groupState.Quota; q != nil {
+			// A reading with no limits is one an older peeragent wrote: it
+			// says nothing here.
+			if q := groupState.Quota; q != nil && len(q.Windows) > 0 {
 				_, counts := state.reading(group, now)
 				view := QuotaView{Quota: *q, Stale: !counts, Low: state.low(group, now)}
 				// A window that has refilled since says nothing now.
