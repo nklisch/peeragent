@@ -15,10 +15,15 @@ type RunningJob struct {
 // Status is what `agy-pool status` shows, and what --json gives the picker
 // and the page.
 type Status struct {
-	Root     string          `json:"root"`
-	Now      time.Time       `json:"now"`
-	Groups   []GroupStatus   `json:"groups"`
-	Accounts []AccountStatus `json:"accounts"`
+	Root string    `json:"root"`
+	Now  time.Time `json:"now"`
+	// QuotaReadable says this host reads quota from agy; QuotaNote says why
+	// not when it does not.
+	QuotaReadable bool            `json:"quota_readable"`
+	QuotaNote     string          `json:"quota_note,omitempty"`
+	QuotaLow      float64         `json:"quota_low"`
+	Groups        []GroupStatus   `json:"groups"`
+	Accounts      []AccountStatus `json:"accounts"`
 }
 
 // GroupStatus sums up one quota group across the accounts jobs can choose.
@@ -43,14 +48,17 @@ type AccountStatus struct {
 	Enabled   bool   `json:"enabled"`
 	Automatic bool   `json:"automatic"`
 	// SignIn is signed_in, needs_sign_in or needs_verification.
-	SignIn          string               `json:"sign_in"`
-	SignInSince     time.Time            `json:"sign_in_since,omitzero"`
-	VerificationURL string               `json:"verification_url,omitempty"`
-	CooldownUntil   time.Time            `json:"cooldown_until,omitzero"`
-	CooldownReason  string               `json:"cooldown_reason,omitempty"`
-	LastUsedAt      time.Time            `json:"last_used_at,omitzero"`
-	Groups          []AccountGroupStatus `json:"groups"`
-	Running         []RunningJob         `json:"running"`
+	SignIn          string    `json:"sign_in"`
+	SignInSince     time.Time `json:"sign_in_since,omitzero"`
+	VerificationURL string    `json:"verification_url,omitempty"`
+	CooldownUntil   time.Time `json:"cooldown_until,omitzero"`
+	CooldownReason  string    `json:"cooldown_reason,omitempty"`
+	LastUsedAt      time.Time `json:"last_used_at,omitzero"`
+	QuotaProbedAt   time.Time `json:"quota_probed_at,omitzero"`
+	// QuotaProbeDue says an idle account may be probed for its quota now.
+	QuotaProbeDue bool                 `json:"quota_probe_due,omitempty"`
+	Groups        []AccountGroupStatus `json:"groups"`
+	Running       []RunningJob         `json:"running"`
 }
 
 // AccountGroupStatus is one quota group on one account. State is ready,
@@ -63,16 +71,29 @@ type AccountGroupStatus struct {
 	Stop      string    `json:"stop,omitempty"`
 	// NextReset is the soonest reset the pool knows ahead (NextReset).
 	NextReset time.Time `json:"next_reset,omitzero"`
+	// Quota is agy's latest reading of the group, when there is one.
+	Quota *QuotaView `json:"quota,omitempty"`
+}
+
+// QuotaView is a reading as the page shows it. Stale says it is too old to
+// hold or move anything; Low that it is below the threshold.
+type QuotaView struct {
+	Quota
+	Stale bool `json:"stale,omitempty"`
+	Low   bool `json:"low,omitempty"`
 }
 
 // View builds the status at now.
 func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) Status {
-	status := Status{Now: now, Accounts: []AccountStatus{}, Groups: []GroupStatus{}}
+	status := Status{Now: now, Accounts: []AccountStatus{}, Groups: []GroupStatus{}, QuotaReadable: QuotaReadable(), QuotaLow: quotaLimits.low}
+	if !status.QuotaReadable {
+		status.QuotaNote = quotaUnreadable
+	}
 	for _, account := range cfg.Accounts {
 		state := st.account(account.Name)
 		view := AccountStatus{
 			Name: account.Name, Priority: account.Priority, Enabled: account.Enabled, Automatic: account.Automatic,
-			SignIn: "signed_in", LastUsedAt: state.LastUsedAt, Running: running[account.Name],
+			SignIn: "signed_in", LastUsedAt: state.LastUsedAt, QuotaProbedAt: state.QuotaProbedAt, QuotaProbeDue: QuotaReadable() && probeDue(st, account.Name, now), Running: running[account.Name],
 		}
 		if view.Running == nil {
 			view.Running = []RunningJob{}
@@ -91,7 +112,11 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 			entry := AccountGroupStatus{Group: group, State: "ready", Active: st.Active[group] == account.Name}
 			entry.NextReset, _ = NextReset(groupState.Resets, now)
 			if state.held(group, now) {
-				entry.HeldUntil, entry.Stop = groupState.HeldUntil, groupState.Stop
+				entry.HeldUntil, entry.Stop = state.holdUntil(group, now), state.holdReason(group, now)
+			}
+			if q := groupState.Quota; q != nil {
+				_, counts := state.reading(group, now)
+				entry.Quota = &QuotaView{Quota: *q, Stale: !counts, Low: state.low(group, now)}
 			}
 			switch {
 			case !account.Enabled:

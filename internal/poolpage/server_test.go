@@ -304,8 +304,9 @@ func TestNoResponseCarriesACredential(t *testing.T) {
 	}
 }
 
-// mixedPool writes three accounts in mixed states: a ready and active, b
-// spent for Gemini models and cooling, c waiting for sign-in.
+// mixedPool writes three accounts in mixed states: a ready and active, with
+// agy's readings (Gemini read from a job's agy 8 minutes ago, Opus low from
+// a probe), b spent for Gemini models and cooling, c waiting for sign-in.
 func mixedPool(t *testing.T, store agypool.Store, now time.Time) {
 	t.Helper()
 	if err := store.Update(now, func(cfg *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
@@ -318,6 +319,10 @@ func mixedPool(t *testing.T, store agypool.Store, now time.Time) {
 		*st, _ = agypool.Observe(*st, "b", "gemini-4-neon", gemini.Outcome{Kind: gemini.KindQuota, ResetsAt: now.Add(2 * time.Hour), QuotaGroup: gemini.QuotaGroupGemini, Message: "Individual quota reached. Resets in 2h0m0s.", ResetFrom: gemini.ResetFromStop}, "", now)
 		*st, _ = agypool.Observe(*st, "b", "claude-opus-5-5", gemini.Outcome{Kind: gemini.KindBusy, RetryDelay: 3 * time.Minute, Message: "busy (429)"}, "", now)
 		*st, _ = agypool.Observe(*st, "c", "", gemini.Outcome{Kind: gemini.KindSignIn, Message: "sign-in rejected (401)"}, "", now)
+		*st = agypool.ApplyQuota(*st, "a", agypool.Readings{Groups: map[string]agypool.GroupQuota{
+			gemini.QuotaGroupGemini: {Fraction: 0.953, ResetAt: now.Add(6*time.Hour + 12*time.Minute)}}}, agypool.QuotaFromJob, now.Add(-8*time.Minute))
+		*st = agypool.ApplyQuota(*st, "a", agypool.Readings{Groups: map[string]agypool.GroupQuota{
+			gemini.QuotaGroupNonGoogle: {Fraction: 0.08, ResetAt: now.Add(2*time.Hour + 5*time.Minute)}}}, agypool.QuotaFromProbe, now.Add(-2*time.Minute))
 		// b ran out of Gemini quota an hour ago; the reset before was 6
 		// hours ago.
 		state := st.Accounts["b"]
@@ -445,9 +450,9 @@ func TestTheT3FeedDecodesAsT3Reads(t *testing.T) {
 			windows[account["id"].(string)] = append(windows[account["id"].(string)], window)
 		}
 	}
-	// A ready model has no window, and an account with no holds has none at
-	// all rather than an error.
-	if len(windows["a"]) != 0 || instances["a"] != "antigravity-a" || instances["b"] != nil {
+	// A ready group carries the share agy reported used; a group agy has not
+	// reported has no window, and an account with neither has none at all.
+	if a := windows["a"]; len(a) != 2 || a[0]["usedPercent"] != 4.7 || a[1]["usedPercent"] != float64(92) || a[0]["resetsAt"] == nil || instances["a"] != "antigravity-a" || instances["b"] != nil {
 		t.Fatalf("a: %v %v", windows["a"], instances)
 	}
 	if b := windows["b"]; len(b) != 2 || b[0]["label"] != "Gemini spent" || b[0]["usedPercent"] != float64(100) || b[1]["label"] != "Opus cooling" {

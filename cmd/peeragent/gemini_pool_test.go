@@ -54,7 +54,9 @@ func poolEnvironment(t *testing.T, script fakeagy.Script, names ...string) (stri
 	return cwd, record, store
 }
 
-// starts are the fake agy processes a test started, with the prompt each was sent.
+// starts are the fake agy processes a test's job attempts started, with the
+// prompt each was sent. An agy started only to test an account or read its
+// quota (its log is peeragent-test.log) is left out.
 type start struct {
 	account, ssh, prompt, resumed string
 }
@@ -65,10 +67,15 @@ func starts(t *testing.T, record string) []start {
 		return nil
 	}
 	var out []start
+	probe := false
 	for _, entry := range fakeagy.Read(t, record) {
 		switch {
 		case entry.PID != 0:
-			out = append(out, start{account: filepath.Base(fakeagy.GeminiDir(entry.Args)), ssh: entry.SSHConnection})
+			probe = strings.HasSuffix(strings.Join(entry.Args, " "), "peeragent-test.log")
+			if !probe {
+				out = append(out, start{account: filepath.Base(fakeagy.GeminiDir(entry.Args)), ssh: entry.SSHConnection})
+			}
+		case probe:
 		case entry.Method == "session/prompt" && len(out) > 0:
 			var params struct {
 				Prompt []struct{ Text string } `json:"prompt"`

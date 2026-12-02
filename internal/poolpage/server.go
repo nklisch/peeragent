@@ -48,6 +48,9 @@ type Options struct {
 	// OpenLink opens Google's sign-in link in the designer's browser; nil
 	// leaves it to the page's Open button.
 	OpenLink func(link string) error
+	// Probe reads an idle account's quota (agypool.Store.ProbeQuota); nil
+	// reads none. The page asks for it while it is open.
+	Probe func(ctx context.Context, account string) (bool, error)
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -60,6 +63,7 @@ type Server struct {
 	signIns *relay
 	spend   *agypool.SpendReader
 	mux     *http.ServeMux
+	probes  *prober
 }
 
 // New makes the handler for a server listening on port.
@@ -68,7 +72,7 @@ func New(opts Options, port int) (*Server, error) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, csrf: hex.EncodeToString(raw[:]), port: port, signIns: newRelay(opts.Store, opts.OpenLink), spend: agypool.NewSpendReader()}
+	s := &Server{opts: opts, csrf: hex.EncodeToString(raw[:]), port: port, signIns: newRelay(opts.Store, opts.OpenLink), spend: agypool.NewSpendReader(), probes: newProber(opts.Probe)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.page)
 	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
@@ -101,6 +105,8 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	server := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
+	s.probes.start(ctx)
+	defer s.probes.stop()
 	select {
 	case err := <-done:
 		s.signIns.stopAll()
@@ -197,6 +203,7 @@ func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
 		events = []agypool.Event{}
 	}
 	view := PoolView{Status: status, Events: events, SignIns: s.signIns.views(), Spend: map[string][]agypool.GroupSpend{}}
+	s.probes.idle(status)
 	_, st, _ := s.opts.Store.Load()
 	for _, account := range status.Accounts {
 		records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), time.Time{})

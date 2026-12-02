@@ -27,7 +27,9 @@ evidence.
 - A desktop notification says when a model's every account is spent and when an account needs
   signing in again.
 - No call is made to Google's internal APIs by peeragent. What the pool knows about quota it learns
-  from its own jobs' stops.
+  from its own jobs' stops and from agy itself: the language server inside every agy the pool starts
+  answers `GetUserStatus` on loopback with each model's remaining fraction and reset ("Reading quota
+  from agy", below).
 
 ## Where each part lives
 
@@ -88,6 +90,8 @@ Stored in `state.json`, written atomically under `pool.lock`:
 - Per account and quota group (`gemini`, `non-google`): `held_until`, the stop's text for the page,
   and the resets the account was told for the group. A hold past its time is no hold: every reader
   compares with now, so nothing has to "recover"; a write drops past holds.
+- Per account and quota group: agy's latest quota reading (fraction left, reset, when read, from a
+  job's agy or a probe). Per account: when a job's agy was last asked and when a probe last ran.
 - Per quota group: its active account.
 
 Derived, never stored:
@@ -128,6 +132,41 @@ from the account now active unless that one stops being a candidate.
 
 The choice and the write that names the job's account in its index entry happen under `pool.lock`,
 so two jobs starting together see each other.
+
+## Reading quota from agy
+
+Every `agy acp` runs agy's language server in its own process on two loopback ports, one plain HTTP
+and one HTTPS with a certificate it made itself. `POST
+/exa.language_server_pb.LanguageServerService/GetUserStatus` (`Content-Type: application/json`,
+`Connect-Protocol-Version: 1`, body `{}`) answers with no token: `userStatus.cascadeModelConfigData
+.clientModelConfigs[]` carries each model's `label` and `quotaInfo {remainingFraction, resetTime}`.
+agy fetches that status as its own client, as the desktop app does; the pool asks only the local
+agy. The answer also names the Google account, its picture and its plan: only the quota fields are
+decoded, and nothing else is logged, stored or shown.
+
+- **Ports:** on Linux, the process's socket inodes (`/proc/PID/fd`) matched against the listening
+  loopback sockets in `/proc/PID/net/tcp` and `tcp6`; each port is asked over HTTP, then HTTPS.
+  Other platforms read no quota and say so on the page; the pool works from stops alone there.
+- **Groups:** a label starting `Gemini` is the Gemini group; `Claude` or `GPT` the non-Google group;
+  anything else (agy's `Orchestrator (...)` entries) is logged once as an event and left out. A
+  group's reading is its lowest model's. protobuf's JSON leaves a zero out, so a model with a reset
+  and no fraction has none left.
+- **When:** a running job's agy through the runner's watch hook, at most once a minute per account
+  across every job, and once more as each attempt ends (not when it was cancelled). An idle account
+  (no job running) is probed when the page is polled, or before a choice that keeps it or moves the
+  group: agy starts in the account's folder as for a job (`SSH_CONNECTION` set, the credential
+  variables dropped), opens a session without a prompt (the language server starts with the first
+  session), is asked once, and is stopped by its own pid with its process group; at most once every
+  ten minutes per account. All three bounds are starting values.
+- **What it changes:** a reading counts for ten minutes. While it counts, a group read empty holds
+  the account until its reset, as a stop's hold does; a group below a tenth left passes the account
+  over while another candidate is above it, so the active account hands the group on before a job
+  runs it dry mid-turn (a turn often spends a few hundredths of a five-hour window, and the jobs
+  already there keep running). A stale reading holds nothing and moves nothing; it only orders.
+- **Resets:** a used window's reset (fraction below one) is a reset agy named and is kept with the
+  stops' resets, so the next account is still the one whose reset is soonest. A full window's reset
+  moves with the clock (a window from now) and is not kept. A reading never lifts a stop's hold:
+  on 1.5.21 Antigravity's third-party limit stopped an account whose Opus models all read full.
 
 claude-unlimited orders by the soonest known reset first, and so does this pool, by the designer's
 ruling. Antigravity tells a reset only once an account is spent, so the key comes from the resets the
@@ -392,8 +431,8 @@ already carries the routing he wants here. Stages 2 and 3 read it before choosin
   lane is a quota group's active account.
 - **Soonest reset first, priority breaking ties** (`rotation_key` and `model_reset_at` in `router.py`,
   in the uncommitted work on `feat/per-account-five-hour-check`). There the reset comes from read-only
-  usage polling; here only from the stops the pool is told, carried forward by their period, since
-  Google's usage endpoints are not called.
+  usage polling; here from the stops the pool is told, carried forward by their period, and the
+  resets the local agy reports; Google's usage endpoints are not called.
 - **Separate windows held apart:** a five-hour reset never clears a still-spent weekly window, and
   each has its own switch threshold (`docs/FORK.md`). Antigravity has named none yet; the state keeps
   room for more than one window a group.

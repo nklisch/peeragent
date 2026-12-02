@@ -333,8 +333,25 @@ whose prompt opens with what to check before repeating anything (the revision
 the work began at, steps outside the tree, the job's messages, the earlier
 conversation's last words). A resumed session whose first task is not on disk
 is never continued blind: it waits for its own account. The pool learns about
-quota only from its own jobs' stops; it calls no Google API and never opens
-agy's credential. The account commands (add, sign in, test, enable, priority,
+quota from its own jobs' stops and from agy itself. Every `agy acp` runs agy's
+language server in the same process, on two loopback ports (one plain HTTP,
+one HTTPS with a certificate it made itself); on Linux the pool finds them
+from the process's socket inodes in `/proc/PID/fd` and the listening sockets
+in `/proc/PID/net/tcp{,6}`, and asks `GetUserStatus` on each both ways. The
+answer gives every model's remaining fraction and reset; the pool decodes only
+those fields (the answer also names the Google account) and keeps each quota
+group's lowest model, by label, logging once a model that fits neither group.
+A running job's agy is asked through the runner's watch hook at most once a
+minute per account and again as each attempt ends; an idle account is read,
+when the page is open or a choice turns on it, by a short-lived agy started in
+its folder the way a job starts one, which opens a session without a prompt,
+is asked once and is stopped with its process group, at most once every ten
+minutes. A reading counts for ten minutes: while it counts, an empty group
+holds the account until its reset and a group below a tenth left passes the
+active account over while another has room; a used window's reset is kept as
+a reset agy named; a reading never lifts a stop's hold. Other platforms read
+no quota and keep the stops alone. The pool calls no Google API itself and
+never opens agy's credential. The account commands (add, sign in, test, enable, priority,
 remove) live in the store, so the terminal and the page run the same code; a
 sign-in reads the code once Google's link is out, from the terminal or a pipe
 the page writes to, and passes it to agy through a pipe of its own; agy's own
@@ -352,7 +369,10 @@ account's folder, opened read-only through a pure-Go SQLite (no cgo, so every
 platform builds the same way): the generation and step blobs are decoded with
 a small protobuf reader, copies of one generation merged, and each store's
 records kept until its size or modification time changes, so a poll decodes
-only stores that changed. It is spend history, never quota left.
+only stores that changed. It is spend history, never quota left: the page
+shows it only for a group agy has not reported. While the page is polled, the
+server probes idle accounts that are due a reading, one at a time each, in the
+background.
 
 The runner keeps stdin copying and stdout/stderr draining inside its cancellable
 lifecycle, independently of leader exit. It passes a file-backed stdin to

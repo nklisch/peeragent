@@ -61,3 +61,12 @@ main{max-width:1100px;margin:0 auto;padding:16px}
 .dlg .status.bad{color:var(--bad);background:none}
 .dlg .status.ok{color:var(--ok);background:none}
 .dlg .acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:12px}
+.quota{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;font-size:12px;color:var(--ink)}
+.quota.none{color:var(--mute)}
+.quota.stale-q .qt{color:var(--mute)}
+.quota .bar{flex:1 1 120px;max-width:220px;height:6px;border-radius:999px;background:var(--offbg);border:1px solid var(--line);overflow:hidden}
+.quota .fill{display:block;height:100%;width:0;border-radius:999px}
+.quota .fill.ok{background:var(--ok)}
+.quota .fill.warn{background:var(--warn)}
+.quota .fill.bad{background:var(--bad)}
+.quota .age{color:var(--mute)}

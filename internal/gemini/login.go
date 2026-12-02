@@ -402,6 +402,12 @@ func (w *linkWatcher) check(line string) {
 // prompt: it proves the sign-in without spending quota. The outcome is
 // KindSuccess when agy opened the session.
 func Probe(ctx context.Context, geminiDir string) Outcome {
+	return ProbeWith(ctx, geminiDir, nil)
+}
+
+// ProbeWith is Probe that, once the session is open, calls during with agy's
+// process id before agy is stopped: agy's language server is up by then.
+func ProbeWith(ctx context.Context, geminiDir string, during func(ctx context.Context, pid int)) Outcome {
 	path, err := lookPath("agy")
 	if err != nil {
 		return Outcome{Kind: KindFailed, Message: "Antigravity CLI not found in PATH"}
@@ -425,6 +431,9 @@ func Probe(ctx context.Context, geminiDir string) Outcome {
 	}
 	conn := connect(proc, nil, answerRequest)
 	outcome := probe(ctx, conn, geminiDir)
+	if outcome.Kind == KindSuccess && during != nil {
+		during(ctx, proc.Pid())
+	}
 	_, _ = proc.Finish(ctx, 5*time.Second)
 	if outcome.Kind == KindFailed && outcome.Message == "" {
 		outcome = classifyDiagnostic(turnEvidence{}, strings.TrimSpace(proc.Stderr()), time.Now())

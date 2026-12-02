@@ -8,7 +8,8 @@
 // account that every job of the group takes while it has room, so the
 // provider's prompt cache stays warm. When it stops being a candidate the
 // group moves to the account whose known reset is soonest. What the pool knows
-// about quota it learns only from its own jobs' stops.
+// about quota it learns from its own jobs' stops and from agy itself: each
+// agy the pool starts reports every model's quota left (quota.go).
 package agypool
 
 import (
@@ -137,6 +138,10 @@ type AccountState struct {
 	CooldownReason    string        `json:"cooldown_reason,omitempty"`
 	Streak            int           `json:"streak,omitempty"`
 	LastUsedAt        time.Time     `json:"last_used_at,omitzero"`
+	// QuotaAskedAt is when a job's agy was last asked for the quota, and
+	// QuotaProbedAt when an agy was last started only to ask.
+	QuotaAskedAt  time.Time `json:"quota_asked_at,omitzero"`
+	QuotaProbedAt time.Time `json:"quota_probed_at,omitzero"`
 	// Groups holds each quota group's hold and the resets the account was
 	// told for it.
 	Groups map[string]GroupState `json:"groups,omitempty"`
@@ -157,6 +162,8 @@ type GroupState struct {
 	Stop   string  `json:"stop,omitempty"`
 	Model  string  `json:"model,omitempty"`
 	Resets []Reset `json:"resets,omitempty"`
+	// Quota is agy's latest reading of the group.
+	Quota *Quota `json:"quota,omitempty"`
 }
 
 // Reset is a quota reset a stop named, and when the stop was seen.
@@ -178,6 +185,10 @@ func (s State) clone() State {
 		groups := map[string]GroupState{}
 		for group, state := range account.Groups {
 			state.Resets = slices.Clone(state.Resets)
+			if state.Quota != nil {
+				quota := *state.Quota
+				state.Quota = &quota
+			}
 			groups[group] = state
 		}
 		account.Groups = groups
@@ -202,8 +213,9 @@ func (a AccountState) signInBlocked() bool {
 
 func (a AccountState) cooling(now time.Time) bool { return now.Before(a.CooldownUntil) }
 
+// held says a stop or an empty fresh reading holds the group.
 func (a AccountState) held(group string, now time.Time) bool {
-	return now.Before(a.Groups[group].HeldUntil)
+	return !a.holdUntil(group, now).IsZero()
 }
 
 // Tidy drops what has lapsed: holds and cooldowns past their time, and
@@ -222,7 +234,11 @@ func Tidy(cfg Config, st State, now time.Time) State {
 			if !now.Before(state.HeldUntil) {
 				state.HeldUntil, state.Stop, state.Model = time.Time{}, "", ""
 			}
-			if state.HeldUntil.IsZero() && len(state.Resets) == 0 {
+			if state.Quota != nil && !state.Quota.ResetAt.IsZero() && !now.Before(state.Quota.ResetAt) {
+				// The window it read has reset: it says nothing now.
+				state.Quota = nil
+			}
+			if state.HeldUntil.IsZero() && len(state.Resets) == 0 && state.Quota == nil {
 				delete(account.Groups, group)
 				continue
 			}

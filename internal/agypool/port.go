@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
@@ -18,6 +19,9 @@ type JobPort struct {
 	// OnChoose names the job's account in its record and index entry. It
 	// runs under pool.lock with the choice, so the pool and the job agree.
 	OnChoose func(account string) error
+	// Probe reads an idle account's quota before a choice (Store.ProbeQuota);
+	// nil decides on what the pool already knows.
+	Probe func(ctx context.Context, account string) (bool, error)
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -36,6 +40,7 @@ func (p JobPort) Next(ctx context.Context, ask gemini.Ask) (gemini.Account, *gem
 	if err := ctx.Err(); err != nil {
 		return gemini.Account{}, nil, err
 	}
+	p.probeBeforeChoice(ctx, ask)
 	var decision Decision
 	now := p.now()
 	err := p.Store.Update(now, func(cfg *Config, st *State) ([]Event, error) {
@@ -104,4 +109,55 @@ func RunningJobs() (map[string][]RunningJob, error) {
 		slices.SortFunc(list, func(a, b RunningJob) int { return a.StartedAt.Compare(b.StartedAt) })
 	}
 	return running, nil
+}
+
+// probeBeforeChoice reads the quota of the accounts a choice turns on, when
+// they are idle and what the pool knows of them is stale: the account the
+// choice keeps (so a group leaves it before it runs dry), or, when the group
+// moves, every account it could move to (so the move goes by agy's resets).
+// Each probe keeps to its own rate; together they wait at most choose.
+func (p JobPort) probeBeforeChoice(ctx context.Context, ask gemini.Ask) {
+	if p.Probe == nil || !QuotaReadable() {
+		return
+	}
+	cfg, st, err := p.Store.Load()
+	if err != nil {
+		return
+	}
+	now := p.now()
+	req := Request{Model: ask.Model, Tried: ask.Tried, Prefer: ask.Prefer, Only: ask.Only}
+	decision := Choose(cfg, st, req, now)
+	if decision.Refusal != nil {
+		return
+	}
+	targets := []string{decision.Account}
+	if decision.Reason == ReasonNext {
+		tried := map[string]bool{}
+		for _, name := range ask.Tried {
+			tried[name] = true
+		}
+		_, candidates := automaticCandidates(cfg, st, gemini.QuotaGroup(ask.Model), tried, now)
+		targets = targets[:0]
+		for _, account := range candidates {
+			targets = append(targets, account.Name)
+		}
+	}
+	running, err := runningJobs()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, quotaLimits.choose)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, name := range targets {
+		if len(running[name]) > 0 || !probeDue(st, name, now) {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = p.Probe(ctx, name)
+		}()
+	}
+	wg.Wait()
 }

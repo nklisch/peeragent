@@ -32,18 +32,24 @@ type Decision struct {
 	Account string
 	Reason  string
 	// From is the group's active account before a move to the next.
-	From    string
+	From string
+	// Why says why the group moved, when the reason is the active account's
+	// quota running low.
+	Why     string
 	Refusal *gemini.Refusal
 }
 
 // Choose picks the account for an attempt on req.Model.
 //
 // Candidates are enabled, automatic, signed in, not cooling, not holding the
-// model's quota group, and not yet tried by this job. The group's active
-// account is kept while it is a candidate, however many jobs run on it;
-// otherwise the next account is the candidate whose known reset for the group
-// is soonest (unknown last), then lower priority, then least recently used,
-// then name. A pinned attempt takes only its account, automatic or not.
+// model's quota group (a stop's hold, or a fresh reading of none left), and
+// not yet tried by this job. While some candidate has room, one whose fresh
+// reading is below the low threshold is passed over, so a group moves on
+// before it runs dry. The group's active account is kept while it is a
+// candidate, however many jobs run on it; otherwise the next account is the
+// candidate whose known reset for the group is soonest (unknown last), then
+// lower priority, then least recently used, then name. A pinned attempt takes
+// only its account, automatic or not.
 func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 	group := gemini.QuotaGroup(req.Model)
 	tried := map[string]bool{}
@@ -66,15 +72,7 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 		return Decision{Refusal: refusal(st, []Account{account}, group, now, gemini.ScopeAccount)}
 	}
 
-	var scope, candidates []Account
-	for _, account := range cfg.Accounts {
-		if account.Enabled && account.Automatic {
-			scope = append(scope, account)
-			if available(account) {
-				candidates = append(candidates, account)
-			}
-		}
-	}
+	scope, candidates := automaticCandidates(cfg, st, group, tried, now)
 	if len(scope) == 0 {
 		return refuse(gemini.KindFailed, "the account pool has no enabled automatic account; enable one with `peeragent agy-pool enable NAME`, or pin a job with --account NAME", gemini.ScopePool)
 	}
@@ -82,6 +80,20 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 		return Decision{Refusal: refusal(st, scope, group, now, gemini.ScopePool)}
 	}
 	active := st.Active[group]
+	var roomy []Account
+	for _, account := range candidates {
+		if !st.account(account.Name).low(group, now) {
+			roomy = append(roomy, account)
+		}
+	}
+	why := ""
+	if len(roomy) > 0 {
+		if active != "" && st.account(active).low(group, now) && slices.ContainsFunc(candidates, func(a Account) bool { return a.Name == active }) {
+			q, _ := st.account(active).reading(group, now)
+			why = fmt.Sprintf("%s had %d%% of %s left", active, int(q.Fraction*100), GroupLabel(group))
+		}
+		candidates = roomy
+	}
 	for _, want := range []struct{ name, reason string }{{req.Prefer, ReasonResumed}, {active, ReasonActive}} {
 		if want.name == "" {
 			continue
@@ -93,7 +105,21 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 		}
 	}
 	slices.SortStableFunc(candidates, func(a, b Account) int { return compareNext(st, group, a, b, now) })
-	return Decision{Account: candidates[0].Name, Reason: ReasonNext, From: active}
+	return Decision{Account: candidates[0].Name, Reason: ReasonNext, From: active, Why: why}
+}
+
+// automaticCandidates are the enabled automatic accounts (scope) and those
+// of them that can take the group now and were not tried.
+func automaticCandidates(cfg Config, st State, group string, tried map[string]bool, now time.Time) (scope, candidates []Account) {
+	for _, account := range cfg.Accounts {
+		if account.Enabled && account.Automatic {
+			scope = append(scope, account)
+			if !tried[account.Name] && st.account(account.Name).available(group, now) {
+				candidates = append(candidates, account)
+			}
+		}
+	}
+	return scope, candidates
 }
 
 func (a AccountState) available(group string, now time.Time) bool {
@@ -200,7 +226,7 @@ func refusal(st State, accounts []Account, group string, now time.Time, scope st
 		if pinned {
 			message = fmt.Sprintf("account %s is spent for %s until %s", first, GroupLabel(group), ceilSecond(at).Format(time.RFC3339))
 		}
-		if stop := st.account(first).Groups[group].Stop; stop != "" {
+		if stop := st.account(first).holdReason(group, now); stop != "" {
 			message += " (" + stop + ")"
 		}
 		return &gemini.Refusal{Kind: gemini.KindQuota, Message: message, ResetsAt: at, Scope: scope}
@@ -253,7 +279,7 @@ func firstBack(st State, accounts []Account, group string, now time.Time) (time.
 			if wantSignedIn && state.signInBlocked() {
 				continue
 			}
-			back := state.Groups[group].HeldUntil
+			back := state.holdUntil(group, now)
 			if state.CooldownUntil.After(back) {
 				back = state.CooldownUntil
 			}
@@ -291,7 +317,7 @@ func Take(st State, model string, decision Decision, job string, now time.Time) 
 	var events []Event
 	if decision.Reason == ReasonNext {
 		st.Active[group] = decision.Account
-		events = append(events, Event{At: now, Kind: EventActive, Account: decision.Account, From: decision.From, Group: group, Model: model, Job: job})
+		events = append(events, Event{At: now, Kind: EventActive, Account: decision.Account, From: decision.From, Group: group, Model: model, Job: job, Text: decision.Why})
 	}
 	return st, events
 }

@@ -247,6 +247,10 @@ func (p *Interactive) abortInput() {
 
 func (p *Interactive) closeStdin() { p.stdinOnce.Do(func() { _ = p.stdin.Close() }) }
 
+// Pid is the target's process id; its group has the same number until
+// Finish reaps it.
+func (p *Interactive) Pid() int { return p.cmd.Process.Pid }
+
 // Gone is closed once the target can say nothing more: its output ended, or
 // it exited and a descendant held its output open past outputDrainGrace.
 func (p *Interactive) Gone() <-chan struct{} { return p.gone }

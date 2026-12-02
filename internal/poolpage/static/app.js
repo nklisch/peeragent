@@ -183,7 +183,12 @@ function renderStrip() {
       if (g.cooling) parts.push(" · " + g.cooling + " cooling");
       if (g.needs_sign_in) parts.push(" · " + g.needs_sign_in + " need sign-in");
     }
-    if (g.active) parts.push(" · on ", el("b", {}, g.active));
+    if (g.active) {
+      parts.push(" · on ", el("b", {}, g.active));
+      const active = view.accounts.find((a) => a.name === g.active);
+      const q = active && (active.groups.find((x) => x.group === g.group) || {}).quota;
+      if (q && !q.stale && g.ready > 0) parts.push(" (" + Math.floor(q.fraction * 100) + "% left)");
+    }
     parts.push(running ? " · " + running + (running === 1 ? " job" : " jobs") + " running" : " · idle");
     return el("div", { class: "tile" },
       el("div", { class: "m" }, GROUP_TITLES[g.group] || g.label, " ", el("span", { class: "models" }, g.models.map(shortModel).join(", "))),
@@ -219,17 +224,45 @@ function groupRow(account, g) {
     why = account.cooldown_reason;
   } else if (running) {
     when.push(running + " running");
-  } else if (g.next_reset) {
+  } else if (g.next_reset && !(g.quota && g.quota.fraction < 1 && !g.quota.stale)) {
     when.push("last told reset " + at(time(g.next_reset)));
   }
-  const spend = ((view.spend || {})[account.name] || []).find((x) => x.group === g.group);
+  // The token count is a guide for a group agy has not reported.
+  const spend = g.quota ? null : ((view.spend || {})[account.name] || []).find((x) => x.group === g.group);
   return el("div", { class: "row" },
     el("span", { class: "model" }, groupName(g.group)),
     el("span", { class: "pill " + tone }, word),
     g.active ? el("span", { class: "active", title: "Every job of this group goes to this account while it has room" }, "active") : null,
     el("span", { class: "when" }, when),
     why ? el("span", { class: "why" }, why) : null,
+    quotaLine(account, g),
     spend ? spendLine(g.group, spend) : null);
+}
+
+// quotaLine is what agy last reported of the group: the share left with a
+// bar, the window's reset, and how old the reading is.
+function quotaLine(account, g) {
+  if (!view.quota_readable) {
+    return el("span", { class: "quota none", title: view.quota_note || "" }, "Quota is not read on this host.");
+  }
+  const q = g.quota;
+  if (!q) {
+    const probing = account.running.length === 0 && account.enabled && account.sign_in === "signed_in";
+    return el("span", { class: "quota none" }, probing && account.quota_probe_due ? "Quota not read yet: asking agy…" : "Quota not read yet.");
+  }
+  const left = Math.max(0, Math.min(1, q.fraction));
+  const pct = Math.floor(left * 100);
+  const tone = left <= 0 ? "bad" : left < view.quota_low ? "bad" : left < 0.3 ? "warn" : "ok";
+  const text = [pct + "% left"];
+  if (left < 1 && q.reset_at) {
+    text.push(" · resets " + at(time(q.reset_at)) + " (", live(time(q.reset_at), countdown), ")");
+  }
+  const source = q.source === "job" ? "from a running job's agy" : "from an agy started to ask";
+  const age = live(time(q.read_at), (ms) => "read " + ago(ms));
+  return el("span", { class: "quota" + (q.stale ? " stale-q" : ""), title: "Reported by agy " + source + (q.stale ? "; too old to move jobs, it only orders them" : "") },
+    el("span", { class: "bar", role: "img", "aria-label": pct + "% left" }, el("span", { class: "fill " + tone, dataset: { w: String(pct) } })),
+    el("span", { class: "qt" }, text),
+    el("span", { class: "age" }, age));
 }
 
 // tokens is a count in plain words: 950, 12.5 k, 1.2 M.
@@ -289,6 +322,12 @@ function folderName(path) {
   return parts[parts.length - 1] || path;
 }
 
+// Bars take their width from data-w: the page's security policy allows no
+// inline styles in markup, so the width is set as a property.
+function sizeBars() {
+  for (const fill of document.querySelectorAll(".bar .fill")) fill.style.width = fill.dataset.w + "%";
+}
+
 function renderCards() {
   if (view.accounts.length === 0) {
     $("cards").replaceChildren(el("div", { class: "empty" },
@@ -297,6 +336,7 @@ function renderCards() {
     return;
   }
   $("cards").replaceChildren(...view.accounts.map(card));
+  sizeBars();
 }
 
 function eventLine(e) {
@@ -317,6 +357,7 @@ function eventLine(e) {
     case "handed_off": return ["job ", e.job || "", " moved from ", who(e.from), " to ", who(e.account)];
     case "pool_spent": return [g, ": every account spent", until ? "; first back " + until : "", job];
     case "removed": return [who(e.account), " removed"];
+    case "unknown_model": return ["agy reports quota for ", e.model || "a model", ", which fits neither quota group; left out"];
     case "enabled": case "disabled": case "priority": return [e.text || [who(e.account), " " + e.kind]];
   }
   return [e.kind, e.account ? [" ", who(e.account)] : "", e.text ? ": " + e.text : ""];

@@ -41,6 +41,10 @@ type Options struct {
 	// variables dropped from it.
 	Env        []string
 	EnvRemoved []string
+	// Watch is told agy's process id once it starts, and returns what is
+	// called just before agy is stopped: final is false when the attempt
+	// was cancelled and every moment counts.
+	Watch func(pid int) (done func(final bool))
 }
 
 // Attempt is one run of `agy acp` on one account.
@@ -149,8 +153,15 @@ func RunAttempt(ctx context.Context, opts Options) (Attempt, Result, error) {
 		attempt := Attempt{BeforeWork: true, LogPath: kept, Outcome: Outcome{Kind: KindFailed, Message: err.Error()}}
 		return attempt, Result{ExitCode: 1, AgentLogPath: kept}, err
 	}
+	var unwatch func(final bool)
+	if opts.Watch != nil {
+		unwatch = opts.Watch(proc.Pid())
+	}
 	c := &conversation{ctx: ctx, conn: connect(proc, t.update, answerRequest), opts: opts, turn: t}
 	evidence, direct, runErr := c.run()
+	if unwatch != nil {
+		unwatch(runErr == nil)
+	}
 	evidence.LogPath, evidence.Model = logPath, opts.Model
 
 	finishCtx, grace := ctx, limits.finish

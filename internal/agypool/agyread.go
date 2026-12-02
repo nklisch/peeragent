@@ -1,0 +1,266 @@
+package agypool
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"runtime"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/gemini"
+)
+
+// statusPath is agy's language server's user-status call (Connect, JSON).
+const statusPath = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
+
+// statusBodyLimit bounds the answer read: it is some tens of kilobytes.
+const statusBodyLimit = 4 << 20
+
+// QuotaReadable says this host can read quota from agy: Linux, where agy's
+// ports are found in /proc. Elsewhere the pool learns quota only from its
+// jobs' stops.
+func QuotaReadable() bool { return runtime.GOOS == "linux" }
+
+// ReadQuota asks the agy the pool started as process pid for its quota. agy's
+// language server listens on two loopback ports, one plain HTTP and one HTTPS
+// with a certificate it made itself; each is tried both ways. The call names
+// no credential, and nothing but the quota fields is decoded from the answer.
+func ReadQuota(ctx context.Context, pid int) (Readings, error) {
+	ports, err := listeningPorts(pid)
+	if err != nil {
+		return Readings{}, err
+	}
+	if len(ports) == 0 {
+		return Readings{}, errors.New("agy is not listening on any loopback port yet")
+	}
+	return readStatus(ctx, ports)
+}
+
+// readStatus asks each port, over HTTP and then HTTPS, until one answers with
+// quota.
+func readStatus(ctx context.Context, ports []int) (Readings, error) {
+	last := errors.New("no port answered")
+	for _, port := range ports {
+		for _, scheme := range []string{"http", "https"} {
+			readings, err := askStatus(ctx, scheme, port)
+			if err == nil {
+				return readings, nil
+			}
+			if errors.Is(err, errNoQuota) || ctx.Err() != nil {
+				return readings, err
+			}
+			last = err
+		}
+	}
+	return Readings{}, last
+}
+
+// loopbackClient talks only to 127.0.0.1, takes no proxy from the
+// environment, and accepts the certificate agy's language server made for
+// itself: it is the pool's own child on this machine.
+var loopbackClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil || host != "127.0.0.1" {
+				return nil, fmt.Errorf("refusing to dial %s: agy's language server is on 127.0.0.1", addr)
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // loopback to agy's self-signed server
+		DisableKeepAlives: true,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func askStatus(ctx context.Context, scheme string, port int) (Readings, error) {
+	ctx, cancel := context.WithTimeout(ctx, quotaLimits.ask)
+	defer cancel()
+	url := scheme + "://127.0.0.1:" + strconv.Itoa(port) + statusPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return Readings{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	resp, err := loopbackClient.Do(req)
+	if err != nil {
+		return Readings{}, fmt.Errorf("%s port %d: no answer", scheme, port)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Readings{}, fmt.Errorf("%s port %d: answered %d", scheme, port, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, statusBodyLimit))
+	if err != nil {
+		return Readings{}, fmt.Errorf("%s port %d: %w", scheme, port, err)
+	}
+	return ParseUserStatus(body)
+}
+
+// readWhenUp asks agy until its language server answers with quota, or ctx
+// ends: a freshly started agy opens its ports and fetches its status a
+// moment after its session opens.
+func readWhenUp(ctx context.Context, pid int) (Readings, error) {
+	for {
+		readings, err := readAgyQuota(ctx, pid)
+		if err == nil {
+			return readings, nil
+		}
+		select {
+		case <-ctx.Done():
+			return Readings{}, fmt.Errorf("agy's quota: %w (%v)", ctx.Err(), err)
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+// Seams for tests.
+var (
+	readAgyQuota = ReadQuota
+	probeAgy     = gemini.ProbeWith
+	runningJobs  = RunningJobs
+)
+
+// keepReadings records a reading, and logs once each model that fits no
+// quota group.
+func (s Store) keepReadings(name string, readings Readings, source string, now time.Time) error {
+	var prior []Event
+	if len(readings.Unknown) > 0 {
+		prior, _ = s.Events()
+	}
+	return s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		if !cfg.Has(name) {
+			return nil, nil
+		}
+		*st = ApplyQuota(*st, name, readings, source, now)
+		return unknownModelEvents(prior, readings.Unknown, name, now), nil
+	})
+}
+
+// WatchQuota reads the account's quota from the agy a job's attempt runs on:
+// at most once per jobEvery per account while it runs, across every job on
+// the account, and once more as the attempt ends (unless it was cancelled).
+// A read that fails changes nothing.
+func (p JobPort) WatchQuota(ctx context.Context, account string, pid int) func(final bool) {
+	if !QuotaReadable() {
+		return func(bool) {}
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(quotaLimits.jobEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				p.readJob(ctx, account, pid, false)
+			}
+		}
+	}()
+	var once sync.Once
+	return func(final bool) {
+		once.Do(func() {
+			close(stop)
+			<-done
+			if final {
+				p.readJob(ctx, account, pid, true)
+			}
+		})
+	}
+}
+
+// readJob asks a job's agy once. A read while the job runs takes its turn
+// first; the read as an attempt ends always asks.
+func (p JobPort) readJob(ctx context.Context, account string, pid int, ending bool) {
+	now := p.now()
+	claimed := ending
+	err := p.Store.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		if !cfg.Has(account) {
+			claimed = false
+			return nil, nil
+		}
+		if ending {
+			*st = st.clone()
+			state := st.account(account)
+			state.QuotaAskedAt = now
+			st.Accounts[account] = state
+			return nil, nil
+		}
+		*st, claimed = claimJobRead(*st, account, now)
+		return nil, nil
+	})
+	if err != nil || !claimed {
+		return
+	}
+	readings, err := readAgyQuota(context.WithoutCancel(ctx), pid)
+	if err != nil {
+		return
+	}
+	_ = p.Store.keepReadings(account, readings, QuotaFromJob, p.now())
+}
+
+// ProbeQuota reads an idle account's quota: when no job runs on it, it is
+// signed in, it has no reading that counts and it was not probed within
+// probeEvery, a short-lived agy is started in its folder the way a job
+// starts one, a session is opened without a prompt, its language server is
+// asked once, and the agy is stopped with its process group. It reports
+// whether it probed. A sign-in the probe finds lapsed is recorded as a
+// test's would be.
+func (s Store) ProbeQuota(ctx context.Context, name string) (bool, error) {
+	if !QuotaReadable() {
+		return false, nil
+	}
+	running, err := runningJobs()
+	if err != nil {
+		return false, err
+	}
+	if len(running[name]) > 0 {
+		return false, nil
+	}
+	now := s.now()
+	claimed := false
+	err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		if account, ok := cfg.find(name); ok && account.Enabled {
+			*st, claimed = claimProbe(*st, name, now)
+		}
+		return nil, nil
+	})
+	if err != nil || !claimed {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, quotaLimits.probe)
+	defer cancel()
+	var readings Readings
+	readErr := errors.New("agy opened no session")
+	outcome := probeAgy(ctx, s.AccountDir(name), func(ctx context.Context, pid int) {
+		up, cancel := context.WithTimeout(ctx, quotaLimits.up)
+		defer cancel()
+		readings, readErr = readWhenUp(up, pid)
+	})
+	now = s.now()
+	if outcome.Kind == gemini.KindSignIn || outcome.Kind == gemini.KindVerification {
+		return true, s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+			if !cfg.Has(name) {
+				return nil, nil
+			}
+			return recordProbe(st, name, outcome, now), nil
+		})
+	}
+	if readErr != nil {
+		return true, fmt.Errorf("read %s's quota: %w", name, readErr)
+	}
+	return true, s.keepReadings(name, readings, QuotaFromProbe, now)
+}

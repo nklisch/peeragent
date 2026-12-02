@@ -29,7 +29,7 @@ func poolServe(ctx context.Context, out io.Writer, store agypool.Store, pool *in
 	if !pool.NoBrowser && browserAvailable() {
 		open = openBrowser
 	}
-	server, err := poolpage.New(poolpage.Options{Store: store, OpenLink: open}, pool.Port)
+	server, err := poolpage.New(poolpage.Options{Store: store, OpenLink: open, Probe: store.ProbeQuota}, pool.Port)
 	if err != nil {
 		return err
 	}

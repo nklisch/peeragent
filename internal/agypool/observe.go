@@ -38,6 +38,7 @@ const (
 	EventPriority     = "priority"
 	EventRemoved      = "removed"
 	EventSignInFailed = "sign_in_failed"
+	EventUnknownModel = "unknown_model"
 )
 
 // Cooldowns after a busy stop: an explicit retry delay is honoured up to the

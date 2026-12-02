@@ -130,6 +130,17 @@ func TestASessionStaysWithTheAccountItWasOpenedOn(t *testing.T) {
 		"a": {SessionID: "sess-own-a", Updates: []map[string]any{fakeagy.Tool("Edit"), fakeagy.Text("Half done.")}, Stop: quotaStop},
 		"b": {NewError: &fakeagy.RPCError{Code: -32000, Message: "Authentication required"}},
 	}}, "a", "b")
+	// b was probed for its quota a moment ago, so the job's own attempt is
+	// what meets its lapsed sign-in.
+	if err := store.Update(time.Now(), func(_ *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
+		if st.Accounts == nil {
+			st.Accounts = map[string]agypool.AccountState{}
+		}
+		st.Accounts["b"] = agypool.AccountState{QuotaProbedAt: time.Now().UTC()}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	res := geminiJob(t, cwd, "work")
 	if res.Metadata.AgentSession != "sess-own-a" || res.Metadata.SessionAccount != "a" || res.Metadata.Account != "b" {
 		t.Fatalf("session %q on %q, last account %q", res.Metadata.AgentSession, res.Metadata.SessionAccount, res.Metadata.Account)

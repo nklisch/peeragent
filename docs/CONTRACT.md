@@ -501,7 +501,10 @@ does a resumed session with no pool account in its job history.
 - `status [--json]` shows each quota group's active account and how many
   accounts are ready, spent, cooling or waiting for sign-in, and per account
   its sign-in state, priority, each group's state with its time, the next
-  reset the pool knows, and the jobs running on it.
+  reset the pool knows, agy's latest quota reading (`quota`: `fraction` left,
+  `reset_at`, `read_at`, `source` `job` or `probe`, `stale`, `low`), and the
+  jobs running on it. `quota_readable` is false, with `quota_note` saying
+  why, on a host that reads no quota (anything but Linux).
 - `enable|disable NAME` and `priority NAME N` (lower first among equals).
   `remove NAME --yes` refuses while jobs run on the account, then deletes its
   folder with its sign-in and every conversation in it.
@@ -513,7 +516,10 @@ does a resumed session with no pool account in its job history.
   carries a credential or a credential's path. `GET /api/pool` is `status
   --json` with the last 40 events (newest first), the sign-ins in flight and
   each account's token spend per quota group (`spend`); the page polls it
-  every 5 seconds while visible. Spend is read offline from the account's own
+  every 5 seconds while visible, and each poll starts a quota probe of every
+  enabled, signed-in account with no job running that is due one. The page
+  shows each group's share left with a bar, its reset and the reading's age,
+  and the token spend only for a group with no reading. Spend is read offline from the account's own
   conversation stores (`accounts/NAME/antigravity-acp/conversations/*.db`,
   opened read-only; nothing else in the folder is read): input, output and
   cached tokens since the group's last known reset, else over the last day,
@@ -531,9 +537,10 @@ does a resumed session with no pool account in its job history.
 - `GET /t3/quota.json` is T3 Code's HTTP quota source (`version: 1`): one
   account per pool account (`id` its name, `label` `Antigravity · NAME`,
   `providerInstanceId` from the account's `t3_instance` in `pool.json` when
-  set) and one window per spent or cooling quota group (`kind: "other"`,
-  `usedPercent: 100`, `resetsAt`). A ready group has no window: the pool does
-  not know its usage.
+  set) and one window per quota group (`kind: "other"`): a spent or cooling
+  group at `usedPercent: 100` with `resetsAt` its return; otherwise the share
+  agy last reported used, with `resetsAt` while its window is in use. A group
+  agy has not reported has no window.
 - `install-service` writes the systemd user unit
   `peeragent-agy-pool.service` (running `serve --no-browser` with this
   shell's `PATH`, and `PEERAGENT_AGY_POOL_DIR` when set), then enables and
@@ -550,7 +557,27 @@ an account in the group; the account signed in), is not told again.
 A job's attempt takes an account that is enabled, automatic (or pinned), not
 waiting for sign-in or verification, not cooling, not holding the model's quota
 group, and not yet tried by this job. Every Gemini model shares one quota
-group, every non-Google model (Opus) the other. Each group has one active
+group, every non-Google model (Opus) the other.
+
+The pool reads each account's quota from agy's own local language server
+(`GetUserStatus` on the loopback ports of an agy it started; never a Google
+endpoint, never a credential): every model's remaining fraction and reset,
+kept per group as its lowest model's, with when it was read and whether from
+a job's agy or a probe. A model whose fraction is left out with a reset has
+none left. A job's agy is read at most once a minute per account while it
+runs and as each attempt ends; an idle account (no job running) is probed, at
+most once every ten minutes, when the page is open or before a choice that
+keeps or moves to it: agy starts in the account's folder as for a job, opens a
+session without a prompt, is asked once, and is stopped with its process
+group. A reading counts for ten minutes. While it counts, a group read empty
+holds the account until its reset as a quota stop does, and an account below
+a tenth left is passed over, the active one included, while another candidate
+is above it; with none above it the low accounts still take jobs. A stale
+reading holds nothing and moves nothing. A used window's reset is a reset agy
+named and orders the next account as a stop's does; an unused window's reset
+is a window from now and is not kept. A reading never lifts a stop's hold:
+Antigravity's limit on non-Google models can stop an account whose Opus still
+reads full. Hosts other than Linux read no quota. Each group has one active
 account that every job of the group takes while it is a candidate, parallel
 jobs included; a resumed session takes its own account first. Otherwise the
 group moves to the account whose known reset for the group is soonest (resets
