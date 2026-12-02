@@ -265,7 +265,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 			if problem := agypool.ProbeError(name, outcome); problem != nil {
 				said = problem.Error()
 			} else {
-				said = name + " works: agy opened a session on it"
+				said = store.TestedLine(name)
 			}
 		}
 	case "remove":

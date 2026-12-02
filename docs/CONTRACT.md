@@ -499,7 +499,13 @@ does a resumed session with no pool account in its job history.
   flags and runs `test`. An account enters `pool.json` together with its
   state, and `status` reads both from one update.
 - `test NAME` starts agy on the account and opens a session without a prompt,
-  proving the sign-in without spending quota; exit `1` when it is not signed in.
+  proving the sign-in without spending quota, and reads the account's quota
+  summary from that agy before it stops (as does the test that ends a sign-in
+  or an add, and the page's Test button), whatever the probe bound says, and
+  stamps it as a probe would. It prints `Tested NAME: signed in and working.`
+  with the limits it read ("Gemini: weekly 85%, 5-hour 83%. Claude/GPT:
+  weekly 30%, 5-hour 0% (back 15:52).": a held group says when it is back);
+  exit `1` when it is not signed in.
 - `status [--json]` shows each quota group's active account and how many
   accounts are ready, spent, cooling or waiting for sign-in, and per account
   its sign-in state, priority, each group's state with its time, the next

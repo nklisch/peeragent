@@ -77,7 +77,8 @@ func (s Store) Add(ctx context.Context, via SignInIO, opts AddOptions) (SignInRe
 	if err != nil {
 		return result, fmt.Errorf("%w; nothing was added", err)
 	}
-	result.Outcome = gemini.Probe(ctx, dir)
+	var readings *Readings
+	result.Outcome, readings = s.test(ctx, dir)
 	if email == "" {
 		email = gemini.AccountEmail(dir)
 	}
@@ -109,7 +110,7 @@ func (s Store) Add(ctx context.Context, via SignInIO, opts AddOptions) (SignInRe
 		cfg.Accounts = append(cfg.Accounts, Account{Name: name, Priority: priority, Enabled: true, Automatic: !opts.Manual, Email: email})
 		*st = SignedIn(*st, name)
 		events := []Event{{At: now, Kind: EventAdded, Account: name}, {At: now, Kind: EventSignedIn, Account: name}}
-		return append(events, recordProbe(st, name, result.Outcome, now)...), nil
+		return append(events, recordTest(st, name, result.Outcome, readings, now)...), nil
 	})
 	return result, err
 }
@@ -133,7 +134,8 @@ func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInRes
 		})
 		return result, fmt.Errorf("%w; try again with `peeragent agy-pool login %s`", err, name)
 	}
-	result.Outcome = gemini.Probe(ctx, dir)
+	var readings *Readings
+	result.Outcome, readings = s.test(ctx, dir)
 	if email == "" {
 		email = gemini.AccountEmail(dir)
 	}
@@ -149,7 +151,7 @@ func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInRes
 		}
 		*st = SignedIn(*st, name)
 		events := []Event{{At: now, Kind: EventSignedIn, Account: name}}
-		return append(events, recordProbe(st, name, result.Outcome, now)...), nil
+		return append(events, recordTest(st, name, result.Outcome, readings, now)...), nil
 	})
 	return result, err
 }
@@ -162,18 +164,106 @@ func (s Store) login(ctx context.Context, dir string, via SignInIO) (string, err
 	return gemini.Login(ctx, gemini.LoginOptions{GeminiDir: dir, Code: via.Code, Output: output, OnLink: via.OnLink})
 }
 
-// Test opens a session on the account without a prompt and records what agy
-// answered.
+// Test opens a session on the account without a prompt, reads its quota
+// from that same agy before it stops, and records both.
 func (s Store) Test(ctx context.Context, name string) (gemini.Outcome, error) {
 	if err := s.require(name); err != nil {
 		return gemini.Outcome{}, err
 	}
-	outcome := gemini.Probe(ctx, s.AccountDir(name))
+	outcome, readings := s.test(ctx, s.AccountDir(name))
 	now := s.now()
 	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
-		return recordProbe(st, name, outcome, now), nil
+		return recordTest(st, name, outcome, readings, now), nil
 	})
 	return outcome, err
+}
+
+// test runs agy on an account folder as a test does and, where this host
+// reads quota, asks that agy for its quota summary once the session is open
+// (one loopback call). A test is an explicit ask: it reads whatever the probe
+// bound says, and its reading stamps the bound as a probe's does.
+func (s Store) test(ctx context.Context, dir string) (gemini.Outcome, *Readings) {
+	if !QuotaReadable() {
+		return probeAgy(ctx, dir, nil), nil
+	}
+	var readings *Readings
+	outcome := probeAgy(ctx, dir, func(ctx context.Context, pid int) {
+		up, cancel := context.WithTimeout(ctx, quotaLimits.up)
+		defer cancel()
+		if r, err := readWhenUp(up, pid); err == nil {
+			readings = &r
+		}
+	})
+	return outcome, readings
+}
+
+// recordTest records a test: what agy answered, and the quota it read.
+func recordTest(st *State, name string, outcome gemini.Outcome, readings *Readings, now time.Time) []Event {
+	events := recordProbe(st, name, outcome, now)
+	if readings != nil {
+		*st = ApplyQuota(*st, name, *readings, QuotaFromProbe, now)
+		account := st.account(name)
+		account.QuotaProbedAt = now
+		st.Accounts[name] = account
+	}
+	return events
+}
+
+// QuotaLine is the account's quota in one line, as a test reports it:
+// "Gemini: weekly 85%, 5-hour 83%. Claude/GPT: weekly 30%, 5-hour 0% (back
+// 15:52)." A group held, by a stop or an empty limit, says when it is back.
+// Empty when nothing is read.
+func QuotaLine(st State, name string, now time.Time) string {
+	account := st.account(name)
+	var parts []string
+	for _, group := range Groups {
+		q, ok := account.reading(group, now)
+		if !ok {
+			continue
+		}
+		var limits []string
+		for _, w := range q.live(now) {
+			limits = append(limits, fmt.Sprintf("%s %d%%", strings.ToLower(WindowName(w.Window)), int(w.Fraction*100)))
+		}
+		line := groupShort(group) + ": " + strings.Join(limits, ", ")
+		if back := account.holdUntil(group, now); !back.IsZero() {
+			line += " (back " + clock(back, now) + ")"
+		}
+		parts = append(parts, line+".")
+	}
+	return strings.Join(parts, " ")
+}
+
+// TestedLine is what a passing test of the account says: that it works, and
+// the quota it read.
+func (s Store) TestedLine(name string) string {
+	line := "Tested " + name + ": signed in and working."
+	if _, st, err := s.Load(); err == nil {
+		if quota := QuotaLine(st, name, s.now()); quota != "" {
+			line += " " + quota
+		}
+	}
+	return line
+}
+
+// groupShort is a quota group's name in a line: Gemini, Claude/GPT.
+func groupShort(group string) string {
+	if group == gemini.QuotaGroupNonGoogle {
+		return "Claude/GPT"
+	}
+	return "Gemini"
+}
+
+// clock is a local time of day, with its weekday when it is not today.
+func clock(at, now time.Time) string {
+	local, today := at.Local(), now.Local()
+	if local.YearDay() == today.YearDay() && local.Year() == today.Year() {
+		return local.Format("15:04")
+	}
+	if at.Sub(now) < 6*24*time.Hour {
+		return local.Format("Mon 15:04")
+	}
+	return local.Format("Jan 2 15:04")
 }
 
 // recordProbe changes the state by what a test of the account showed.

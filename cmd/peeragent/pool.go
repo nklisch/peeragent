@@ -42,7 +42,7 @@ func runPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
 		if err != nil {
 			return err
 		}
-		return reportProbe(out, pool.Name, outcome)
+		return reportProbe(out, store, pool.Name, outcome)
 	case "enable", "disable":
 		said, err := store.SetEnabled(pool.Name, pool.Command == "enable")
 		return say(out, said, err)
@@ -174,11 +174,11 @@ func printGroups(out io.Writer, store agypool.Store, name string) {
 	_ = table.Flush()
 }
 
-func reportProbe(out io.Writer, name string, outcome gemini.Outcome) error {
+func reportProbe(out io.Writer, store agypool.Store, name string, outcome gemini.Outcome) error {
 	if err := agypool.ProbeError(name, outcome); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s works: agy opened a session on it.\n", name)
+	fmt.Fprintln(out, store.TestedLine(name))
 	return nil
 }
 
