@@ -63,3 +63,12 @@ Tests, each with its control:
 
 Also the plan printed against the live pool, read only. Then the first slot passing on the live pool, with the priming
 job's quota cost read before and after it.
+
+## Left
+
+- The one-time move of priming records from `quota.json` into `prime.json` drops them without writing `prime.json`.
+  No live records existed at the deploy, so it moved nothing. Delete the move, or write `prime.json` when it moves
+  records.
+- A retry may prime again a week that the failed attempt did start: one tiny prompt, with no lockstep.
+- If serve stops between launching a priming job and reading its id, that worker has no handle. Systemd stops it with
+  the service.
