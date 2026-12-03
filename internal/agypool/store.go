@@ -86,8 +86,8 @@ func (s Store) Load() (Config, State, error) {
 	return cfg, st, err
 }
 
-// LoadReadOnly reads pool.json, state.json and quota.json without opening or
-// creating pool.lock, so it never writes to the store.
+// LoadReadOnly reads pool.json, state.json, quota.json and prime.json without
+// opening or creating pool.lock, so it never writes to the store.
 func (s Store) LoadReadOnly() (Config, State, error) {
 	if _, err := os.Stat(s.Root); errors.Is(err, fs.ErrNotExist) {
 		return Config{}, State{}, nil
@@ -109,7 +109,28 @@ func (s Store) load() (Config, State, error) {
 	if err := readJSON(s.path("quota.json"), &quota); err != nil {
 		return cfg, st, err
 	}
-	return cfg, quota.overlay(st), nil
+	st = quota.overlay(st)
+	var prime primeFile
+	primeExists := true
+	if err := readJSON(s.path("prime.json"), &prime); err != nil {
+		return cfg, st, err
+	}
+	if _, err := os.Stat(s.path("prime.json")); errors.Is(err, fs.ErrNotExist) {
+		primeExists = false
+	}
+	if primeExists {
+		// prime.json is the authority once present, even when empty.
+		for name, acc := range st.Accounts {
+			for group, gs := range acc.Groups {
+				if gs.Prime != nil {
+					gs.Prime = nil
+					acc.Groups[group] = gs
+				}
+			}
+			st.Accounts[name] = acc
+		}
+	}
+	return cfg, prime.overlay(st), nil
 }
 
 // quotaFile is quota.json: what the pool read of quota from agy, kept apart
@@ -131,7 +152,9 @@ type quotaAccount struct {
 type quotaGroup struct {
 	Quota      *Quota       `json:"quota,omitempty"`
 	NewestRead time.Time    `json:"newest_read,omitzero"`
-	Prime      *PrimeRecord `json:"prime,omitempty"`
+	// Prime is read only when migrating a quota.json written by 8b2ab76;
+	// current binaries write priming records exclusively to prime.json.
+	Prime *PrimeRecord `json:"prime,omitempty"`
 }
 
 // quotaOf takes the quota fields out of st.
@@ -140,8 +163,8 @@ func quotaOf(st State) quotaFile {
 	for name, account := range st.Accounts {
 		q := quotaAccount{AskedAt: account.QuotaAskedAt, ProbedAt: account.QuotaProbedAt, Probing: account.QuotaProbing, Banked: account.BankedResets, Groups: map[string]quotaGroup{}}
 		for group, state := range account.Groups {
-			if state.Quota != nil || !state.NewestRead.IsZero() || state.Prime != nil {
-				q.Groups[group] = quotaGroup{Quota: state.Quota, NewestRead: state.NewestRead, Prime: state.Prime}
+			if state.Quota != nil || !state.NewestRead.IsZero() {
+				q.Groups[group] = quotaGroup{Quota: state.Quota, NewestRead: state.NewestRead}
 			}
 		}
 		if len(q.Groups) == 0 {
@@ -153,6 +176,58 @@ func quotaOf(st State) quotaFile {
 		out.Accounts[name] = q
 	}
 	return out
+}
+
+// primeFile is prime.json: priming execution records kept in their own file
+// that no older peeragent binary rewrites when updating state.json or
+// quota.json.
+type primeFile struct {
+	Accounts map[string]primeAccount `json:"accounts,omitempty"`
+}
+
+type primeAccount struct {
+	Groups map[string]*PrimeRecord `json:"groups,omitempty"`
+}
+
+// primeOf takes the priming records out of st.
+func primeOf(st State) primeFile {
+	out := primeFile{Accounts: map[string]primeAccount{}}
+	for name, account := range st.Accounts {
+		groups := map[string]*PrimeRecord{}
+		for group, state := range account.Groups {
+			if state.Prime != nil && !state.Prime.empty() {
+				groups[group] = state.Prime.clone()
+			}
+		}
+		if len(groups) > 0 {
+			out.Accounts[name] = primeAccount{Groups: groups}
+		}
+	}
+	return out
+}
+
+// overlay puts prime.json's priming records into st; prime.json is the
+// authority for PrimeRecord.
+func (p primeFile) overlay(st State) State {
+	if len(p.Accounts) == 0 {
+		return st
+	}
+	if st.Accounts == nil {
+		st.Accounts = map[string]AccountState{}
+	}
+	for name, acc := range p.Accounts {
+		account := st.account(name)
+		for group, record := range acc.Groups {
+			if record == nil || record.empty() {
+				continue
+			}
+			gs := account.Groups[group]
+			gs.Prime = record.clone()
+			account.Groups[group] = gs
+		}
+		st.Accounts[name] = account
+	}
+	return st
 }
 
 // overlay puts the quota fields of q into st. Each stamp keeps the later of
@@ -235,6 +310,7 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 		before, _ := json.Marshal(cfg)
 		beforeState, _ := json.Marshal(st)
 		beforeQuota, _ := json.Marshal(quotaOf(st))
+		beforePrime, _ := json.Marshal(primeOf(st))
 		beforeReads := quotaReadStamps(st)
 		events, err := fn(&cfg, &st)
 		if err != nil {
@@ -242,6 +318,11 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 		}
 		history := newQuotaHistory(beforeReads, st)
 		st = Tidy(cfg, st, now)
+		if after, _ := json.Marshal(primeOf(st)); !bytes.Equal(beforePrime, after) {
+			if err := writeJSON(s.path("prime.json"), primeOf(st)); err != nil {
+				return err
+			}
+		}
 		if after, _ := json.Marshal(quotaOf(st)); !bytes.Equal(beforeQuota, after) {
 			if err := writeJSON(s.path("quota.json"), quotaOf(st)); err != nil {
 				return err

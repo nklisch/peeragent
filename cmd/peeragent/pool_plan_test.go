@@ -41,13 +41,23 @@ func TestPoolStatusAndPlanOutput(t *testing.T) {
 			},
 			At: now,
 		}, agypool.QuotaFromProbe, now)
-		// Add an exhausted priming failure on b's Opus group so status displays it.
+		// Add a retrying priming failure on a's Opus group and an exhausted
+		// priming failure on b's Opus group so status displays both.
+		accA := st.Accounts["a"]
+		if accA.Groups == nil {
+			accA.Groups = map[string]agypool.GroupState{}
+		}
+		gsA := accA.Groups[gemini.QuotaGroupNonGoogle]
+		gsA.Prime = &agypool.PrimeRecord{Failures: 1, FailedAt: now, Error: "transient busy"}
+		accA.Groups[gemini.QuotaGroupNonGoogle] = gsA
+		st.Accounts["a"] = accA
+
 		acc := st.Accounts["b"]
 		if acc.Groups == nil {
 			acc.Groups = map[string]agypool.GroupState{}
 		}
 		gs := acc.Groups[gemini.QuotaGroupNonGoogle]
-		gs.Prime = &agypool.PrimeRecord{Failures: 2, FailedAt: now, Error: "backend unreachable"}
+		gs.Prime = &agypool.PrimeRecord{Failures: 4, FailedAt: now, Error: "backend unreachable"}
 		acc.Groups[gemini.QuotaGroupNonGoogle] = gs
 		st.Accounts["b"] = acc
 		return nil, nil
@@ -65,6 +75,7 @@ func TestPoolStatusAndPlanOutput(t *testing.T) {
 		"next priming: b at",
 		"waiting for its slot until",
 		"Next weekly slot:",
+		"retry 1 of 3 at",
 		"Priming failed",
 		"backend unreachable",
 	} {

@@ -344,14 +344,14 @@ func PlanGroupMinHold(cfg Config, st State, group string, now time.Time) SlotPla
 
 // pickNextPrime returns the earliest account in slots that is not sign-in
 // blocked and has not exhausted priming retries for its current slot.
-func pickNextPrime(_ Config, st State, group string, slots []AccountSlot, now time.Time) *AccountSlot {
+func pickNextPrime(cfg Config, st State, group string, slots []AccountSlot, now time.Time) *AccountSlot {
 	for i := range slots {
 		slot := slots[i]
 		state := st.account(slot.Account)
 		if state.signInBlocked() {
 			continue
 		}
-		if p := state.Groups[group].Prime; p != nil && p.exhausted(now) && slot.WeekEnds.IsZero() {
+		if p := state.Groups[group].Prime; p != nil && p.exhaustedFor(cfg, st, slot.Account, group, now) && slot.WeekEnds.IsZero() {
 			continue
 		}
 		cp := slot

@@ -100,15 +100,16 @@ func TestPinnedJobTakesHeldAccountAndShiftsSlot(t *testing.T) {
 		t.Fatalf("pinned did not take held b: %+v", d)
 	}
 	// Once the pinned job starts b's week at now (reset = now + 7d), b's next
-	// slot shifts from t0+84h to now+168h (and a's next slot becomes now+84h or a's end).
+	// slot shifts from t0+84h to a's end + spacing = t0 + 168h + 84h = t0 + 252h.
 	stAfter := readAs(st, "b", limits(0.95, now.Add(WeekLength), 0.9, now.Add(5*time.Hour)), now)
 	plan := PlanGroup(two(), stAfter, gemini.QuotaGroupGemini, now.Add(time.Minute))
 	bSlot, ok := plan.slotFor("b")
 	if !ok || !bSlot.WeekStarted.Equal(now) || !bSlot.HeldUntil.IsZero() {
 		t.Fatalf("after pinned start, b slot = %+v (ok=%v)", bSlot, ok)
 	}
-	if bSlot.NextSlot.Equal(t0.Add(spacing)) {
-		t.Fatalf("b's slot did not shift after pinned start: %+v", bSlot)
+	wantShifted := t0.Add(WeekLength + spacing)
+	if !bSlot.NextSlot.Equal(wantShifted) {
+		t.Fatalf("b's shifted slot = %v, want %v", bSlot.NextSlot, wantShifted)
 	}
 }
 
@@ -287,9 +288,10 @@ func TestPrimingSkipsAccountWithRunningJobInSameGroup(t *testing.T) {
 	}
 }
 
-// A failed priming job is retried at most once, then shows on the page and
-// never loops. Control: a successful retry clears the failure.
-func TestFailedPrimingRetriesAtMostOnceAndShowsInView(t *testing.T) {
+// A failed priming job backs off across 1m, 10m and 1h (3 retries, 4 attempts
+// total), shows which retry is next in View, then gives up until the next slot
+// and never loops. Control: a successful retry clears the failure.
+func TestFailedPrimingBacksOffAcrossSlotAndStops(t *testing.T) {
 	if !QuotaReadable() {
 		t.Skip("quota is read on Linux only")
 	}
@@ -297,12 +299,12 @@ func TestFailedPrimingRetriesAtMostOnceAndShowsInView(t *testing.T) {
 
 	for _, tc := range []struct {
 		name           string
-		failSecond     bool
+		succeedOnCall  int // 0 means always fail
 		wantCalls      int
 		wantPrimeState string
 	}{
-		{"both attempts fail: stops and shows failed", true, 2, "failed"},
-		{"control: retry succeeds and clears failure", false, 2, ""},
+		{"all 4 attempts fail: backs off 1m, 10m, 1h then stops", 0, 4, "failed"},
+		{"control: retry 2 succeeds and clears failure", 3, 3, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := poolWith(t)
@@ -320,29 +322,49 @@ func TestFailedPrimingRetriesAtMostOnceAndShowsInView(t *testing.T) {
 			calls := 0
 			run := func(context.Context, string, string) error {
 				calls++
-				if calls == 1 || tc.failSecond {
-					return errors.New("agy exited 1: backend unreachable")
+				if tc.succeedOnCall > 0 && calls == tc.succeedOnCall {
+					return nil
 				}
-				return nil
+				return errors.New("agy exited 1: backend unreachable")
 			}
 
-			// Attempt 1 fails.
+			// Attempt 1 fails at slot.
 			if _, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, run); !ran || err == nil {
 				t.Fatalf("attempt 1: ran=%v err=%v", ran, err)
 			}
-			// Before retryDelay: does not run immediately.
-			now = slot.Add(10 * time.Second)
-			if _, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, run); ran || err != nil {
-				t.Fatalf("before retryDelay: ran=%v err=%v", ran, err)
+
+			// Walk each backoff step (1m, 10m, 1h), checking both the hold
+			// before each retry and View's NextRetry/NextRetryAt.
+			expectedDelays := []time.Duration{time.Minute, 10 * time.Minute, time.Hour}
+			lastFail := slot
+			for i, delay := range expectedDelays {
+				retryNum := i + 1
+				wantAt := lastFail.Add(delay)
+
+				// Just before backoff expires: does not run, View names retryNum & wantAt.
+				now = wantAt.Add(-time.Second)
+				if _, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, run); ran || err != nil {
+					t.Fatalf("before retry %d: ran=%v err=%v", retryNum, ran, err)
+				}
+				cfg, st, _ := store.Load()
+				ps := primeStatusOf(View(cfg, st, nil, now), "b", gemini.QuotaGroupGemini)
+				if ps == nil || ps.State != "retrying" || ps.NextRetry != retryNum || ps.MaxRetries != 3 || !ps.NextRetryAt.Equal(wantAt) {
+					t.Fatalf("before retry %d view = %+v, want retrying %d/3 at %v", retryNum, ps, retryNum, wantAt)
+				}
+
+				// At backoff expiry: retry runs.
+				now = wantAt
+				if _, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, run); !ran {
+					t.Fatalf("retry %d did not run at %v (err=%v)", retryNum, now, err)
+				} else if err == nil {
+					break
+				}
+				lastFail = now
 			}
-			// After retryDelay: single retry runs.
-			now = slot.Add(primeLimits.retryDelay + time.Second)
-			if _, ran, _ := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, run); !ran {
-				t.Fatal("retry did not run")
-			}
-			// Many ticks later: never loops.
+
+			// Many ticks later inside the same slot: never loops.
 			for _, step := range []time.Duration{5 * time.Minute, time.Hour, 24 * time.Hour, 48 * time.Hour} {
-				now = slot.Add(step)
+				now = lastFail.Add(step)
 				if _, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, run); ran || err != nil {
 					t.Fatalf("looped at +%v: ran=%v err=%v", step, ran, err)
 				}
@@ -355,25 +377,250 @@ func TestFailedPrimingRetriesAtMostOnceAndShowsInView(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			view := View(cfg, st, nil, now)
-			var got *PrimeStatus
-			for _, acc := range view.Accounts {
-				if acc.Name == "b" {
-					for _, g := range acc.Groups {
-						if g.Group == gemini.QuotaGroupGemini {
-							got = g.Priming
-						}
-					}
-				}
-			}
+			got := primeStatusOf(View(cfg, st, nil, now), "b", gemini.QuotaGroupGemini)
 			if tc.wantPrimeState == "" {
 				if got != nil {
 					t.Fatalf("control: expected cleared priming status, got %+v", got)
 				}
-			} else if got == nil || got.State != tc.wantPrimeState || got.Attempts != 2 || got.Error == "" {
-				t.Fatalf("priming status = %+v, want state=%q attempts=2 with error", got, tc.wantPrimeState)
+			} else if got == nil || got.State != tc.wantPrimeState || got.Attempts != 4 || got.Error == "" {
+				t.Fatalf("priming status = %+v, want state=%q attempts=4 with error", got, tc.wantPrimeState)
+			}
+
+			// When all attempts failed, a new slot (triggered by account a
+			// starting its next week at t0+168h, placing b's next slot at
+			// t0+168h+84h) lets b try again rather than waiting a full week.
+			if tc.succeedOnCall == 0 {
+				nextAStart := t0.Add(WeekLength)
+				if err := store.Update(nextAStart, func(_ *Config, st *State) ([]Event, error) {
+					*st = readAs(*st, "a", limits(0.9, nextAStart.Add(WeekLength), 0.9, nextAStart.Add(4*time.Hour)), nextAStart)
+					return nil, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				now = nextAStart.Add(WeekLength / 2)
+				if acct, ran, _ := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, run); !ran || acct != "b" {
+					t.Fatalf("next slot after a's new week did not retry b: acct=%q ran=%v", acct, ran)
+				}
 			}
 		})
+	}
+}
+
+func primeStatusOf(view Status, account, group string) *PrimeStatus {
+	for _, acc := range view.Accounts {
+		if acc.Name == account {
+			for _, g := range acc.Groups {
+				if g.Group == group {
+					return g.Priming
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Priming records live in prime.json, so an older binary rewriting both
+// state.json and quota.json without prime fields cannot erase them (S3).
+func TestPrimeRecordsSurviveOldBinaryRewritingStateAndQuota(t *testing.T) {
+	if !QuotaReadable() {
+		t.Skip("quota is read on Linux only")
+	}
+	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return nil, nil })
+
+	for _, tc := range []struct {
+		name      string
+		dropPrime bool
+		wantKept  bool
+	}{
+		{"old binary rewrites state.json and quota.json without prime", false, true},
+		{"control: prime.json removed too", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := poolWith(t)
+			slot := t0.Add(WeekLength / 2)
+			if err := store.Update(t0, func(_ *Config, st *State) ([]Event, error) {
+				*st = readAs(*st, "a", limits(0.8, t0.Add(WeekLength), 0.9, t0.Add(3*time.Hour)), t0)
+				*st = readAs(*st, "b", limits(1, t0.Add(WeekLength), 1, t0.Add(5*time.Hour)), t0)
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Prime b for Gemini (PrimedAt) and record a failure for Opus (a goes first on Opus).
+			if acct, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, func() time.Time { return slot }, nil, func(context.Context, string, string) error { return nil }); err != nil || !ran || acct != "b" {
+				t.Fatalf("gemini prime: acct=%q ran=%v err=%v", acct, ran, err)
+			}
+			if acct, ran, _ := store.PrimeNext(context.Background(), gemini.QuotaGroupNonGoogle, func() time.Time { return slot }, nil, func(context.Context, string, string) error { return errors.New("boom") }); !ran || acct != "a" {
+				t.Fatalf("opus prime: acct=%q ran=%v", acct, ran)
+			}
+
+			// Simulate e9c9691 rewriting state.json and quota.json without any prime field.
+			if err := writeJSON(filepath.Join(store.Root, "state.json"), map[string]any{"accounts": map[string]any{}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeJSON(filepath.Join(store.Root, "quota.json"), map[string]any{"accounts": map[string]any{}}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.dropPrime {
+				_ = os.Remove(filepath.Join(store.Root, "prime.json"))
+			}
+
+			_, st, err := store.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			gp := st.Accounts["b"].Groups[gemini.QuotaGroupGemini].Prime
+			op := st.Accounts["a"].Groups[gemini.QuotaGroupNonGoogle].Prime
+			kept := gp != nil && !gp.PrimedAt.IsZero() && op != nil && op.Failures == 1
+			if kept != tc.wantKept {
+				t.Fatalf("kept=%v (gp=%+v op=%+v), want %v", kept, gp, op, tc.wantKept)
+			}
+		})
+	}
+}
+
+// A failed priming that may have started the week must not let the next
+// account prime in lockstep (S4): recent unprobed failure guards the group,
+// probing the failed account first detects a started week, and a running job
+// on an unstarted account blocks lockstep priming.
+func TestFailedPrimeDoesNotStartNextAccountInLockstep(t *testing.T) {
+	if !QuotaReadable() {
+		t.Skip("quota is read on Linux only")
+	}
+	var mu sync.Mutex
+	running := map[string][]RunningJob{}
+	seam(t, &runningJobs, func() (map[string][]RunningJob, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return running, nil
+	})
+
+	for _, tc := range []struct {
+		name         string
+		aWeekStarted bool
+		wantBPrimed  bool
+	}{
+		{"probe discovers failed a actually started its week: b held", true, false},
+		{"control: probe confirms a still unstarted: b primes", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := poolWith(t) // a (prio 0) and b (prio 1), both unstarted & due
+			now := t0
+			clock := func() time.Time { return now }
+
+			// Attempt 1 on a fails at t0.
+			if acct, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, func(context.Context, string, string) error {
+				return errors.New("timed out after sending prompt")
+			}); !ran || err == nil || acct != "a" {
+				t.Fatalf("a prime: acct=%q ran=%v err=%v", acct, ran, err)
+			}
+
+			// Immediately after a's failure (within failureGuard, no probe): b must NOT prime.
+			now = t0.Add(10 * time.Second)
+			if acct, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, func(_ context.Context, acct, _ string) error {
+				t.Fatalf("should not prime %s in lockstep while a just failed", acct)
+				return nil
+			}); err != nil || ran {
+				t.Fatalf("during failureGuard: acct=%q ran=%v err=%v", acct, ran, err)
+			}
+
+			// After failureGuard (while a is still waiting on its 10m retry after
+			// a 2nd failure), PrimeNext probes failed a before considering b.
+			now = t0.Add(2 * time.Minute)
+			// Trigger a's 2nd failure so a enters 10m backoff, then advance past failureGuard.
+			if acct, ran, _ := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, nil, func(context.Context, string, string) error {
+				return errors.New("still failing")
+			}); !ran || acct != "a" {
+				t.Fatalf("a retry 1: acct=%q ran=%v", acct, ran)
+			}
+			// Mark a exhausted at t0+2m so a won't be picked itself, then advance 11m past failureGuard.
+			if err := store.Update(now, func(_ *Config, st *State) ([]Event, error) {
+				acc := st.account("a")
+				gs := acc.Groups[gemini.QuotaGroupGemini]
+				gs.Prime.Failures = maxPrimeAttempts()
+				acc.Groups[gemini.QuotaGroupGemini] = gs
+				st.Accounts["a"] = acc
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			now = t0.Add(15 * time.Minute)
+			probed := []string{}
+			probe := func(_ context.Context, name string, _ []string) (bool, error) {
+				probed = append(probed, name)
+				frac := 1.0
+				reset := now.Add(WeekLength)
+				if name == "a" && tc.aWeekStarted {
+					frac = 0.99
+					reset = t0.Add(WeekLength)
+				}
+				return true, store.keepReadings(name, Readings{
+					Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: limits(frac, reset, frac, now.Add(5*time.Hour))},
+					At:     now,
+				}, QuotaFromProbe, now)
+			}
+			primed := []string{}
+			_, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, clock, probe, func(_ context.Context, acct, _ string) error {
+				primed = append(primed, acct)
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("PrimeNext err=%v", err)
+			}
+			if len(probed) == 0 || probed[0] != "a" {
+				t.Fatalf("expected failed account a to be probed first, probed=%v", probed)
+			}
+			if ran != tc.wantBPrimed || (tc.wantBPrimed && (len(primed) != 1 || primed[0] != "b")) {
+				t.Fatalf("ran=%v primed=%v, want b primed=%v", ran, primed, tc.wantBPrimed)
+			}
+		})
+	}
+
+	// Running job on unstarted a blocks b from priming in lockstep;
+	// control: a running job on already-running a does NOT block b.
+	store := poolWith(t)
+	mu.Lock()
+	running["a"] = []RunningJob{{JobID: "j-start", Group: gemini.QuotaGroupGemini}}
+	mu.Unlock()
+	if _, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, func() time.Time { return t0 }, nil, func(context.Context, string, string) error { return nil }); err != nil || ran {
+		t.Fatalf("primed while unstarted a had running job: ran=%v err=%v", ran, err)
+	}
+	// Control: a already has a running week (started 84h ago), so its running job does not block b.
+	if err := store.Update(t0, func(_ *Config, st *State) ([]Event, error) {
+		*st = readAs(*st, "a", limits(0.8, t0.Add(WeekLength/2), 0.9, t0.Add(3*time.Hour)), t0)
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if acct, ran, err := store.PrimeNext(context.Background(), gemini.QuotaGroupGemini, func() time.Time { return t0 }, nil, func(context.Context, string, string) error { return nil }); err != nil || !ran || acct != "b" {
+		t.Fatalf("control running a: acct=%q ran=%v err=%v", acct, ran, err)
+	}
+}
+
+// Priming errors are truncated to one short line and never copy verification
+// URLs into prime.json, events.jsonl, or View (N1).
+func TestPrimeErrorSanitization(t *testing.T) {
+	if !QuotaReadable() {
+		t.Skip("quota is read on Linux only")
+	}
+	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return nil, nil })
+
+	url := "https://accounts.google.com/o/oauth2/verify?secret=topsecret123"
+	if got := shortPrimeError("Google asks to verify a at " + url + "\nmore details"); got != "needs verifying" {
+		t.Fatalf("verification URL sanitized to %q, want %q", got, "needs verifying")
+	}
+	longErr := "line one " + string(make([]byte, 0)) + "x"
+	for len(longErr) < 250 {
+		longErr += " word"
+	}
+	longErr += "\nsecond line should vanish"
+	got := shortPrimeError(longErr)
+	if len([]rune(got)) > 160 || got == "" {
+		t.Fatalf("shortPrimeError len=%d: %q", len([]rune(got)), got)
+	}
+	for _, r := range got {
+		if r == '\n' {
+			t.Fatalf("newline survived in %q", got)
+		}
 	}
 }
 

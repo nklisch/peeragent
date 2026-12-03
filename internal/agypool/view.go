@@ -99,10 +99,13 @@ type AccountGroupStatus struct {
 // PrimeStatus is a priming job's live or failed state for one account and
 // group. State is "running", "retrying" or "failed".
 type PrimeStatus struct {
-	State    string    `json:"state"`
-	Attempts int       `json:"attempts,omitempty"`
-	At       time.Time `json:"at,omitzero"`
-	Error    string    `json:"error,omitempty"`
+	State       string    `json:"state"`
+	Attempts    int       `json:"attempts,omitempty"`
+	MaxRetries  int       `json:"max_retries,omitempty"`
+	NextRetry   int       `json:"next_retry,omitempty"`
+	NextRetryAt time.Time `json:"next_retry_at,omitzero"`
+	At          time.Time `json:"at,omitzero"`
+	Error       string    `json:"error,omitempty"`
 }
 
 // QuotaView is a reading as the page shows it. Stale says it is too old to
@@ -163,11 +166,21 @@ func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) 
 			if p := groupState.Prime; p != nil {
 				switch {
 				case p.inFlight(now):
-					entry.Priming = &PrimeStatus{State: "running", Attempts: p.Failures + 1, At: now}
-				case p.exhausted(now):
-					entry.Priming = &PrimeStatus{State: "failed", Attempts: p.Failures, At: p.FailedAt, Error: p.Error}
-				case p.Failures > 0 && !p.FailedAt.IsZero() && now.Sub(p.FailedAt) < WeekLength:
-					entry.Priming = &PrimeStatus{State: "retrying", Attempts: p.Failures, At: p.FailedAt, Error: p.Error}
+					entry.Priming = &PrimeStatus{State: "running", Attempts: p.Failures + 1, MaxRetries: len(primeLimits.retryDelays), At: now}
+				case p.exhaustedFor(cfg, st, account.Name, group, now):
+					entry.Priming = &PrimeStatus{State: "failed", Attempts: p.Failures, MaxRetries: len(primeLimits.retryDelays), At: p.FailedAt, Error: p.Error}
+				default:
+					if retryNum, retryAt, ok := p.nextRetry(cfg, st, account.Name, group, now); ok {
+						entry.Priming = &PrimeStatus{
+							State:       "retrying",
+							Attempts:    p.Failures,
+							MaxRetries:  len(primeLimits.retryDelays),
+							NextRetry:   retryNum,
+							NextRetryAt: retryAt,
+							At:          p.FailedAt,
+							Error:       p.Error,
+						}
+					}
 				}
 			}
 			// A reading with no limits is one an older peeragent wrote: it

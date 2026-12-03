@@ -60,6 +60,9 @@ type Options struct {
 	// PrimeInterval is how often the server checks for due priming slots;
 	// zero defaults to one minute.
 	PrimeInterval time.Duration
+	// Log writes server background errors (e.g. priming failures) to the
+	// journal; nil defaults to log.Printf.
+	Log func(format string, args ...any)
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }

@@ -311,11 +311,12 @@ core is pure, with the clock passed in: the choosing formula, the state changes
 an attempt's verdict makes, and the status view. A thin store keeps
 `pool.json` (the accounts), `state.json` (holds, cooldowns, sign-in flags, each
 quota group's active account and the resets each account was told),
-`quota.json` (agy's readings, probe stamps and priming execution records, apart
-from `state.json` so that an older peeragent still running a job cannot drop
-them when it rewrites it), `quota-history.jsonl` (bounded append-only history
-of every reading of both windows) and `events.jsonl` under one file lock,
-written atomically. Each quota group (all Gemini models; all non-Google models)
+`quota.json` (agy's readings and probe stamps, apart from `state.json` so that
+an older peeragent still running a job cannot drop them when it rewrites
+`state.json`), `prime.json` (priming execution records, in their own file so no
+older binary rewriting `state.json` or `quota.json` can drop them),
+`quota-history.jsonl` (bounded append-only history of every reading of both
+windows) and `events.jsonl` under one file lock, written atomically. Each quota group (all Gemini models; all non-Google models)
 has one active account that every job of the group takes, so the provider's
 prompt cache stays warm: the first candidate in a stable order, the account
 whose weekly limit resets soonest (from agy's reading), then priority, then
@@ -394,14 +395,17 @@ records kept until its size or modification time changes, so a poll decodes
 only stores that changed. It is spend history, never quota left: the page
 shows it only for a group agy has not reported. While the page is polled, the
 server probes idle accounts that are due a reading, one at a time each, in the
-background. Independently of page polls, `agy-pool serve` runs a background
-priming loop (`internal/poolpage/prime.go`) that checks each quota group's
-slot plan, probes any unread due account first to confirm its week has not
-started and capture the pre-prime reading, and runs one tiny pinned `peeragent`
-job (`--account NAME --model neon|opus --effort low --no-preamble`) inside an
-`executil.OwnedGroup` at each slot — at most once a week per account and group,
-never while a job is already running on that account and group, retrying a
-failure at most once before reporting it on the page.
+background. Independently of page polls, `agy-pool serve` runs a background priming loop
+(`internal/poolpage/prime.go`) that checks each quota group's slot plan, probes
+any previously failed or unread due account first to confirm its week has not
+started and capture the pre-prime reading, and launches one tiny pinned
+`peeragent` job (`--async --account NAME --model neon|opus --effort low
+--no-preamble`, then `--wait JOB`, cancelling the detached worker via
+`--cancel JOB` on timeout or shutdown) at each slot — at most once a week per
+account and group, checking the job index under `pool.lock` so it does not
+overlap an existing job on an unstarted account in that group, backing off
+across 1 minute, 10 minutes and 1 hour before giving up until the next slot,
+and logging loop errors to serve's journal.
 
 The runner keeps stdin copying and stdout/stderr draining inside its cancellable
 lifecycle, independently of leader exit. It passes a file-backed stdin to

@@ -170,9 +170,11 @@ type GroupState struct {
 	Resets []Reset `json:"resets,omitempty"`
 	// Quota is agy's latest reading of the group, and NewestRead when the
 	// newest reading it has seen was taken; it outlives the reading (Tidy).
+	// Prime lives in prime.json so older binaries rewriting state.json or
+	// quota.json cannot drop it.
 	Quota      *Quota       `json:"quota,omitempty"`
 	NewestRead time.Time    `json:"newest_read,omitzero"`
-	Prime      *PrimeRecord `json:"prime,omitempty"`
+	Prime      *PrimeRecord `json:"-"`
 }
 
 // Reset is a quota reset a stop named, and when the stop was seen.

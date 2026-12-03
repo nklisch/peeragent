@@ -250,7 +250,14 @@ function primeLine(g) {
     return el("span", { class: "prime" }, "Priming weekly window now…");
   }
   if (p.state === "retrying") {
-    return el("span", { class: "prime warn-text" }, "Priming attempt " + (p.attempts || 1) + " failed (will retry once): " + (p.error || ""));
+    const parts = ["Priming attempt " + (p.attempts || 1) + " failed"];
+    if (p.next_retry && p.next_retry_at) {
+      parts.push(" (retry " + p.next_retry + " of " + (p.max_retries || 3) + " at " + at(time(p.next_retry_at)) + " · ", live(time(p.next_retry_at), countdown), ")");
+    } else {
+      parts.push(" (will retry)");
+    }
+    if (p.error) parts.push(": " + p.error);
+    return el("span", { class: "prime warn-text" }, parts);
   }
   if (p.state === "failed") {
     return el("span", { class: "prime bad-text" }, "Priming failed" + (p.at ? " at " + at(time(p.at)) : "") + ": " + (p.error || ""));

@@ -433,7 +433,10 @@ func primeLine(group agypool.AccountGroupStatus, now time.Time) string {
 	case "running":
 		return "Priming: running now"
 	case "retrying":
-		return fmt.Sprintf("Priming: attempt %d failed (%s); will retry once", p.Attempts, p.Error)
+		if p.NextRetry > 0 && !p.NextRetryAt.IsZero() {
+			return fmt.Sprintf("Priming: attempt %d failed (%s); retry %d of %d at %s", p.Attempts, p.Error, p.NextRetry, p.MaxRetries, when(p.NextRetryAt, now))
+		}
+		return fmt.Sprintf("Priming: attempt %d failed (%s); will retry", p.Attempts, p.Error)
 	case "failed":
 		return fmt.Sprintf("Priming failed (%s): %s", when(p.At, now), p.Error)
 	}

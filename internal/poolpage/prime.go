@@ -2,6 +2,7 @@ package poolpage
 
 import (
 	"context"
+	"log"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ type primer struct {
 	now      func() time.Time
 	probe    func(ctx context.Context, account string, groups []string) (bool, error)
 	run      func(ctx context.Context, account, group string) error
+	logf     func(format string, args ...any)
 	interval time.Duration
 
 	mu     sync.Mutex
@@ -30,11 +32,16 @@ func newPrimer(opts Options) *primer {
 	if interval <= 0 {
 		interval = defaultPrimeInterval
 	}
+	logf := opts.Log
+	if logf == nil {
+		logf = log.Printf
+	}
 	return &primer{
 		store:    opts.Store,
 		now:      opts.Now,
 		probe:    opts.PrimeProbe,
 		run:      opts.Prime,
+		logf:     logf,
 		interval: interval,
 	}
 }
@@ -85,6 +92,13 @@ func (p *primer) tick(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		_, _, _ = p.store.PrimeNext(ctx, group, p.now, p.probe, p.run)
+		account, _, err := p.store.PrimeNext(ctx, group, p.now, p.probe, p.run)
+		if err != nil && ctx.Err() == nil {
+			if account != "" {
+				p.logf("agy-pool prime (%s, %s): %v", group, account, err)
+			} else {
+				p.logf("agy-pool prime (%s): %v", group, err)
+			}
+		}
 	}
 }

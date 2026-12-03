@@ -469,10 +469,11 @@ which would take precedence over the account's sign-in.
 The pool lives in `<user config dir>/peeragent/agy-pool/`
 (`PEERAGENT_AGY_POOL_DIR` overrides it): `pool.json` (accounts: name,
 priority, enabled, automatic, and the Google account's email agy reported),
-`state.json`, `quota.json` (what agy reported of each account's limits and
-priming tracking, kept apart so an older peeragent rewriting `state.json`
-cannot drop them), `quota-history.jsonl` (every reading of both windows
-appended beside `quota.json`, bounded in size), `events.jsonl` (the last 500
+`state.json`, `quota.json` (what agy reported of each account's limits, kept
+apart so an older peeragent rewriting `state.json` cannot drop it), `prime.json`
+(priming execution records, kept in their own file that no older peeragent
+rewrites), `quota-history.jsonl` (every reading of both windows appended beside
+`quota.json`, bounded in size), `events.jsonl` (the last 500
 events), `pool.lock` and `accounts/<name>/`. Folders are 0700 and files 0600.
 With no account in it, every Gemini job runs on agy's default sign-in, and so
 does a resumed session with no pool account in its job history.
@@ -520,10 +521,10 @@ does a resumed session with no pool account in its job history.
   `read_at`, `source` `job` or `probe`, `stale`, `low`), and the jobs running
   on it. `quota_readable` is false, with `quota_note` saying why, on a host
   that reads no quota (anything but Linux).
-- `plan [--json] [--compare]` reads `pool.json`, `state.json` and `quota.json`
-  strictly read-only (without opening `pool.lock` or priming anything) and
-  prints each quota group's staggered weekly slots and holds (`--compare` also
-  prints the hold-minimising grid beside the simulated rule).
+- `plan [--json] [--compare]` reads `pool.json`, `state.json`, `quota.json` and
+  `prime.json` strictly read-only (without opening `pool.lock` or priming
+  anything) and prints each quota group's staggered weekly slots and holds
+  (`--compare` also prints the hold-minimising grid beside the simulated rule).
 - `enable|disable NAME` and `priority NAME N` (lower first among equals).
   `remove NAME --yes` refuses while jobs run on the account, then deletes its
   folder with its sign-in and every conversation in it.
@@ -639,11 +640,14 @@ accounts) is held out of unpinned choices until its slot arrives; a pool stop's
 already passed), `agy-pool serve` starts the account's week with one tiny
 pinned priming job for that group (`neon` for Gemini, `opus` for non-Google,
 `--effort low --no-preamble`), whether or not work is waiting. Priming runs at
-most once per slot per week, never while a job is already running on that
-account and group, and retries a failed priming job at most once before showing
-the failure on the page and in `status`. Five-hour windows are never primed or
-staggered, and use is not paced. A pinned `--account NAME` job still takes a
-held account (shifting its slot), and a resumed session keeps its own account
+most once per slot per week, checks the job index under `pool.lock` before
+claiming so it does not start while a job is already running on that account
+(or another unstarted account) in that group, cancels its detached worker via
+`peeragent --cancel JOB` on timeout or shutdown, and retries failures with
+bounded backoff (1 minute, 10 minutes, 1 hour) before giving up until the next
+slot and showing the short failure line on the page and in `status` (never
+copying verification URLs). Five-hour windows are never primed or staggered,
+and use is not paced. A pinned `--account NAME` job still takes a held account (shifting its slot), and a resumed session keeps its own account
 while it has any room, low or held: moving it would lose its saved
 conversation. The hold, the choice and the write that names the job's account
 happen under `pool.lock`.
