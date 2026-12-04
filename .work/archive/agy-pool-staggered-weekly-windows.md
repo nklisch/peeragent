@@ -1,13 +1,13 @@
 ---
 id: agy-pool-staggered-weekly-windows
 kind: feature
-stage: implementing
+stage: done
 tags: [infra, tests, docs]
 parent: null
 depends_on: []
 release_binding: null
 created: 2026-12-02
-updated: 2026-12-02
+updated: 2026-12-04
 ---
 
 # agy pool: staggered weekly windows with priming jobs
@@ -64,11 +64,8 @@ Tests, each with its control:
 Also the plan printed against the live pool, read only. Then the first slot passing on the live pool, with the priming
 job's quota cost read before and after it.
 
-## Left
+## Closed
 
-- The one-time move of priming records from `quota.json` into `prime.json` drops them without writing `prime.json`.
-  No live records existed at the deploy, so it moved nothing. Delete the move, or write `prime.json` when it moves
-  records.
-- A retry may prime again a week that the failed attempt did start: one tiny prompt, with no lockstep.
-- If serve stops between launching a priming job and reading its id, that worker has no handle. Systemd stops it with
-  the service.
+The first slot passed on the live pool: `nklisch` primed both groups at 2026-12-04 12:23Z, and its weekly windows
+now reset at 2026-12-11 12:23Z. The priming cost 0.2% of the account's third-party weekly window (1.000 to 0.998)
+and nothing measurable of its Gemini window. What was left moved to `agy-pool-account-lifecycle-edges`.

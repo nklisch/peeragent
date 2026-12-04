@@ -22,3 +22,12 @@ What is left of the account pool's stage-2 reviews after their fix round, each r
 - **Durable pool writes.** `jobs.AtomicWriteFile` writes a fixed `PATH.tmp` with no `Sync` before the rename, so a
   power loss can leave an empty `pool.json` or `state.json`; Windows `Load` does not retry a sharing violation
   while another process replaces a file.
+
+## From the staggered weekly windows
+
+- The one-time move of priming records from `quota.json` into `prime.json` drops them without writing `prime.json`.
+  No live records existed at the deploy, so it moved nothing. Delete the move, or write `prime.json` when it moves
+  records.
+- A retry may prime again a week that the failed attempt did start: one tiny prompt, with no lockstep.
+- If serve stops between launching a priming job and reading its id, that worker has no handle. Systemd stops it with
+  the service.
