@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.18.2
 
 ### Features
 - Antigravity (`--agent gemini`) accepts `--model opus` (`claude-opus-5-5`, Claude Opus 5.5 served by the Antigravity
