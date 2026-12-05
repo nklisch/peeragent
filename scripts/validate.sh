@@ -31,7 +31,10 @@ test -f plugin/skills/peer/SKILL.md
 
 if command -v claude >/dev/null 2>&1; then
   step "Claude plugin validation"
-  claude plugin validate --strict plugin
+  # Errors fail the release; warnings print. Its warnings now include claude.ai directory listing rules (an icon, no
+  # files in bin/), which a plugin installed from its GitHub marketplace does not meet and does not need: peeragent's
+  # launcher lives in bin/ because Claude Code puts that folder on PATH.
+  claude plugin validate plugin
 else
   echo "Claude CLI not installed; skipped claude plugin validate"
 fi
