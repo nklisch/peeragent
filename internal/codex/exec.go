@@ -75,6 +75,9 @@ func buildArgs(opts Options, jobDir string) []string {
 			"--json",
 			"--cd", opts.CWD,
 			"--dangerously-bypass-approvals-and-sandbox",
+			// Any job may run in a plain folder (a scratch or evidence copy, a project that is not a Git checkout);
+			// Codex refuses one outside its trusted projects unless told not to check.
+			"--skip-git-repo-check",
 		}
 		args = append(args, profileArgs...)
 		args = append(args, modelArgs(opts.Model)...)
@@ -102,10 +105,10 @@ func buildResumeArgs(opts Options, jobArgs []string) []string {
 	args := append([]string{"exec"}, profileArgs(opts.Profile)...)
 	args = append(args, jobArgs...)
 	args = append(args, "resume", "--json")
+	args = append(args, "--skip-git-repo-check")
 	if opts.FullAccess {
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	} else {
-		args = append(args, "--skip-git-repo-check")
 		args = append(args, approvalArgs()...)
 	}
 	args = append(args, modelArgs(opts.Model)...)

@@ -16,6 +16,11 @@
   every account is spent. `--account NAME` pins a job; `agy-pool status`, `login`, `test`, `enable`, `disable`,
   `priority` and `remove` manage the pool; results carry `metadata.account` and `metadata.attempts`.
 
+### Fixes
+- A job starts in a folder that is not a Git checkout and is outside Codex's trusted projects: Codex gets
+  `--skip-git-repo-check` on every start and resume, sandboxed or `--full-access`. Claude, Antigravity and Z.AI
+  jobs already start in such a folder.
+
 ### Changes
 - Antigravity account pool: a hand-off to the next account tells the fresh conversation the revision the work began
   at, what to check before repeating anything and the earlier conversation's last words; a resumed session continues

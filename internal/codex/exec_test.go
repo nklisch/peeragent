@@ -86,6 +86,7 @@ func TestExecWithRunnerBuildsFullAccessArgv(t *testing.T) {
 		"--json",
 		"--cd", "/repo",
 		"--dangerously-bypass-approvals-and-sandbox",
+		"--skip-git-repo-check",
 		"-c", `model_reasoning_effort="high"`,
 		"-",
 	}
@@ -500,5 +501,29 @@ func TestTurnStartedRequiresStructuredTargetEvent(t *testing.T) {
 		if res.TurnStarted != test.started || res.CapacityExhausted != test.capacity {
 			t.Fatalf("output %q result %#v", test.output, res)
 		}
+	}
+}
+
+func TestExecWithRunnerBuildsFullAccessResumeArgvOutsideAGitCheckout(t *testing.T) {
+	stubLookPath(t)
+	run := &testsupport.RecordingRunner{Result: Result{ExitCode: 0}}
+
+	_, err := ExecWithRunner(context.Background(), run, Options{CWD: "/plain-folder", Prompt: "continue work", FullAccess: true, Resume: "019e6be9-b530-7ef3-96aa-989712db6ebb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantArgs := []string{
+		"exec",
+		"resume",
+		"--json",
+		"--skip-git-repo-check",
+		"--dangerously-bypass-approvals-and-sandbox",
+		"-c", `model_reasoning_effort="high"`,
+		"019e6be9-b530-7ef3-96aa-989712db6ebb",
+		"-",
+	}
+	if !reflect.DeepEqual(run.Args, wantArgs) {
+		t.Fatalf("args = %#v, want %#v", run.Args, wantArgs)
 	}
 }
