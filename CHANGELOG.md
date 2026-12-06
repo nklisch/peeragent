@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.19.0
+
+### Changed
+- A new job names both `--agent` and `--model`; there is no default. A launch that leaves either out is refused at
+  once (exit 2, no job started) with every agent's model choices listed. A `--resume` (and `--resume-unread`) keeps
+  the earlier job's agent and model, and controls (status, wait, result, cancel) need neither. A launch that relied on
+  the default ran silently on Codex's default model.
 
 ### Features
 - A job that ends with messages sent to it that it never read says so: its summary opens with an `UNREAD:` line
