@@ -368,6 +368,14 @@ func addMessaging(ctx context.Context, res *result.Result, job jobs.Job, convers
 	}
 	stats := m.Stats()
 	res.Metadata.MessageStats = &stats
+	res.InboxUnread = stats.InboxUnread
+	res.OldestUnreadAge = ""
+	if stats.InboxUnread > 0 {
+		res.OldestUnreadAge = stats.UnreadAge()
+		if res.Status != result.StatusRunning && !res.Metadata.IndexedOnly {
+			res.Summary = result.UnreadSummary(job.ID, job.Session(), stats) + "\n" + res.Summary
+		}
+	}
 	support, err := jobs.NewStore(job.CWD).MessagingSupport(job, m)
 	if err != nil {
 		return err

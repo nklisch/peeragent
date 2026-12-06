@@ -137,11 +137,16 @@ func TestGitJobStorageControls(t *testing.T) {
 			}
 			for _, flag := range []string{"--status", "--result", "--wait"} {
 				for _, extra := range [][]string{nil, {"--cwd", cwd}} {
-					got := cliResult(t, caller, append([]string{flag, job.ID}, extra...)...)
+					// The retained reply was never read: --wait exits ExitUnread.
+					out, diagnostic, err := controlOutput(t, caller, append([]string{flag, job.ID}, extra...)...)
+					if exit, ok := err.(*exec.ExitError); (flag == "--wait") != (ok && exit.ExitCode() == result.ExitUnread) || (err != nil && flag != "--wait") {
+						t.Fatalf("%s exit: %v %s", flag, err, diagnostic)
+					}
+					got := decodeResult(t, []byte(out))
 					if got.Status != result.StatusSuccess || got.Metadata.CWD != cwd {
 						t.Fatalf("%s: %#v", flag, got)
 					}
-					if flag != "--status" && (got.Summary != "prior result" || len(got.Conversation) != 1) {
+					if flag != "--status" && (!strings.HasSuffix(got.Summary, "\nprior result") || len(got.Conversation) != 1) {
 						t.Fatalf("result: %#v", got)
 					}
 				}

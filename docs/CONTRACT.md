@@ -145,7 +145,10 @@ Options:
 - `--status <job-id>`: Inspect an async job.
 - `--result <job-id>`: Fetch an async job's current or terminal result.
 - `--wait <job-id>`: Stay attached until an async job has a terminal result,
-  making it suitable for native host process monitors.
+  making it suitable for native host process monitors. Exits `5` when the job
+  ended with messages to it unread.
+- `--resume-unread <job-id> [--cwd DIR] [launch flags]`: Resume a finished
+  job's session as an async job whose prompt is the messages it never read.
 - `--cancel <job-id>`: Cancel an async job by marking terminal state. On Unix,
   it sends SIGTERM to the async process group, then sends SIGKILL after a
   5-second grace period when the group is still running.
@@ -285,6 +288,12 @@ Single-job status and results mirror the same ID, including older stored results
 prints intermediate status; diagnostics and unread-message notices use stderr.
 Text results print `Job: <job-id>` on its own line, with a `peeragent --wait`
 command while running; blocking text calls also print the ID to stderr before waiting.
+
+A finished job with messages addressed to it that it never read carries
+top-level `inbox_unread` and `oldest_unread_age`, and its summary's first line
+reads `UNREAD: N messages to this job were never read (oldest AGE); its result
+may ignore them.` followed by the `peeragent --resume-unread <job-id>` command.
+`inbox_unread` is present on every job result (`0` when none are unread).
 
 `status` values:
 
@@ -740,7 +749,8 @@ are usage exit `2`; storage/decoding errors remain infrastructure failures.
 Already terminal jobs return immediately, with ties in argument order. The
 selected job's ordinary result includes `metadata.job_id` and retains `--wait`
 exit behavior: terminal target outcomes exit `0`, with the target's outcome in
-`status` and `metadata.exit_code`.
+`status` and `metadata.exit_code`, or `5` when the job ended with messages to it
+unread.
 
 `peeragent --jobs [--cwd DIR] [--all] [--json | --text]` lists every job in
 that directory, including finished jobs and unindexed local jobs, newest first.
@@ -794,6 +804,8 @@ spaces. Relative directories resolve against the caller's directory.
 - `2`: Wrapper usage error or unsupported mode.
 - `3`: Wrapper binary unavailable for this platform.
 - `4`: Async job lookup failed.
+- `5`: `--wait` or `--wait-any` returned a job that ended with messages to it
+  unread. The result is printed as usual; only the exit code differs.
 
 ## Job State
 

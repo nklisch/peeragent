@@ -140,7 +140,9 @@ func TestCommandsSnapshotEachMailboxOnce(t *testing.T) {
 			reads := map[string]int{}
 			ctx := jobs.WithMailboxCommand(context.Background(), func(id string, _ jobs.Mailbox) { reads[id]++ })
 			err := captureStdout(func() error { return runCommand(ctx, args) })
-			if err != nil && args[0] != "--unknown-option" && !(args[0] == "say" && runtime.GOOS == "windows") {
+			// The finished job never read its reply, so --wait ends with ExitUnread.
+			var unread exitStatus
+			if err != nil && args[0] != "--unknown-option" && !(args[0] == "say" && runtime.GOOS == "windows") && !(args[0] == "--wait" && errors.As(err, &unread) && int(unread) == result.ExitUnread) {
 				t.Fatal(err)
 			}
 			if reads[job.ID] != 1 || len(reads) != 1 {
@@ -160,7 +162,8 @@ func TestCommandsSnapshotEachMailboxOnce(t *testing.T) {
 	}
 	reads := map[string]int{}
 	ctx := jobs.WithMailboxCommand(context.Background(), func(id string, _ jobs.Mailbox) { reads[id]++ })
-	if err := captureStdout(func() error { return runCommand(ctx, []string{"--wait-any", other.ID, job.ID, "--cwd", cwd}) }); err != nil {
+	var unread exitStatus
+	if err := captureStdout(func() error { return runCommand(ctx, []string{"--wait-any", other.ID, job.ID, "--cwd", cwd}) }); err != nil && !(errors.As(err, &unread) && int(unread) == result.ExitUnread) {
 		t.Fatal(err)
 	}
 	if reads[other.ID] != 1 || reads[job.ID] != 1 || len(reads) != 2 {

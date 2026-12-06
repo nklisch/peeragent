@@ -1,6 +1,8 @@
 package result
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
@@ -39,7 +41,13 @@ type Result struct {
 	Verification      []Verification `json:"verification"`
 	Details           string         `json:"details,omitempty"`
 	Conversation      []jobs.Message `json:"conversation,omitempty"`
-	Metadata          Metadata       `json:"metadata"`
+	// InboxUnread counts messages sent to the job that it never read, and
+	// OldestUnreadAge how long the oldest has waited. On a finished job they
+	// mean its result may ignore direction it was sent: the summary then
+	// opens with an UNREAD line and --wait exits ExitUnread.
+	InboxUnread     int      `json:"inbox_unread"`
+	OldestUnreadAge string   `json:"oldest_unread_age,omitempty"`
+	Metadata        Metadata `json:"metadata"`
 }
 
 type Verification struct {
@@ -95,4 +103,30 @@ type Metadata struct {
 	// --resume goes; empty for agy's own sign-in.
 	SessionAccount string                    `json:"session_account,omitempty"`
 	Attempts       []executil.AccountAttempt `json:"attempts,omitempty"`
+}
+
+// ExitUnread is the exit code of --wait and --wait-any when the job they
+// return ended with messages to it that it never read.
+const ExitUnread = 5
+
+// EndedUnread reports a finished job with unread messages addressed to it.
+func EndedUnread(res Result) bool {
+	return res.Status != StatusRunning && !res.Metadata.IndexedOnly && res.InboxUnread > 0
+}
+
+// UnreadSummary is the first line of a finished job's summary when messages
+// sent to it were never read.
+func UnreadSummary(jobID, session string, stats jobs.MessageStats) string {
+	noun := "messages"
+	if stats.InboxUnread == 1 {
+		noun = "message"
+	}
+	line := fmt.Sprintf("UNREAD: %d %s to this job were never read (oldest %s); its result may ignore them.", stats.InboxUnread, noun, stats.UnreadAge())
+	if stats.InboxUnread == 1 {
+		line = strings.Replace(line, " were never read", " was never read", 1)
+	}
+	if session == "" {
+		return line + " It recorded no agent session to resume; read them with peeragent messages " + jobID + " and start a fresh job."
+	}
+	return line + " Resume with: peeragent --resume-unread " + jobID + " (resumes session " + session + " with them as its prompt)"
 }

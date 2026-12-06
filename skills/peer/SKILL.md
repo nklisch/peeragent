@@ -207,6 +207,12 @@ For several outstanding jobs, attach one waiter to
 first terminal result (ties in argument order), and exits `0` on terminal
 outcomes; rearm with the remaining IDs.
 
+`--wait` and `--wait-any` exit `5` when the job ended with messages sent to it
+(`tell`) that it never read. The summary then opens with an `UNREAD:` line and
+the result carries top-level `inbox_unread` and `oldest_unread_age`: its work may
+ignore that direction. Resume it with `peeragent --resume-unread <job-id>`, which
+resumes its session asynchronously with those messages as the prompt.
+
 **Use native harness monitors / background wake-ups for `--wait`:**
 
 - **Antigravity (`agy`)**: Run `--wait <job-id>` via `run_command` with a short

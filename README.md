@@ -603,6 +603,18 @@ jobs return immediately. If several are terminal when checked, argument order
 breaks the tie. Like `--wait`, terminal results exit `0` even for failed or
 cancelled targets; inspect `status` and `metadata.exit_code` for their outcomes.
 
+Both exit `5` when the job ended with messages sent to it that it never read.
+The result's summary then opens with an `UNREAD:` line, and its top-level
+`inbox_unread` and `oldest_unread_age` say how many and how old. Resume such a
+job with one command:
+
+```sh
+bin/peeragent --resume-unread <job-id>
+```
+
+It resumes the job's session as an async job (same agent, folder and access;
+extra launch flags pass through) whose prompt is the unread messages.
+
 Check status without waiting:
 
 ```sh

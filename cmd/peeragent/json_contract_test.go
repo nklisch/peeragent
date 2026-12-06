@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,11 +43,12 @@ func TestWaitJSONSingleDocumentWithUnreadNoticeAndFailedResult(t *testing.T) {
 	t.Setenv("PEERAGENT_JOB_ID", job.ID)
 	t.Setenv("PEERAGENT_JOB_DIR", filepath.Dir(job.LogPath))
 	stdout, stderr, err := controlOutput(t, cwd, "--wait", job.ID)
-	if err != nil {
+	// The job ended with its message unread: --wait says so by its exit.
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != result.ExitUnread {
 		t.Fatalf("wait %v %s", err, stderr)
 	}
 	got := decodeResult(t, []byte(stdout)) // json.Unmarshal rejects a second document.
-	if got.Status != result.StatusFailed || got.Summary != want.Summary || got.JobID != job.ID || got.Metadata.JobID != job.ID {
+	if got.Status != result.StatusFailed || !strings.HasPrefix(got.Summary, "UNREAD: 1 message ") || !strings.HasSuffix(got.Summary, "\n"+want.Summary) || got.JobID != job.ID || got.Metadata.JobID != job.ID {
 		t.Fatalf("wait result %#v", got)
 	}
 	if strings.Count(stderr, "unread message(s)") != 1 {

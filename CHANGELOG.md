@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Features
+- A job that ends with messages sent to it that it never read says so: its summary opens with an `UNREAD:` line
+  (count, oldest age and the resume command), the result carries top-level `inbox_unread` and `oldest_unread_age`,
+  and `--wait` / `--wait-any` exit `5` so a waiter cannot take the result as clean.
+- `peeragent --resume-unread <job-id>` resumes a finished job's session as an async job whose prompt is its unread
+  messages.
+
 ## v0.18.2
 
 ### Features

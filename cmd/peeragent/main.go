@@ -36,12 +36,22 @@ func main() {
 		if errors.As(err, &usage) {
 			os.Exit(2)
 		}
+		var status exitStatus
+		if errors.As(err, &status) {
+			os.Exit(int(status))
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
 type usageError struct{}
+
+// exitStatus ends the command with its code after the result was printed in
+// full; main prints nothing more for it.
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
 func (*usageError) Error() string { return "invalid command; see --help" }
 
@@ -57,6 +67,7 @@ Usage:
   peeragent inbox
   peeragent messages <job-id> [--cwd DIR] [--json | --text]
   peeragent --result|--wait|--cancel <job-id> [flags]
+  peeragent --resume-unread <job-id> [--cwd DIR] [launch flags]
   peeragent --status|--wait-any <job-id>... [flags]
   peeragent agy-pool add|login|test|status|plan|enable|disable|priority|remove ...
                                   Antigravity accounts Gemini jobs rotate across
@@ -103,7 +114,10 @@ Flags:
   --version                      Print the running version.
   --status <job-id>...            One job: existing result; several: JSONL or --text table.
   --result <job-id>               Print a job result, or its retained indexed summary.
-  --wait <job-id>                 Wait for and print a job's terminal result.
+  --wait <job-id>                 Wait for and print a job's terminal result; exits 5
+                                  when the job ended with messages to it unread.
+  --resume-unread <job-id>        Resume a finished job's session (async) with the
+                                  messages it never read as its prompt.
   --wait-any <job-id>...          Print the first terminal job; validate all ids first.
   --cancel <job-id>               Best-effort cancel a background job.
   --json | --text                 Output format (default --json); --text takes no value.
@@ -117,7 +131,8 @@ Capacity stops report
 capacity_exhausted with agent_session; retries resume that session under one job id.
 Multi-job controls accept job-id@directory for unindexed jobs (quote paths with spaces).
 A per-job directory wins over --cwd; otherwise --cwd overrides the index.
-Wait-any ties use argument order and keep --wait exits (terminal outcomes exit 0).
+Wait-any ties use argument order and keep --wait exits (terminal outcomes exit 0,
+or 5 when the job ended with messages to it unread).
 PEERAGENT_STATE_DIR overrides the user cache directory used for the lookup index.
 PEERAGENT_AGY_POOL_DIR overrides where the Antigravity account pool lives.
 Job metadata survives removed worktrees for 30 days (at most 10,000 entries).
@@ -126,7 +141,16 @@ pointing at an existing replacement worktree. Single-quote tell messages to
 prevent the shell from executing backticks; use --prompt-file for longer text.
 `
 
-func run(args []string) error { return runCommand(context.Background(), args) }
+func run(args []string) error {
+	if len(args) > 0 && args[0] == "--resume-unread" {
+		resumed, err := resumeUnreadArgs(context.Background(), args[1:])
+		if err != nil {
+			return err
+		}
+		args = resumed
+	}
+	return runCommand(context.Background(), args)
+}
 
 func runCommand(parent context.Context, args []string) (runErr error) {
 	ctx, ensureNotice, err := commandMessaging(parent)
@@ -442,6 +466,11 @@ func writeJobControlResult(ctx context.Context, req input.Request, res result.Re
 	}
 	if res.Metadata.ExitCode == 4 {
 		os.Exit(4)
+	}
+	// A waiter must not take a result as clean when the job never read
+	// messages sent to it; --result and --status only report.
+	if (req.WaitJobID != "" || len(req.WaitAnyJobs) > 0) && result.EndedUnread(res) {
+		return exitStatus(result.ExitUnread)
 	}
 	return nil
 }
