@@ -26,7 +26,7 @@ func waitForObservation(t *testing.T, cwd, id, control string, predicate func(re
 func TestTaskCompleteStopsOwnedHangingCodex(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "final-hang")
-	launched := cliResult(t, cwd, "--async", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 	id := launched.Metadata.JobID
 	observed := waitForObservation(t, cwd, id, "--status", func(res result.Result) bool { return res.Metadata.FinalReceived })
 	if observed.Status != result.StatusRunning || observed.Summary != "final message received, process still alive" {
@@ -47,7 +47,7 @@ func TestTaskCompleteStopsOwnedHangingCodex(t *testing.T) {
 func TestFailedCodexRetainsFinalMessage(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "failed-message")
-	launched := cliResult(t, cwd, "--async", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 	terminal := cliResult(t, cwd, "--wait", launched.Metadata.JobID)
 	if terminal.Status != result.StatusFailed || terminal.Metadata.AgentSession != "fake-session" || terminal.Details != "stdout:\n"+strings.Repeat("complete report — ", 12000) {
 		t.Fatalf("failure output: status=%s details bytes=%d", terminal.Status, len(terminal.Details))
@@ -57,7 +57,7 @@ func TestFailedCodexRetainsFinalMessage(t *testing.T) {
 func TestCapacityRetryPreservesMessagePointer(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "capacity-prior-message")
-	launched := cliResult(t, cwd, "--async", "--retry-capacity", "1", "--capacity-backoff", "1ms", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "--retry-capacity", "1", "--capacity-backoff", "1ms", "work")
 	terminal := cliResult(t, cwd, "--wait", launched.Metadata.JobID)
 	if terminal.Status != result.StatusFailed || terminal.Metadata.CapacityRetries != 1 || terminal.Metadata.AgentSession != "fake-session" || terminal.Metadata.MessagePath == "" {
 		t.Fatalf("retry lost message pointer: %#v", terminal.Metadata)
@@ -74,7 +74,7 @@ func TestCapacityRetryPreservesMessagePointer(t *testing.T) {
 func TestContinuedCodexTurnGetsFreshCompletionGrace(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "continuing-turn")
-	launched := cliResult(t, cwd, "--async", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 	id := launched.Metadata.JobID
 	waitForObservation(t, cwd, id, "--result", func(res result.Result) bool {
 		return strings.Contains(res.Details, "continuation is running") && !res.Metadata.FinalReceived

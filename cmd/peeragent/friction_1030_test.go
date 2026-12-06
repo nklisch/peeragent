@@ -33,7 +33,7 @@ func TestFrictionRetryOutcomes(t *testing.T) {
 			var launched result.Result
 			other := t.TempDir()
 			if !t.Run("owned worker", func(t *testing.T) {
-				launched = cliResult(t, cwd, "--async", "--retry-capacity", "3", "--capacity-backoff", "1ms", "work")
+				launched = cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "--retry-capacity", "3", "--capacity-backoff", "1ms", "work")
 
 				for _, command := range []string{"--wait", "--status", "--result"} {
 					got := cliResult(t, other, command, launched.Metadata.JobID)
@@ -193,7 +193,7 @@ func TestGitJobStorageControls(t *testing.T) {
 			if err := os.Mkdir(nested, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			nestedJob := cliResult(t, caller, "--cwd", nested, "nested task")
+			nestedJob := cliResult(t, caller, "--agent", "codex", "--model", "terra", "--cwd", nested, "nested task")
 			status = cliResult(t, cwd, "--status", nestedJob.Metadata.JobID, "--cwd", cwd)
 			if status.Metadata.CWD != nested {
 				t.Fatalf("lookup changed target cwd: %#v", status)

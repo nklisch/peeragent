@@ -257,7 +257,7 @@ func TestAsyncCapacityRetryAndCrossDirectoryControls(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			cwd, record := fakeCodexEnvironment(t)
 			t.Setenv("PEERAGENT_FAKE_MODE", mode)
-			args := []string{"--async", "--full-access", "--model", "sol", "do work"}
+			args := []string{"--async", "--full-access", "--agent", "codex", "--model", "sol", "do work"}
 			if mode != "default" {
 				args = append(args, "--retry-capacity", "1", "--capacity-backoff", "1ms")
 			}

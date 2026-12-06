@@ -216,7 +216,7 @@ func TestJobsStartedTogetherShareTheActiveAccount(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			cmd := exec.Command(os.Args[0], "--async", "--agent", "gemini", "work")
+			cmd := exec.Command(os.Args[0], "--async", "--agent", "gemini", "--model", "neon", "work")
 			cmd.Dir = cwd
 			out, err := cmd.Output()
 			var res result.Result
@@ -392,7 +392,7 @@ func TestAddNamesTheAccountByItsEmail(t *testing.T) {
 	}
 
 	// A job names the account and never its email.
-	cmd := exec.Command(os.Args[0], "--agent", "gemini", "--account", "first.last", "work")
+	cmd := exec.Command(os.Args[0], "--agent", "gemini", "--model", "neon", "--account", "first.last", "work")
 	cmd.Dir = cwd
 	raw, err := cmd.Output()
 	if err != nil || !strings.Contains(string(raw), `"account":"first.last"`) || strings.Contains(string(raw), "example.com") {

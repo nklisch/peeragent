@@ -15,6 +15,12 @@ import (
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
+// LaunchNeedsAgentAndModel is the refusal for a new job that leaves its agent or model to a default.
+const LaunchNeedsAgentAndModel = "a new job names both --agent and --model; there is no default. Choices: " +
+	"--agent codex --model astra|luna|terra|sol; --agent gemini --model neon|carbon|opus; " +
+	"--agent claude --model fable|sonnet|opus|haiku; --agent zai --model glm-5.2. " +
+	"A --resume keeps the earlier job's agent and model."
+
 const ValidOptions = "--agent --async --sandbox --full-access --worktree --effort --model --profile --account --resume --allow-concurrent-session --keep-terminal-env --no-preamble --cwd --prompt-file --json --text --status --result --wait --wait-any --cancel --retry-capacity --capacity-backoff --jobs --all --version --help -h"
 
 type JobReference struct {
@@ -151,6 +157,11 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		if len(words) >= 2 && commandWord.MatchString(words[0]) && jobs.ValidateID(words[1]) == nil {
 			return Request{}, fmt.Errorf("unknown command %s; real commands: %s; use -- before ambiguous task text", words[0], RealCommands)
 		}
+	}
+	// A new job names its agent and model: a launch that left either to a default ran silently on the wrong model
+	// (the default agent's own). A resume keeps the job's recorded ones, and a control names no target.
+	if !controlRequest && parsed.resume == "" && (!parsed.agentGiven || strings.TrimSpace(parsed.model) == "") {
+		return Request{}, errors.New(LaunchNeedsAgentAndModel)
 	}
 	delegation := Delegation{
 		NoPreamble:      parsed.noPreamble,
@@ -304,6 +315,7 @@ const RealCommands = "say, tell, inbox, messages, agy-pool; controls: --jobs, --
 var commandWord = regexp.MustCompile(`^[a-z][a-z-]*$`)
 
 type parsedArgs struct {
+	agentGiven              bool
 	textFlagArgument        bool
 	literalTask             bool
 	jobs, all, version      bool
@@ -396,6 +408,7 @@ func parseArgs(args []string) (parsedArgs, error) {
 				return parsedArgs{}, err
 			}
 			parsed.agent = agent
+			parsed.agentGiven = true
 		case "--sandbox":
 			parsed.sandbox = true
 		case "--full-access":

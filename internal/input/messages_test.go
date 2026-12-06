@@ -33,7 +33,7 @@ func TestMessagingCommandsUseIndexAndExplicitDirectory(t *testing.T) {
 			t.Fatalf("accepted %v", args)
 		}
 	}
-	req, err := Parse([]string{"--no-preamble", "task"}, nil, func() (string, error) { return root, nil })
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--no-preamble", "task"}, nil, func() (string, error) { return root, nil })
 	if err != nil || !req.NoPreamble {
 		t.Fatalf("no-preamble %#v %v", req, err)
 	}
@@ -52,7 +52,7 @@ func TestMessagingPromptFileMatchesLaunchJoining(t *testing.T) {
 			args = append(args, prefix...)
 			args = append(args, "--prompt-file", file)
 			got, err := Parse(args, nil, nil)
-			launch, launchErr := Parse(append(append([]string{}, prefix...), "--prompt-file", file), nil, fixedCWD)
+			launch, launchErr := Parse(append(append([]string{"--agent", "codex", "--model", "terra"}, prefix...), "--prompt-file", file), nil, fixedCWD)
 			if err != nil || launchErr != nil || got.TaskText != launch.TaskText {
 				t.Fatalf("%v: got %q (%v), launch %q (%v)", args, got.TaskText, err, launch.TaskText, launchErr)
 			}

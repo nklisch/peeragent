@@ -36,7 +36,7 @@ func fakeAgyEnvironment(t *testing.T, script fakeagy.Script) (string, string) {
 
 func geminiJob(t *testing.T, cwd string, args ...string) result.Result {
 	t.Helper()
-	launched := cliResult(t, cwd, append([]string{"--async", "--agent", "gemini"}, args...)...)
+	launched := cliResult(t, cwd, append([]string{"--async", "--agent", "gemini", "--model", "neon"}, args...)...)
 	return cliResult(t, cwd, "--wait", launched.Metadata.JobID)
 }
 
@@ -246,7 +246,7 @@ func TestGeminiResumeUsesSessionResumeThenLoad(t *testing.T) {
 func TestGeminiCancelReachesSessionCancel(t *testing.T) {
 	// A command the agent started holds agy's output; it ends with the job.
 	cwd, record := fakeAgyEnvironment(t, fakeagy.Script{HoldPrompt: true, Child: true, ChildHoldsOutput: true, Updates: []map[string]any{fakeagy.Text("Starting."), fakeagy.Tool("Run tests")}})
-	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "--model", "neon", "work")
 	id := launched.Metadata.JobID
 	store := jobs.NewStore(cwd)
 	job, err := store.Load(id)
@@ -311,7 +311,7 @@ func TestGeminiResultsKeepAccountDataOut(t *testing.T) {
 		Stderr:  "I1201 server_oauth.go:221] applyAuthResult: email=" + address + "\nAuthorization: Bearer " + token + "\n",
 		Log:     "I1201 server_oauth.go:221] applyAuthResult: email=" + address + ", authMethod=consumer\n",
 	})
-	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "--model", "neon", "work")
 	res := cliResult(t, cwd, "--wait", launched.Metadata.JobID)
 	if res.Status != result.StatusAuthRequired {
 		t.Fatalf("status=%s summary=%q", res.Status, res.Summary)
@@ -354,7 +354,7 @@ func TestGeminiOutputLimitResumesUnderGemini(t *testing.T) {
 // carried stay unread for the next one.
 func TestGeminiRefusedResumeKeepsUnreadReplies(t *testing.T) {
 	cwd, record := fakeAgyEnvironment(t, fakeagy.Script{HoldPrompt: true, Updates: []map[string]any{fakeagy.Text("Starting.")}})
-	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "--model", "neon", "work")
 	id := launched.Metadata.JobID
 	waitForObservation(t, cwd, id, "--status", func(res result.Result) bool { return res.Metadata.AgentSession == "acp-session-1" })
 	cliResultTell(t, cwd, id, "a reply nobody has read")

@@ -98,7 +98,7 @@ func TestAResumeWithoutItsTaskWaitsForItsOwnAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	opened := cliResult(t, first, "--agent", "gemini", "--account", "b", "the original task")
+	opened := cliResult(t, first, "--agent", "gemini", "--model", "neon", "--account", "b", "the original task")
 	if opened.Metadata.AgentSession != "sess-held-b" || opened.Metadata.SessionAccount != "b" {
 		t.Fatalf("opened %+v", opened.Metadata)
 	}

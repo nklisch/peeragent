@@ -150,8 +150,8 @@ type quotaAccount struct {
 }
 
 type quotaGroup struct {
-	Quota      *Quota       `json:"quota,omitempty"`
-	NewestRead time.Time    `json:"newest_read,omitzero"`
+	Quota      *Quota    `json:"quota,omitempty"`
+	NewestRead time.Time `json:"newest_read,omitzero"`
 	// Prime is read only when migrating a quota.json written by 8b2ab76;
 	// current binaries write priming records exclusively to prime.json.
 	Prime *PrimeRecord `json:"prime,omitempty"`

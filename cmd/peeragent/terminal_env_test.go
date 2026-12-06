@@ -34,6 +34,8 @@ func TestTerminalEnvironmentLaunchPathsAndMetadata(t *testing.T) {
 				}
 				if strings.HasSuffix(mode, "resume") {
 					args = append(args, "--resume", "existing-session")
+				} else {
+					args = append(args, "--agent", "codex", "--model", "terra")
 				}
 				if keep {
 					args = append(args, "--keep-terminal-env")

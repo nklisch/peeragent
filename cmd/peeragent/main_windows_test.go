@@ -40,6 +40,8 @@ func TestWindowsCLIWithNpmShim(t *testing.T) {
 					args := []string{"--agent", "codex", "--cwd", dir}
 					if resume != "" {
 						args = append(args, "--resume", resume)
+					} else {
+						args = append(args, "--model", "terra")
 					}
 					if fullAccess {
 						args = append(args, "--full-access")

@@ -4,9 +4,9 @@ description: >
   Delegate arbitrary task work — implementation, research, review, debugging,
   design, doc updates, anything — to another local coding agent through the
   bundled peeragent wrapper. Use when the host assistant wants a peer agent
-  to take a focused pass on a task in the current repository. Targets: Codex
-  (default), Claude Code, Gemini through Antigravity, or Z.AI GLM 5.2 through
-  Pi. Free-form task text; the wrapper returns a JSON result the host summarizes
+  to take a focused pass on a task in the current repository. Targets: Codex,
+  Claude Code, Gemini through Antigravity, or Z.AI GLM 5.2 through Pi; every new
+  job names both --agent and --model. Free-form task text; the wrapper returns a JSON result the host summarizes
   for the user.
   Resolve the wrapper from the plugin location before invoking; do not
   assume `peeragent` is on PATH.
@@ -53,10 +53,12 @@ unless the user explicitly asked for that target permission mode.
 Prefer an asynchronous delegation for substantive work:
 
 ```bash
-<resolved-peeragent-bin> --async --agent <codex|claude|gemini|zai> [--model <name>] "$ARGUMENTS"
+<resolved-peeragent-bin> --async --agent <codex|claude|gemini|zai> --model <name> "$ARGUMENTS"
 ```
 
-`--agent` defaults to `codex` if omitted. Read the launch JSON, retain its
+A new job names both `--agent` and `--model`; there is no default, and a launch
+that leaves either out is refused with the list of choices. A `--resume` keeps
+the earlier job's agent and model. Read the launch JSON, retain its
 top-level `job_id` (also `metadata.job_id`) and `metadata.cwd`, and follow the
 async lifecycle below. Use a blocking call only for a genuinely short pass or
 when the host cannot reliably complete the async lifecycle.
@@ -69,12 +71,12 @@ The right peer is the agent you are not, unless the user named one.
   `--agent codex --model luna --effort high`. Use `--agent gemini` or
   `--agent zai` when the user asks for that model, when Codex isn't available,
   or when extra model diversity is useful.
-- **If you are Codex** → default to `--agent claude`. Use `--agent gemini` or
+- **If you are Codex** → default to `--agent claude --model opus`. Use `--agent gemini` or
   `--agent zai` when the user asks for that model, when Claude isn't available,
   or when extra model diversity is useful.
 - **If you are Antigravity (`agy` / Gemini)** → default to
-  `--agent codex --model luna --effort high` or `--agent claude`. Use
-  `--agent gemini` when the user asks for another Gemini model/session or when
+  `--agent codex --model luna --effort high` or `--agent claude --model opus`. Use
+  `--agent gemini --model <neon|carbon|opus>` when the user asks for another Gemini model/session or when
   Codex and Claude aren't available.
 - **If the user named the target** ("ask Codex…", "have Gemini look at…",
   "ask Claude…", "ask GLM…", "use Z.AI…"), use that one.
@@ -100,8 +102,7 @@ supported.
 | Fable-tier | `--model sol --effort high` or `xhigh` | `--model fable --effort high` or `xhigh` |
 | GPT-6.2 flagship | `--model astra --effort high` or `xhigh` | Above Fable-tier |
 
-Codex defaults to `xhigh` for Luna and Terra, and `high` for Sol, Astra, and
-the native default model. Explicit `--effort` overrides the default; resumes
+Codex effort defaults to `xhigh` for Luna and Terra, and `high` for Sol and Astra. Explicit `--effort` overrides the default; resumes
 retain the previous job's effort unless overridden.
 
 ### Claude
@@ -111,7 +112,7 @@ Claude supports `fable`, `sonnet`, `opus`, and `haiku`. Claude defaults to
 
 ### Gemini (`agy`)
 
-Gemini defaults to `gemini-4-neon` at `high` effort and accepts only three models:
+Gemini accepts only three models, each named with `--model`:
 
 - `neon` (`gemini-4-neon`): `low|medium|high|xhigh` (default `high`)
 - `carbon` (`gemini-4-carbon`): `low|medium|high` (default `high`)
@@ -193,7 +194,7 @@ output-limit, and login stops (default `10m` capacity backoff; override with
 even with `--resume`:
 
 ```bash
-<resolved-peeragent-bin> --async --agent codex --retry-capacity 12 --prompt-file <brief>
+<resolved-peeragent-bin> --async --agent codex --model luna --retry-capacity 12 --prompt-file <brief>
 ```
 
 After launch returns a `job_id`, start peeragent's attached waiter:
@@ -281,8 +282,8 @@ Do not claim success unless the wrapper reports `success`.
 
 ## Options
 
-- `--agent <codex|claude|gemini|zai>` — target CLI (default `codex`).
-- `--model <name>` — Codex (`astra|luna|terra|sol` or explicit IDs), Claude
+- `--agent <codex|claude|gemini|zai>` — target CLI; required for a new job.
+- `--model <name>` — required for a new job; Codex (`astra|luna|terra|sol` or explicit IDs), Claude
   (`fable|sonnet|opus|haiku`), Gemini (`neon|carbon|opus`, i.e.
   `gemini-4-neon|gemini-4-carbon|claude-opus-5-5` only), Z.AI (`glm-5.2`).
 - `--effort <low|medium|high|xhigh>` — target reasoning effort.

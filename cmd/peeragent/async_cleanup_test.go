@@ -132,7 +132,7 @@ func TestAsyncCleanupWaitsForWorkerBeforeTempDirRemoval(t *testing.T) {
 			t.Errorf("worker still holds agent.log: %v", err)
 		}
 	})
-	launched := cliResult(t, cwd, "--async", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 	id = launched.Metadata.JobID
 	waitForObservation(t, cwd, id, "--status", func(res result.Result) bool { return res.Metadata.LastMessage != "" })
 }

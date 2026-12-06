@@ -15,7 +15,7 @@ import (
 
 func TestLaunchAndStatusJSONJobID(t *testing.T) {
 	cwd, _ := fakeMessagingEnvironment(t)
-	launched := cliResult(t, cwd, "--async", "--cwd", cwd, "task")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "--cwd", cwd, "task")
 	if launched.JobID == "" || launched.JobID != launched.Metadata.JobID {
 		t.Fatalf("launch aliases %#v", launched)
 	}

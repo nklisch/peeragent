@@ -24,7 +24,7 @@ func TestCommandLikeTasksRequireExplicitInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"--", "outbox", id}, {"--", id}, {"--prompt-file", file}, {"Review", id}, {"review the job", id}, {"outbox", "ordinary words"}} {
-		if _, err := Parse(args, nil, getwd); err != nil {
+		if _, err := Parse(append([]string{"--agent", "codex", "--model", "terra"}, args...), nil, getwd); err != nil {
 			t.Fatalf("legitimate %q: %v", args, err)
 		}
 	}

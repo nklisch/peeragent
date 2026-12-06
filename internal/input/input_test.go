@@ -10,7 +10,7 @@ import (
 )
 
 func TestParseArgs(t *testing.T) {
-	req, err := Parse([]string{"implement", "the", "thing"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "implement", "the", "thing"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestParseArgs(t *testing.T) {
 
 func TestParsePromptFile(t *testing.T) {
 	file := writeTempPrompt(t, "from file\n")
-	req, err := Parse([]string{"--prompt-file", file}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--prompt-file", file}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestParsePromptFile(t *testing.T) {
 }
 
 func TestParseStdin(t *testing.T) {
-	req, err := Parse(nil, strings.NewReader("from stdin\n"), fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra"}, strings.NewReader("from stdin\n"), fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestParseStdin(t *testing.T) {
 }
 
 func TestParseCombinesArgsAndStdin(t *testing.T) {
-	req, err := Parse([]string{"task"}, strings.NewReader("ctx"), fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "task"}, strings.NewReader("ctx"), fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestParseCombinesArgsAndStdin(t *testing.T) {
 
 func TestParseCombinesInputs(t *testing.T) {
 	file := writeTempPrompt(t, "from file")
-	req, err := Parse([]string{"prefix", "--prompt-file", file}, strings.NewReader("from stdin"), fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "prefix", "--prompt-file", file}, strings.NewReader("from stdin"), fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestParseReadsNonTTYStdinFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req, err := Parse(nil, reader, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra"}, reader, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestParseSkipsNonTTYStdinFileWhenTaskTextExists(t *testing.T) {
 	defer reader.Close()
 	defer writer.Close()
 
-	req, err := Parse([]string{"task"}, reader, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "task"}, reader, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestParseSkipsTTYStdinFile(t *testing.T) {
 	tty := openTestTTY(t)
 	defer tty.Close()
 
-	req, err := Parse([]string{"task"}, tty, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "task"}, tty, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestParseSkipsTTYStdinFile(t *testing.T) {
 }
 
 func TestParseCWDOverride(t *testing.T) {
-	req, err := Parse([]string{"--cwd", "/other", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--cwd", "/other", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestParseCWDOverride(t *testing.T) {
 }
 
 func TestParseFullAccess(t *testing.T) {
-	req, err := Parse([]string{"--full-access", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--full-access", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestParseFullAccess(t *testing.T) {
 }
 
 func TestParseSandbox(t *testing.T) {
-	req, err := Parse([]string{"--sandbox", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--sandbox", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,31 +154,97 @@ func TestParseSandbox(t *testing.T) {
 }
 
 func TestParseRejectsSandboxWithFullAccess(t *testing.T) {
-	_, err := Parse([]string{"--sandbox", "--full-access", "task"}, nil, fixedCWD)
+	_, err := Parse([]string{"--agent", "codex", "--model", "terra", "--sandbox", "--full-access", "task"}, nil, fixedCWD)
 	if err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestParseRejectsSandboxWithWorktree(t *testing.T) {
-	_, err := Parse([]string{"--sandbox", "--worktree", "task"}, nil, fixedCWD)
+	_, err := Parse([]string{"--agent", "codex", "--model", "terra", "--sandbox", "--worktree", "task"}, nil, fixedCWD)
 	if err == nil {
 		t.Fatal("expected error")
 	}
 }
 
-func TestParseDefaultsAgentCodex(t *testing.T) {
-	req, err := Parse([]string{"task"}, nil, fixedCWD)
+func TestParseAgentCodex(t *testing.T) {
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Agent != "codex" {
-		t.Fatalf("Agent = %q", req.Agent)
+	if req.Agent != "codex" || req.Model != "gpt-6.1-terra" {
+		t.Fatalf("Agent = %q, Model = %q", req.Agent, req.Model)
+	}
+}
+
+// A new job names both its agent and its model: nothing falls back to a default, and the refusal lists the choices.
+func TestParseLaunchNeedsAgentAndModel(t *testing.T) {
+	for _, args := range [][]string{
+		{"task"},
+		{"--async", "task"},
+		{"--agent", "codex", "task"},
+		{"--agent", "gemini", "task"},
+		{"--agent", "zai", "task"},
+		{"--model", "terra", "task"},
+		{"--model", "neon", "--async", "task"},
+		{"--", "task"},
+	} {
+		_, err := Parse(args, nil, fixedCWD)
+		if err == nil || err.Error() != LaunchNeedsAgentAndModel {
+			t.Fatalf("%q: error = %v, want the agent-and-model refusal", args, err)
+		}
+	}
+	for _, choice := range []string{"--agent codex --model", "terra", "--agent gemini --model", "neon", "--agent claude --model", "--agent zai --model glm-5.2", "--resume"} {
+		if !strings.Contains(LaunchNeedsAgentAndModel, choice) {
+			t.Fatalf("refusal does not name %q: %s", choice, LaunchNeedsAgentAndModel)
+		}
+	}
+	if _, err := Parse(nil, strings.NewReader("task from stdin"), fixedCWD); err == nil || err.Error() != LaunchNeedsAgentAndModel {
+		t.Fatalf("stdin launch: %v", err)
+	}
+}
+
+func TestParseLaunchWithAgentAndModelPasses(t *testing.T) {
+	for _, tc := range []struct {
+		args         []string
+		agent, model string
+	}{
+		{[]string{"--agent", "codex", "--model", "terra", "task"}, "codex", "gpt-6.1-terra"},
+		{[]string{"--model", "neon", "--agent", "gemini", "--async", "task"}, "gemini", "gemini-4-neon"},
+		{[]string{"--agent", "claude", "--model", "opus", "task"}, "claude", "opus"},
+		{[]string{"--agent", "zai", "--model", "glm-5.2", "task"}, "zai", "glm-5.2"},
+	} {
+		req, err := Parse(tc.args, nil, fixedCWD)
+		if err != nil || req.Agent != tc.agent || req.Model != tc.model {
+			t.Fatalf("%q: agent %q model %q, %v; want %q %q", tc.args, req.Agent, req.Model, err, tc.agent, tc.model)
+		}
+	}
+}
+
+// A resume keeps the earlier job's agent and model, so it names neither.
+func TestParseResumeNeedsNoAgentOrModel(t *testing.T) {
+	for _, args := range [][]string{{"--resume", "session-1", "continue"}, {"--resume", "session-1", "--async", "continue"}} {
+		req, err := Parse(args, nil, fixedCWD)
+		if err != nil || req.Resume != "session-1" || !req.InheritModel {
+			t.Fatalf("%q: %#v %v", args, req, err)
+		}
+	}
+}
+
+// Controls name a job, not a target, so they name no agent or model.
+func TestParseControlsNeedNoAgentOrModel(t *testing.T) {
+	for _, args := range [][]string{
+		{"--status", validJobID}, {"--wait", validJobID}, {"--result", validJobID}, {"--cancel", validJobID},
+		{"--job-run", validJobID}, {"--wait-any", validJobID}, {"--help"}, {"--version"},
+	} {
+		if _, err := Parse(args, nil, fixedCWD); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
 	}
 }
 
 func TestParseAgentGemini(t *testing.T) {
-	req, err := Parse([]string{"--agent", "gemini", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "gemini", "--model", "neon", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +254,7 @@ func TestParseAgentGemini(t *testing.T) {
 }
 
 func TestParseAgentClaude(t *testing.T) {
-	req, err := Parse([]string{"--agent", "claude", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "claude", "--model", "opus", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +264,7 @@ func TestParseAgentClaude(t *testing.T) {
 }
 
 func TestParseAgentZAI(t *testing.T) {
-	req, err := Parse([]string{"--agent", "z.ai", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "z.ai", "--model", "glm-5.2", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +280,7 @@ func TestParseAgentZAI(t *testing.T) {
 }
 
 func TestParseAgentGLMAlias(t *testing.T) {
-	req, err := Parse([]string{"--agent", "glm-5.2", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "glm-5.2", "--model", "glm-5.2", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,12 +290,13 @@ func TestParseAgentGLMAlias(t *testing.T) {
 }
 
 func TestParseAgentAliasesMatchRegistry(t *testing.T) {
+	models := map[agent.ID]string{agent.CodexID: "terra", agent.GeminiID: "neon", agent.ClaudeID: "opus", agent.ZAIID: "glm-5.2"}
 	for _, definition := range agent.Definitions() {
 		for _, alias := range definition.Aliases {
-			args := []string{"--agent", alias, "task"}
 			if alias == "" {
-				args = []string{"task"}
-			} // Empty registry alias means the omitted flag; explicit empty values are usage errors.
+				continue // An omitted --agent is refused for a new job; explicit empty values are usage errors.
+			}
+			args := []string{"--agent", alias, "--model", models[definition.ID], "task"}
 			req, err := Parse(args, nil, fixedCWD)
 			if err != nil {
 				t.Fatalf("Parse alias %q: %v", alias, err)
@@ -252,7 +319,7 @@ func TestParseRejectsUnsupportedAgent(t *testing.T) {
 }
 
 func TestParseWorktree(t *testing.T) {
-	req, err := Parse([]string{"--worktree", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--worktree", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +329,7 @@ func TestParseWorktree(t *testing.T) {
 }
 
 func TestParseProfile(t *testing.T) {
-	req, err := Parse([]string{"--profile", "peeragent", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--profile", "peeragent", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,8 +345,8 @@ func TestParseProfileRequiresValue(t *testing.T) {
 	}
 }
 
-func TestParseDefaultsEffortHighForCodex(t *testing.T) {
-	req, err := Parse([]string{"task"}, nil, fixedCWD)
+func TestParseDefaultsEffortHighForCodexAstra(t *testing.T) {
+	req, err := Parse([]string{"--agent", "codex", "--model", "astra", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +369,7 @@ func TestCodexModelDefaultEffortAndOverride(t *testing.T) {
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			for _, effort := range []string{"", "low"} {
-				args := []string{"--model", tc.model}
+				args := []string{"--agent", "codex", "--model", tc.model}
 				want := tc.want
 				if effort != "" {
 					args = append(args, "--effort", effort)
@@ -318,7 +385,7 @@ func TestCodexModelDefaultEffortAndOverride(t *testing.T) {
 }
 
 func TestParseDefaultsEffortXHighForClaude(t *testing.T) {
-	req, err := Parse([]string{"--agent", "claude", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "claude", "--model", "opus", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,8 +394,8 @@ func TestParseDefaultsEffortXHighForClaude(t *testing.T) {
 	}
 }
 
-func TestParseDefaultsGeminiModelAndEffort(t *testing.T) {
-	req, err := Parse([]string{"--agent", "gemini", "task"}, nil, fixedCWD)
+func TestParseGeminiNeonModelAndEffort(t *testing.T) {
+	req, err := Parse([]string{"--agent", "gemini", "--model", "neon", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +408,7 @@ func TestParseDefaultsGeminiModelAndEffort(t *testing.T) {
 }
 
 func TestParseEffortHigh(t *testing.T) {
-	req, err := Parse([]string{"--effort", "high", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--effort", "high", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +418,7 @@ func TestParseEffortHigh(t *testing.T) {
 }
 
 func TestParseEffortXHighForCodex(t *testing.T) {
-	req, err := Parse([]string{"--effort", "xhigh", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--effort", "xhigh", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +428,7 @@ func TestParseEffortXHighForCodex(t *testing.T) {
 }
 
 func TestParseEffortXHighBeforeAgentForCodex(t *testing.T) {
-	req, err := Parse([]string{"--effort", "xhigh", "--agent", "codex", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--effort", "xhigh", "--agent", "codex", "--model", "terra", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +438,7 @@ func TestParseEffortXHighBeforeAgentForCodex(t *testing.T) {
 }
 
 func TestParseEffortLowForCodex(t *testing.T) {
-	req, err := Parse([]string{"--effort", "low", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--effort", "low", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,14 +448,14 @@ func TestParseEffortLowForCodex(t *testing.T) {
 }
 
 func TestParseRejectsUnsupportedEffort(t *testing.T) {
-	_, err := Parse([]string{"--effort", "minimal", "task"}, nil, fixedCWD)
+	_, err := Parse([]string{"--agent", "codex", "--model", "terra", "--effort", "minimal", "task"}, nil, fixedCWD)
 	if err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestParseEffortXHighForClaude(t *testing.T) {
-	req, err := Parse([]string{"--agent", "claude", "--effort", "xhigh", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "claude", "--model", "opus", "--effort", "xhigh", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +465,7 @@ func TestParseEffortXHighForClaude(t *testing.T) {
 }
 
 func TestParseEffortHighForClaude(t *testing.T) {
-	req, err := Parse([]string{"--agent", "claude", "--effort", "high", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "claude", "--model", "opus", "--effort", "high", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +475,7 @@ func TestParseEffortHighForClaude(t *testing.T) {
 }
 
 func TestParseRejectsMediumEffortForClaude(t *testing.T) {
-	_, err := Parse([]string{"--agent", "claude", "--effort", "medium", "task"}, nil, fixedCWD)
+	_, err := Parse([]string{"--agent", "claude", "--model", "opus", "--effort", "medium", "task"}, nil, fixedCWD)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -417,7 +484,7 @@ func TestParseRejectsMediumEffortForClaude(t *testing.T) {
 func TestParseGeminiEfforts(t *testing.T) {
 	for _, effort := range []string{"low", "medium", "high", "xhigh"} {
 		t.Run("neon/"+effort, func(t *testing.T) {
-			req, err := Parse([]string{"--agent", "gemini", "--effort", effort, "task"}, nil, fixedCWD)
+			req, err := Parse([]string{"--agent", "gemini", "--model", "neon", "--effort", effort, "task"}, nil, fixedCWD)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -457,7 +524,7 @@ func TestParseRejectsXHighEffortForGeminiCarbon(t *testing.T) {
 }
 
 func TestParseEffortXHighForZAI(t *testing.T) {
-	req, err := Parse([]string{"--agent", "zai", "--effort", "xhigh", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "zai", "--model", "glm-5.2", "--effort", "xhigh", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +534,7 @@ func TestParseEffortXHighForZAI(t *testing.T) {
 }
 
 func TestParseRejectsUnsupportedEffortForZAI(t *testing.T) {
-	_, err := Parse([]string{"--agent", "zai", "--effort", "low", "task"}, nil, fixedCWD)
+	_, err := Parse([]string{"--agent", "zai", "--model", "glm-5.2", "--effort", "low", "task"}, nil, fixedCWD)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -603,7 +670,7 @@ func TestParseCodexModels(t *testing.T) {
 	}
 	for inputModel, want := range tests {
 		t.Run(inputModel, func(t *testing.T) {
-			req, err := Parse([]string{"--model", inputModel, "task"}, nil, fixedCWD)
+			req, err := Parse([]string{"--agent", "codex", "--model", inputModel, "task"}, nil, fixedCWD)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -615,14 +682,14 @@ func TestParseCodexModels(t *testing.T) {
 }
 
 func TestParseRejectsUnsupportedModelForCodex(t *testing.T) {
-	_, err := Parse([]string{"--model", "opus", "task"}, nil, fixedCWD)
+	_, err := Parse([]string{"--agent", "codex", "--model", "opus", "task"}, nil, fixedCWD)
 	if err == nil {
 		t.Fatal("expected error")
 	}
 }
 
 func TestParseAsync(t *testing.T) {
-	req, err := Parse([]string{"--async", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--async", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,8 +786,8 @@ func TestParseRejectsMalformedJobIDsAtCLIInputBoundary(t *testing.T) {
 }
 
 func TestParseRequiresTaskText(t *testing.T) {
-	_, err := Parse(nil, nil, fixedCWD)
-	if err == nil {
+	_, err := Parse([]string{"--agent", "codex", "--model", "terra"}, nil, fixedCWD)
+	if err == nil || !strings.Contains(err.Error(), "no task text") {
 		t.Fatal("expected error")
 	}
 }
@@ -772,7 +839,7 @@ func openTestTTY(t *testing.T) *os.File {
 
 func TestOptionBoundary(t *testing.T) {
 	for _, flag := range []string{"--list", "--background", "-typo"} {
-		_, err := Parse([]string{flag, "task"}, nil, fixedCWD)
+		_, err := Parse([]string{"--agent", "codex", "--model", "terra", flag, "task"}, nil, fixedCWD)
 		if err == nil || !strings.Contains(err.Error(), "valid options:") {
 			t.Fatalf("%s: %v", flag, err)
 		}
@@ -784,7 +851,7 @@ func TestOptionBoundary(t *testing.T) {
 			}
 		}
 	}
-	req, err := Parse([]string{"--", "--list", "-task", "--cwd"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--", "--list", "-task", "--cwd"}, nil, fixedCWD)
 	if err != nil || req.TaskText != "--list -task --cwd" {
 		t.Fatalf("escaped task: %#v, %v", req, err)
 	}
@@ -792,15 +859,17 @@ func TestOptionBoundary(t *testing.T) {
 
 func TestCapacityRetryOptions(t *testing.T) {
 	for _, args := range [][]string{
-		{"--retry-capacity", "1", "task"}, {"--async", "--agent", "claude", "--retry-capacity", "1", "task"},
-		{"--async", "--retry-capacity", "no", "task"}, {"--async", "--capacity-backoff", "0s", "task"},
+		{"--agent", "codex", "--model", "terra", "--retry-capacity", "1", "task"},
+		{"--async", "--agent", "claude", "--model", "opus", "--retry-capacity", "1", "task"},
+		{"--async", "--agent", "codex", "--model", "terra", "--retry-capacity", "no", "task"},
+		{"--async", "--agent", "codex", "--model", "terra", "--capacity-backoff", "0s", "task"},
 		{"--async", "--status", "20000101T000000Z-00000000", "--retry-capacity", "1"},
 	} {
 		if _, err := Parse(args, nil, fixedCWD); err == nil {
 			t.Fatalf("accepted %q", args)
 		}
 	}
-	req, err := Parse([]string{"--async", "--retry-capacity", "12", "--capacity-backoff", "1ms", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "codex", "--model", "terra", "--async", "--retry-capacity", "12", "--capacity-backoff", "1ms", "task"}, nil, fixedCWD)
 	if err != nil || req.RetryCapacity != 12 || req.CapacityBackoff.String() != "1ms" {
 		t.Fatalf("retry: %#v %v", req, err)
 	}

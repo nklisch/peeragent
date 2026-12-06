@@ -111,8 +111,8 @@ unless `--cwd` overrides it. Each omitted model or effort inherits from the
 session's most recent peeragent job; an explicit flag overrides that option.
 If the previous job record is unavailable, omitted options keep current defaults
 and launch/result metadata carries `resume_warning`. Resolved model and effort
-are saved with the job and exposed in launch/result metadata. No model override
-for Codex or Claude means the native CLI default.
+are saved with the job and exposed in launch/result metadata. A new job names
+both `--agent` and `--model`; there is no default agent or model.
 
 ### Job messaging
 
@@ -202,7 +202,7 @@ Opus-tier, and Sol at high or xhigh is roughly Fable-tier. GPT-6.2 Astra is the
 flagship tier above Sol for the most demanding passes. Callers can jump
 directly from Luna to Sol or Astra.
 
-Gemini defaults to `gemini-4-neon` at `high` effort and accepts only three models:
+Gemini defaults to `high` effort and accepts only three models:
 `neon` (`gemini-4-neon`, supporting `low`, `medium`, `high`, and `xhigh`),
 `carbon` (`gemini-4-carbon`, supporting `low`, `medium`, and `high`) and
 `opus` (`claude-opus-5-5`, Claude Opus 5.5 on the Antigravity subscription,

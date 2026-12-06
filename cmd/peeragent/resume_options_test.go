@@ -13,7 +13,7 @@ import (
 func TestResumeOptionsCLI(t *testing.T) {
 	cwd, record := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "messaging") // Always succeeds, including the first turn.
-	first := cliResult(t, cwd, "--model", "luna", "--effort", "xhigh", "work")
+	first := cliResult(t, cwd, "--agent", "codex", "--model", "luna", "--effort", "xhigh", "work")
 	if first.Metadata.AgentSession != "fake-session" {
 		t.Fatalf("initial session = %#v", first.Metadata)
 	}

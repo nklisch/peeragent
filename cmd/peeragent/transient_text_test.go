@@ -15,7 +15,7 @@ func TestTransportRetryBudget(t *testing.T) {
 		t.Run(map[bool]string{false: "no retry", true: "retry"}[retry], func(t *testing.T) {
 			cwd, record := fakeCodexEnvironment(t)
 			t.Setenv("PEERAGENT_FAKE_MODE", "transport-retry")
-			args := []string{"--async"}
+			args := []string{"--async", "--agent", "codex", "--model", "terra"}
 			if retry {
 				args = append(args, "--retry-capacity", "1", "--capacity-backoff", "1ms")
 			}
@@ -45,7 +45,7 @@ func TestTransportRetryBudget(t *testing.T) {
 
 func TestTextLaunchFirstLineWithCombinedOutput(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
-	cmd := exec.Command(os.Args[0], "--async", "--text", "task")
+	cmd := exec.Command(os.Args[0], "--async", "--agent", "codex", "--model", "terra", "--text", "task")
 	cmd.Dir = cwd
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -63,10 +63,10 @@ func TestTextHintOnlyForAmbiguousArgument(t *testing.T) {
 		args []string
 		want bool
 	}{
-		{[]string{"--async", "--text", "task"}, true},
-		{[]string{"--async", "--text", "--", "task"}, false},
-		{[]string{"--async", "--text", "task", "more"}, false},
-		{[]string{"--async", "task", "--text"}, false},
+		{[]string{"--async", "--agent", "codex", "--model", "terra", "--text", "task"}, true},
+		{[]string{"--async", "--agent", "codex", "--model", "terra", "--text", "--", "task"}, false},
+		{[]string{"--async", "--agent", "codex", "--model", "terra", "--text", "task", "more"}, false},
+		{[]string{"--async", "--agent", "codex", "--model", "terra", "task", "--text"}, false},
 	} {
 		cwd, _ := fakeCodexEnvironment(t)
 		out, diagnostic, err := controlOutput(t, cwd, tc.args...)

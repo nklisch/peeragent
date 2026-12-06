@@ -58,8 +58,8 @@ func (*usageError) Error() string { return "invalid command; see --help" }
 const usageText = `peeragent — delegate a task pass to another local coding assistant.
 
 Usage:
-  peeragent [flags] <task text>
-  peeragent --prompt-file <path> [flags]
+  peeragent --agent <agent> --model <model> [flags] <task text>
+  peeragent --agent <agent> --model <model> --prompt-file <path> [flags]
   peeragent --jobs [--cwd DIR] [--all] [--json | --text]
   peeragent --version
   peeragent say ["<text>"] [--prompt-file <path>]  (2,000 characters maximum)
@@ -75,8 +75,10 @@ Usage:
 
 Flags:
   --agent <codex|claude|gemini|zai>
-                                  Target assistant (default codex).
-  --model <name>                  Model override (codex: astra|luna|terra|sol,
+                                  Target assistant. A new job names both --agent
+                                  and --model (there is no default); --resume
+                                  keeps the earlier job's.
+  --model <name>                  Model (codex: astra|luna|terra|sol,
                                   sol selects gpt-6.2-sol, astra selects
                                   gpt-6.2-astra flagship; claude: fable|sonnet|opus|haiku;
                                   gemini: neon|carbon|opus (gemini-4-neon|gemini-4-carbon|

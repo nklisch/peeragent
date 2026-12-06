@@ -18,7 +18,7 @@ func TestIncidentCapacityStopsReportAndRetry(t *testing.T) {
 			t.Run(mode+map[bool]string{false: "-stop", true: "-retry"}[retry], func(t *testing.T) {
 				cwd, _ := fakeCodexEnvironment(t)
 				t.Setenv("PEERAGENT_FAKE_MODE", mode)
-				args := []string{"--async"}
+				args := []string{"--async", "--agent", "codex", "--model", "terra"}
 				if retry {
 					args = append(args, "--retry-capacity", "1", "--capacity-backoff", "1ms")
 				}
@@ -55,7 +55,7 @@ func TestIncidentCapacityStopsReportAndRetry(t *testing.T) {
 func TestStatusShowsLiveProgressInSingleAndMultipleOutput(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "live")
-	launched := cliResult(t, cwd, "--async", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 	id := launched.Metadata.JobID
 	live := waitForObservation(t, cwd, id, "--status", func(res result.Result) bool { return res.Metadata.LastMessage != "" })
 	if live.Status != result.StatusRunning || live.Metadata.LastEventAt == nil || !strings.HasPrefix(live.Metadata.LastMessage, "complete report") || len([]rune(live.Metadata.LastMessage)) > 200 || strings.Contains(live.Metadata.LastMessage, "\n") {
@@ -110,6 +110,8 @@ func TestEveryLaunchPrintsJobID(t *testing.T) {
 				args := []string{"--text"}
 				if resume {
 					args = append(args, "--resume", "previous-session")
+				} else {
+					args = append(args, "--agent", "codex", "--model", "terra")
 				}
 				if async {
 					args = append(args, "--async")
@@ -152,7 +154,7 @@ func TestEveryLaunchPrintsJobID(t *testing.T) {
 func TestResumeGuardCLIExitAndOverride(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "live")
-	launched := cliResult(t, cwd, "--async", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 	id := launched.Metadata.JobID
 	waitForObservation(t, cwd, id, "--status", func(res result.Result) bool { return res.Metadata.AgentSession == "fake-session" })
 	other := t.TempDir()

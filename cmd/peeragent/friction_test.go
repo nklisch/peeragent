@@ -127,7 +127,7 @@ func TestHelpNamesLimitsJSONLinesAndTextFlag(t *testing.T) {
 
 func TestTextAsyncLaunchNamesJobAndWait(t *testing.T) {
 	cwd, _ := fakeMessagingEnvironment(t)
-	stdout, stderr, err := controlOutput(t, cwd, "--async", "--text", "task")
+	stdout, stderr, err := controlOutput(t, cwd, "--async", "--agent", "codex", "--model", "terra", "--text", "task")
 	if err != nil {
 		t.Fatalf("launch %s %s %v", stdout, stderr, err)
 	}

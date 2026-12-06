@@ -28,8 +28,8 @@ result retrieval explicit.
 ## Wrapper Interface
 
 ```text
-peeragent [options] <task text>
-peeragent [options] --prompt-file <path>
+peeragent --agent <agent> --model <model> [options] <task text>
+peeragent --agent <agent> --model <model> [options] --prompt-file <path>
 peeragent --status <job-id>
 peeragent --result <job-id>
 peeragent --wait <job-id>
@@ -79,8 +79,9 @@ npm `.cmd` shim.
 
 Options:
 
-- `--agent <codex|gemini|claude|zai>`: Select the target agent. Defaults to
-  `codex`. The `zai` target is fixed to Z.AI GLM 5.2 through Pi.
+- `--agent <codex|gemini|claude|zai>`: Select the target agent. Required for
+  a new job, together with `--model`; a launch missing either is refused with the
+  list of choices, and a `--resume` keeps the earlier job's agent and model. The `zai` target is fixed to Z.AI GLM 5.2 through Pi.
 - `--async`: Start the target in the background and return a job id.
 - `--retry-capacity <N>`: For async Codex delegation, resume capacity, output-limit
   and authentication stops up to N additional times (non-negative integer; default zero). A captured or
@@ -106,7 +107,7 @@ Options:
   explicitly record the fixed Z.AI GLM 5.2 target. Codex also accepts canonical
   `gpt-6.2-<astra|sol>`, `gpt-6.1-<sol|terra>`, `gpt-6-<astra|luna|sol>`, and
   `gpt-5.6-<luna|terra|sol>` IDs.
-  Gemini defaults to `gemini-4-neon` and accepts only `neon` (`gemini-4-neon`)
+  Required for a new job. Gemini accepts only `neon` (`gemini-4-neon`)
   , `carbon` (`gemini-4-carbon`) and `opus` (`claude-opus-5-5`, Claude Opus 5.5
   through Antigravity); other Gemini model names are rejected. Z.AI
   accepts only `glm-5.2`; no other Z.AI models are surfaced.

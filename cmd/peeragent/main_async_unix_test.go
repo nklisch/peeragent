@@ -38,7 +38,7 @@ wait "$child"
 		t.Fatal(err)
 	}
 
-	launch := exec.Command(os.Args[0], "--cwd", cwd, "--async", "--agent", "codex", "sleep until cancelled")
+	launch := exec.Command(os.Args[0], "--cwd", cwd, "--async", "--agent", "codex", "--model", "terra", "sleep until cancelled")
 	launch.Env = helperEnv(fakeBin, statePath)
 	output, err := launch.CombinedOutput()
 	if err != nil {
@@ -139,7 +139,7 @@ func processExists(pid int) bool {
 func TestAsyncCancelDuringCapacityBackoff(t *testing.T) {
 	cwd, record := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "always")
-	launched := cliResult(t, cwd, "--async", "--retry-capacity", "1", "--capacity-backoff", "1h", "do work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "--retry-capacity", "1", "--capacity-backoff", "1h", "do work")
 	jobID := launched.Metadata.JobID
 	store := jobs.NewStore(cwd)
 	deadline := time.Now().Add(10 * time.Second)

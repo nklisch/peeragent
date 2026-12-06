@@ -67,7 +67,7 @@ func finalMessage(res result.Result) string {
 func TestFinishedClaudeJobReportsFinalMessage(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
 	installFakeClaude(t, cwd)
-	launched := cliResult(t, cwd, "--async", "--agent", "claude", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "claude", "--model", "opus", "work")
 	id := launched.Metadata.JobID
 	for _, control := range []string{"--wait", "--result"} {
 		res := cliResult(t, cwd, control, id)
@@ -85,7 +85,7 @@ func TestCodexFinalMessageIsNullWhileRunningAndCompleteWhenFinished(t *testing.T
 	cwd, _ := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "live")
 	message := strings.Repeat("complete report — ", 12000)
-	launched := cliResult(t, cwd, "--async", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 	id := launched.Metadata.JobID
 	// An interim agent message is visible in details but is not yet final.
 	waitForObservation(t, cwd, id, "--result", func(res result.Result) bool { return res.Metadata.MessagePath != "" })
@@ -111,7 +111,7 @@ func TestRunningCodexReportsFinalMessageOnceReceived(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "final-hang")
 	message := strings.Repeat("complete report — ", 12000)
-	launched := cliResult(t, cwd, "--async", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 	id := launched.Metadata.JobID
 	observed := waitForObservation(t, cwd, id, "--result", func(res result.Result) bool { return res.Metadata.FinalReceived })
 	if observed.Status != result.StatusRunning || finalMessage(observed) != message {
@@ -139,7 +139,7 @@ func TestFailedCodexJobFinalMessage(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			cwd, _ := fakeCodexEnvironment(t)
 			t.Setenv("PEERAGENT_FAKE_MODE", tc.mode)
-			launched := cliResult(t, cwd, "--async", "work")
+			launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 			terminal := cliResult(t, cwd, "--wait", launched.Metadata.JobID)
 			if terminal.Status != tc.status || finalMessage(terminal) != tc.want || !strings.HasPrefix(terminal.Details, "stdout:\n") {
 				t.Fatalf("status=%s final_message=%.60q details=%.60q", terminal.Status, finalMessage(terminal), terminal.Details)

@@ -125,7 +125,7 @@ func TestCapacityRepliesReachSuccessfulTurn(t *testing.T) {
 
 func TestCommandsSnapshotEachMailboxOnce(t *testing.T) {
 	cwd, _ := fakeMessagingEnvironment(t)
-	launched := cliResult(t, cwd, "--cwd", cwd, "task")
+	launched := cliResult(t, cwd, "--agent", "codex", "--model", "terra", "--cwd", cwd, "task")
 	job := loadMessageJob(t, cwd, launched.Metadata.JobID)
 	t.Setenv("PEERAGENT_JOB_ID", job.ID)
 	t.Setenv("PEERAGENT_JOB_DIR", filepath.Dir(job.LogPath))

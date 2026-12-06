@@ -153,8 +153,10 @@ Luna is not enough but Sol is more than the task needs:
 | GPT-6.2 flagship | `--agent codex --model astra --effort high` (or `xhigh`) | Above Fable-tier |
 
 Most callers can jump directly from Luna to Sol rather than routing through
-Terra. Gemini through Antigravity defaults to Gemini 4 Neon at high effort;
-`carbon` selects Gemini 4 Carbon and `opus` Claude Opus 5.5. Peeragent sets the
+Terra. Every new job names both `--agent` and `--model`: there is no default
+agent or model, and a launch that leaves either out is refused with the list of
+choices (a `--resume` keeps the earlier job's). Gemini through Antigravity takes
+`neon` (Gemini 4 Neon), `carbon` (Gemini 4 Carbon) or `opus` (Claude Opus 5.5). Peeragent sets the
 model and thinking level in agy's ACP session (agy 1.5.15 or later). Z.AI through Pi is fixed to `glm-5.2`;
 `--model glm-5.2` is accepted for explicit metadata, and no other Z.AI models
 are surfaced by peeragent.
@@ -275,12 +277,11 @@ recent peeragent job. `--model` and `--effort` each override only their own valu
 The session's indexed directory is reused unless `--cwd` overrides it. If the
 previous job record is unavailable, omitted options use today's defaults and
 `metadata.resume_warning` explains the fallback. Launch and result metadata show
-the resolved options; an absent Codex/Claude model keeps the native CLI default.
+the resolved options. A new job must name `--agent` and `--model`; only a resume may omit them.
 
 Codex, Gemini, Claude, and Z.AI GLM 5.2 support `--effort`. Codex defaults to
-`xhigh` for Luna and Terra, and `high` for Sol, Astra, and the native default
-model. It accepts `low`, `medium`, `high`, and `xhigh`. Gemini defaults to
-`gemini-4-neon` at `high` effort (`neon` accepts `low`, `medium`, `high`, and
+`xhigh` for Luna and Terra, and `high` for Sol and Astra. It accepts `low`,
+`medium`, `high`, and `xhigh`. Gemini defaults to `high` effort (`neon` accepts `low`, `medium`, `high`, and
 `xhigh`; `carbon` and `opus` accept `low`, `medium`, and `high`). Z.AI defaults to `high` and
 accepts `medium`, `high`, and `xhigh`. Claude defaults to `xhigh` and accepts
 only `high` or `xhigh` through peeragent:
@@ -297,7 +298,7 @@ bin/peeragent --agent claude --model opus --effort xhigh "Run an Opus pass."
 bin/peeragent --agent gemini --model neon --effort high "Run a Gemini 4 Neon pass."
 bin/peeragent --agent gemini --model carbon --effort high "Run a Gemini 4 Carbon pass."
 bin/peeragent --agent gemini --model opus --effort high "Run Opus 5.5 through Antigravity."
-bin/peeragent --agent zai --effort xhigh "Review the cross-module migration for hidden regressions."
+bin/peeragent --agent zai --model glm-5.2 --effort xhigh "Review the cross-module migration for hidden regressions."
 ```
 
 Codex accepts the short aliases `astra`, `luna`, `terra`, and `sol` and passes
@@ -305,8 +306,8 @@ Codex accepts the short aliases `astra`, `luna`, `terra`, and `sol` and passes
 and `terra` as `gpt-6.1-terra` to the Codex CLI. Explicit `gpt-6.1-sol`,
 `gpt-6-astra`, `gpt-6-sol`, and GPT-5.6 IDs are also supported. Claude
 supports `--model
-fable`, `--model sonnet`, `--model opus`, and `--model haiku`. Gemini defaults
-to `gemini-4-neon` at `high` effort and accepts only `neon` (`gemini-4-neon`,
+fable`, `--model sonnet`, `--model opus`, and `--model haiku`. Gemini accepts
+only `neon` (`gemini-4-neon`,
 `low|medium|high|xhigh`), `carbon` (`gemini-4-carbon`, `low|medium|high`) and
 `opus` (`claude-opus-5-5`, Claude Opus 5.5 served by the Antigravity
 subscription, `low|medium|high`). Peeragent passes the normalized model and
@@ -452,7 +453,7 @@ repository and machine context.
 Use full access only for a trusted repo and an explicit reason:
 
 ```sh
-bin/peeragent --agent claude --full-access "Run the trusted local migration."
+bin/peeragent --agent claude --model opus --full-access "Run the trusted local migration."
 ```
 
 `--worktree` is reserved for future isolated worktree execution. Today it
@@ -469,8 +470,8 @@ commands. Use `--` or `--prompt-file` for intentional ambiguous task text.
 Use `--` to pass task text that starts with a dash or looks like a command:
 
 ```sh
-bin/peeragent -- --review-this-task
-bin/peeragent -- "review 20261027T161759Z-654b65f7"
+bin/peeragent --agent codex --model luna -- --review-this-task
+bin/peeragent --agent codex --model luna -- "review 20261027T161759Z-654b65f7"
 ```
 
 ## Job messages
@@ -582,7 +583,7 @@ For longer work, start a background job. For Codex, add opt-in
 backoff `10m`; retries are disabled unless requested):
 
 ```sh
-bin/peeragent --agent gemini --async "Refactor the result formatter and run tests."
+bin/peeragent --agent gemini --model neon --async "Refactor the result formatter and run tests."
 ```
 
 Wait for the terminal result, preferably through the host harness's native
@@ -760,7 +761,7 @@ Blocking calls exit `1`. By default no retry occurs. To opt into up to twelve
 additional attempts with a ten-minute delay:
 
 ```sh
-bin/peeragent --async --retry-capacity 12 "Implement the requested change."
+bin/peeragent --async --agent codex --model luna --retry-capacity 12 "Implement the requested change."
 ```
 
 Codex's “You've hit your usage limit” stop returns `usage_limited`. Its summary

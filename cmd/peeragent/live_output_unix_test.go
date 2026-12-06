@@ -14,7 +14,7 @@ func TestLiveSessionAndUntruncatedMessageSurviveCancellation(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "live")
 	t.Setenv("PEERAGENT_FAKE_GATE", filepath.Join(cwd, "gate"))
-	launched := cliResult(t, cwd, "--async", "work")
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "terra", "work")
 	id := launched.Metadata.JobID
 	waitForObservation(t, cwd, id, "--status", func(res result.Result) bool { return res.Metadata.AgentSession == "fake-session" })
 	// The session can arrive before the following message is persisted.

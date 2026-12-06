@@ -218,7 +218,7 @@ the complete variable list and protection scope.
 ## Async Flow
 
 ```text
-1. Host invokes `peeragent --agent <target> --async <task>`.
+1. Host invokes `peeragent --agent <target> --model <model> --async <task>`.
 2. The wrapper resolves the request, writes `job.json` and `prompt.txt`, and
    starts a detached child wrapper as `peeragent --job-run <id> --cwd <cwd>`.
 3. On unix, the child starts in a new session so its PID is also the process

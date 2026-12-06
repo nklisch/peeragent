@@ -139,7 +139,7 @@ func loadMessageJob(t *testing.T, cwd, id string) jobs.Job {
 
 func TestSayLabelBoundsAndConversation(t *testing.T) {
 	root, record := fakeMessagingEnvironment(t)
-	launched := cliResult(t, root, "--cwd", root, "inspect task")
+	launched := cliResult(t, root, "--agent", "codex", "--model", "terra", "--cwd", root, "inspect task")
 	job := loadMessageJob(t, root, launched.Metadata.JobID)
 	if runtime.GOOS == "windows" {
 		t.Skip("native Unix socket fixture; queued fallback is covered separately")
@@ -259,7 +259,7 @@ func TestSayQueuesWithoutSafeChannel(t *testing.T) {
 			if mode == "no-channel" {
 				t.Setenv("HERDR_PANE_ID", "")
 			}
-			launched := cliResult(t, root, "--cwd", root, "task")
+			launched := cliResult(t, root, "--agent", "codex", "--model", "terra", "--cwd", root, "task")
 			job := loadMessageJob(t, root, launched.Metadata.JobID)
 			if mode == "legacy-pane" {
 				legacy, _ := json.Marshal(map[string]string{"pane": "fake-launcher-pane", "binary": os.Getenv("HERDR_BIN_PATH"), "socket": os.Getenv("HERDR_SOCKET_PATH")})
@@ -300,8 +300,8 @@ func TestSayQueuesWithoutSafeChannel(t *testing.T) {
 func TestTellInboxNoticeAndStatus(t *testing.T) {
 	root, _ := fakeMessagingEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "live")
-	first := cliResult(t, root, "--async", "--cwd", root, "task")
-	second := cliResult(t, root, "--async", "--cwd", root, "other task")
+	first := cliResult(t, root, "--async", "--agent", "codex", "--model", "terra", "--cwd", root, "task")
+	second := cliResult(t, root, "--async", "--agent", "codex", "--model", "terra", "--cwd", root, "other task")
 	job := loadMessageJob(t, root, first.Metadata.JobID)
 	for _, text := range []string{"first instruction", "second instruction"} {
 		cliResultTell(t, root, job.ID, text)
@@ -472,7 +472,7 @@ func TestJobPreambleEnvironmentAndResumeInbox(t *testing.T) {
 	root, _ := fakeMessagingEnvironment(t)
 	for _, async := range []bool{false, true} {
 		for _, noPreamble := range []bool{false, true} {
-			args := []string{"--cwd", root}
+			args := []string{"--cwd", root, "--agent", "codex", "--model", "terra"}
 			if async {
 				args = append(args, "--async")
 			}
@@ -537,7 +537,7 @@ func TestJobPreambleEnvironmentAndResumeInbox(t *testing.T) {
 func TestMessagingCapacityRetryRetainsChannelAndCarriesInbox(t *testing.T) {
 	root, _ := fakeMessagingEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "messaging-retry")
-	res := cliResult(t, root, "--async", "--cwd", root, "--retry-capacity", "1", "--capacity-backoff", "1ms", "task")
+	res := cliResult(t, root, "--async", "--agent", "codex", "--model", "terra", "--cwd", root, "--retry-capacity", "1", "--capacity-backoff", "1ms", "task")
 	job := loadMessageJob(t, root, res.Metadata.JobID)
 	// Queue immediately; the worker consumes it only on the capacity continuation.
 	cliResultTell(t, root, job.ID, "answer during retry")
@@ -574,7 +574,7 @@ func TestMessagingCapacityRetryRetainsChannelAndCarriesInbox(t *testing.T) {
 
 func TestConcurrentSaySharesJobRateLimit(t *testing.T) {
 	root, record := fakeMessagingEnvironment(t)
-	res := cliResult(t, root, "--cwd", root, "task")
+	res := cliResult(t, root, "--agent", "codex", "--model", "terra", "--cwd", root, "task")
 	job := loadMessageJob(t, root, res.Metadata.JobID)
 	if runtime.GOOS == "windows" {
 		// The platform branch is pinned by TestSayLabelBoundsAndConversation.

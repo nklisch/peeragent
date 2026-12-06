@@ -35,7 +35,7 @@ func TestRecoveryCLIAndRemovedWorktreeResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PEERAGENT_FAKE_MODE", tc.mode)
-			args := []string{"--async", "--full-access"}
+			args := []string{"--async", "--agent", "codex", "--model", "terra", "--full-access"}
 			if tc.budget > 0 {
 				args = append(args, "--retry-capacity", strconv.Itoa(tc.budget))
 			}
