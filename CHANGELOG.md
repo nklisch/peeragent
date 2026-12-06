@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.19.1
+
+### Fixed
+- The plugin's committed binaries are current again. Their refresh had stopped at a size cap of 8 MB per binary, which
+  the stripped builds outgrew (12 MB, with the account pool and ACP), so marketplace installs since v0.18.0 ran an
+  older binary. The cap is 16 MB.
+
 ## v0.19.0
 
 ### Changed

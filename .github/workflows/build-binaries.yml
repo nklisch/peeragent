@@ -37,7 +37,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SIZE_BUDGET_BYTES: 8388608 # 8 MB per binary
+  SIZE_BUDGET_BYTES: 16777216 # 16 MB per binary (see scripts/build-committed.sh)
 
 jobs:
   build-binaries:

@@ -9,7 +9,7 @@ set -eu
 # VCS provenance so a dirty/standalone tree does not change the output.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-SIZE_BUDGET_BYTES=${SIZE_BUDGET_BYTES:-8388608} # 8 MB per binary
+SIZE_BUDGET_BYTES=${SIZE_BUDGET_BYTES:-16777216} # 16 MB per binary: stripped builds are 12 MB with the account pool and ACP; this catches an accidental doubling (symbols, a vendored blob), not growth
 
 for pair in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
   # shellcheck disable=SC2086
