@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/nklisch/peeragent/internal/input"
@@ -15,7 +16,11 @@ func resumeOptions(delegation input.Delegation, previous []jobs.Job) (input.Dele
 		return delegation, "", nil
 	}
 	if len(previous) == 0 {
-		return delegation, "previous session job not found; omitted --model/--effort use current defaults", nil
+		// A model left to the earlier job has nothing to come from.
+		if delegation.InheritModel {
+			return delegation, "", errors.New(input.ResumeSessionNotFound + delegation.Resume + "; name the model to resume it with, with --model")
+		}
+		return delegation, "previous session job not found; omitted --effort uses the current default", nil
 	}
 	latest := previous[0]
 	for _, job := range previous[1:] {

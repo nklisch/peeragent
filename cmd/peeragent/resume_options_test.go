@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -27,9 +28,8 @@ func TestResumeOptionsCLI(t *testing.T) {
 		{"inherit-most-recent", "fake-session", "gpt-6-luna", "high", nil, true, false},
 		{"override-model-blocking", "fake-session", "gpt-6.2-astra", "high", []string{"--model", "astra"}, false, false},
 		{"inherit-updated-model", "fake-session", "gpt-6.2-astra", "high", nil, true, false},
-		{"unknown-defaults", "unknown-session", "", "high", nil, true, true},
-		{"unknown-partial-override", "another-unknown", "gpt-6.2-sol", "high", []string{"--model", "sol"}, true, true},
-		{"unknown-explicit-options", "third-unknown", "gpt-6.2-sol", "medium", []string{"--model", "sol", "--effort", "medium"}, false, false},
+		{"unknown-named-agent-and-model", "another-unknown", "gpt-6.2-sol", "high", []string{"--agent", "codex", "--model", "sol"}, true, true},
+		{"unknown-explicit-options", "third-unknown", "gpt-6.2-sol", "medium", []string{"--agent", "codex", "--model", "sol", "--effort", "medium"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"--resume", tc.session, "continue"}, tc.flags...)
@@ -44,7 +44,7 @@ func TestResumeOptionsCLI(t *testing.T) {
 				if res.Metadata.Model != tc.model || res.Metadata.Effort != tc.effort || (res.Metadata.ResumeWarning != "") != tc.warning {
 					t.Fatalf("metadata = %#v; want model %q, effort %q, warning %t", res.Metadata, tc.model, tc.effort, tc.warning)
 				}
-				if tc.warning && !strings.Contains(res.Metadata.ResumeWarning, "current defaults") {
+				if tc.warning && !strings.Contains(res.Metadata.ResumeWarning, "current default") {
 					t.Fatalf("fallback note = %q", res.Metadata.ResumeWarning)
 				}
 			}
@@ -73,5 +73,29 @@ func TestResumeOptionsCLI(t *testing.T) {
 				t.Fatalf("model arguments = %s", argv)
 			}
 		})
+	}
+}
+
+// A resume whose earlier job is not found, and that does not name both its
+// agent and model, starts nothing: it exits 2 saying the session was not found.
+func TestAResumeOfAnUnknownSessionStartsNothing(t *testing.T) {
+	cwd, record := fakeCodexEnvironment(t)
+	for _, flags := range [][]string{nil, {"--async"}, {"--model", "neon", "--async"}, {"--agent", "gemini", "--async"}} {
+		args := append([]string{"--resume", "unknown-gemini-session", "continue"}, flags...)
+		out, diagnostic, err := controlOutput(t, cwd, args...)
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 2 {
+			t.Fatalf("%q: exit %v\n%s%s", args, err, out, diagnostic)
+		}
+		res := decodeResult(t, []byte(out))
+		if res.Metadata.JobID != "" || !strings.Contains(res.Summary, "no earlier job was found for session unknown-gemini-session") || !strings.Contains(res.Summary, "--model") {
+			t.Fatalf("%q: %#v", args, res)
+		}
+	}
+	if ids, err := jobs.NewStore(cwd).ListIDs(); err != nil || len(ids) != 0 {
+		t.Fatalf("jobs started: %v %v", ids, err)
+	}
+	if data, err := os.ReadFile(record); err == nil && len(strings.TrimSpace(string(data))) > 2 {
+		t.Fatalf("an agent ran: %s", data)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nklisch/peeragent/internal/agent"
+	"github.com/nklisch/peeragent/internal/jobs"
 )
 
 func TestParseArgs(t *testing.T) {
@@ -221,13 +222,42 @@ func TestParseLaunchWithAgentAndModelPasses(t *testing.T) {
 	}
 }
 
+// indexSession records an earlier job of agent holding session.
+func indexSession(t *testing.T, agent, session string) {
+	t.Helper()
+	if err := jobs.IndexSession(agent, session, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A resume keeps the earlier job's agent and model, so it names neither.
 func TestParseResumeNeedsNoAgentOrModel(t *testing.T) {
+	indexSession(t, "gemini", "session-1")
 	for _, args := range [][]string{{"--resume", "session-1", "continue"}, {"--resume", "session-1", "--async", "continue"}} {
 		req, err := Parse(args, nil, fixedCWD)
-		if err != nil || req.Resume != "session-1" || !req.InheritModel {
+		if err != nil || req.Resume != "session-1" || req.Agent != "gemini" || !req.InheritModel {
 			t.Fatalf("%q: %#v %v", args, req, err)
 		}
+	}
+}
+
+// A resume whose earlier job is not found, naming no agent, is refused: no
+// agent is guessed for it. One that names its agent and model runs as asked.
+func TestParseResumeOfAnUnknownSessionNamesItsAgent(t *testing.T) {
+	for _, args := range [][]string{{"--resume", "unknown-session", "continue"}, {"--resume", "unknown-session", "--model", "neon", "continue"}} {
+		_, err := Parse(args, nil, fixedCWD)
+		if err == nil || !strings.HasPrefix(err.Error(), ResumeSessionNotFound+"unknown-session") || !strings.Contains(err.Error(), "--agent gemini --model") {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+	req, err := Parse([]string{"--resume", "unknown-session", "--agent", "gemini", "--model", "neon", "continue"}, nil, fixedCWD)
+	if err != nil || req.Agent != "gemini" || req.InheritModel {
+		t.Fatalf("named agent and model: %#v %v", req, err)
+	}
+	indexSession(t, "codex", "shared-session")
+	indexSession(t, "gemini", "shared-session")
+	if _, err := Parse([]string{"--resume", "shared-session", "continue"}, nil, fixedCWD); err == nil || !strings.Contains(err.Error(), "--agent") {
+		t.Fatalf("a session under two agents: %v", err)
 	}
 }
 
@@ -555,11 +585,12 @@ func TestParseClaudeModel(t *testing.T) {
 }
 
 func TestParseResume(t *testing.T) {
-	req, err := Parse([]string{"--resume", "session-1", "task"}, nil, fixedCWD)
+	indexSession(t, "codex", "session-resume")
+	req, err := Parse([]string{"--resume", "session-resume", "task"}, nil, fixedCWD)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Resume != "session-1" {
+	if req.Resume != "session-resume" {
 		t.Fatalf("Resume = %q", req.Resume)
 	}
 }

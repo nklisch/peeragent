@@ -120,6 +120,42 @@ func LookupSession(agent, session string) (string, error) {
 	return latest.CWD, nil
 }
 
+// SessionAgents names the agents whose earlier jobs hold session: from the
+// per-user index, and from the jobs in cwd when it is given. A resume that
+// names no agent takes the one agent found.
+func SessionAgents(session, cwd string, agents []string) ([]string, error) {
+	found := map[string]bool{}
+	for _, name := range agents {
+		dir, err := LookupSession(name, session)
+		if err != nil {
+			return nil, err
+		}
+		if dir != "" {
+			found[name] = true
+		}
+	}
+	if cwd != "" {
+		store := NewStore(cwd)
+		ids, err := store.ListIDs()
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			job, err := store.Load(id)
+			if err == nil && job.Session() == session && job.Spec.Agent != "" {
+				found[job.Spec.Agent] = true
+			}
+		}
+	}
+	var out []string
+	for _, name := range agents {
+		if found[name] {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
 // IndexedDirectories returns distinct job directories without depending on the
 // hashed index filenames, including legacy path-only entries.
 func IndexedDirectories() ([]string, error) {

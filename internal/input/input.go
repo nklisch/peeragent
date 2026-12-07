@@ -21,6 +21,18 @@ const LaunchNeedsAgentAndModel = "a new job names both --agent and --model; ther
 	"--agent claude --model fable|sonnet|opus|haiku; --agent zai --model glm-5.2. " +
 	"A --resume keeps the earlier job's agent and model."
 
+// ResumeSessionNotFound begins the refusal for a resume whose earlier job is
+// not found and that does not name both its agent and model.
+const ResumeSessionNotFound = "no earlier job was found for session "
+
+// resumeNeedsAgentAndModel is the refusal for a resume whose earlier job is
+// not found: nothing names the agent or model to resume it with.
+func resumeNeedsAgentAndModel(session string) error {
+	return errors.New(ResumeSessionNotFound + session + "; name the agent to resume it with, with both --agent and --model (" +
+		"--agent codex --model astra|luna|terra|sol; --agent gemini --model neon|carbon|opus; " +
+		"--agent claude --model fable|sonnet|opus|haiku; --agent zai --model glm-5.2)")
+}
+
 const ValidOptions = "--agent --async --sandbox --full-access --worktree --effort --model --profile --account --resume --allow-concurrent-session --keep-terminal-env --no-preamble --cwd --prompt-file --json --text --status --result --wait --wait-any --cancel --retry-capacity --capacity-backoff --jobs --all --version --help -h"
 
 type JobReference struct {
@@ -99,6 +111,32 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		return Request{}, err
 	}
 
+	// A resume that names no agent takes the agent of the session's earlier
+	// jobs; with none found, nothing says which agent holds the session.
+	if parsed.resume != "" && !parsed.agentGiven && parsed.jobRunID == "" {
+		cwd := ""
+		if parsed.cwd != "" {
+			if cwd, err = filepath.Abs(parsed.cwd); err != nil {
+				return Request{}, err
+			}
+		}
+		var names []string
+		for _, definition := range agent.Definitions() {
+			names = append(names, string(definition.ID))
+		}
+		found, err := jobs.SessionAgents(parsed.resume, cwd, names)
+		if err != nil {
+			return Request{}, fmt.Errorf("lookup session %s: %w", parsed.resume, err)
+		}
+		switch len(found) {
+		case 0:
+			return Request{}, resumeNeedsAgentAndModel(parsed.resume)
+		case 1:
+			parsed.agent = found[0]
+		default:
+			return Request{}, fmt.Errorf("session %s has earlier jobs under %s; name the agent with --agent", parsed.resume, strings.Join(found, " and "))
+		}
+	}
 	if parsed.cwd == "" && len(parsed.statusIDs) <= 1 && len(parsed.waitAnyIDs) == 0 {
 		id := ""
 		for _, candidate := range []string{parsed.jobRunID, parsed.statusJobID, parsed.resultJobID, parsed.waitJobID, parsed.cancelJobID} {

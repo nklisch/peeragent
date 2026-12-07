@@ -130,8 +130,12 @@ Options:
   target supports it. Use this for continuity inside one review loop; omit it
   for an independent second opinion. Omitted `--model` and `--effort` inherit
   independently from the session's most recent peeragent job; explicit flags win.
-  Missing job records keep current defaults for omitted options and add
-  `metadata.resume_warning`, without refusing the launch. Launch and result
+  An omitted `--agent` is the session's earlier jobs' agent. When no earlier
+  job is found for the session, a resume that omits `--agent` or `--model` is
+  refused at launch with exit 2 and no job, saying the session was not found
+  and that `--agent` and `--model` name the agent to resume it with; one that
+  names both runs, an omitted effort keeping the current default with
+  `metadata.resume_warning`. Launch and result
   metadata contain the resolved model and effort. An absent model for Codex or
   Claude means its native CLI default, including when inherited.
 - `--cwd <path>`: Set the repository root, overriding the indexed job or session

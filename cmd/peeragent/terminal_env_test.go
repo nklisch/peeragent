@@ -33,7 +33,7 @@ func TestTerminalEnvironmentLaunchPathsAndMetadata(t *testing.T) {
 					args = append(args, "--async")
 				}
 				if strings.HasSuffix(mode, "resume") {
-					args = append(args, "--resume", "existing-session")
+					args = append(args, "--resume", "existing-session", "--agent", "codex", "--model", "terra")
 				} else {
 					args = append(args, "--agent", "codex", "--model", "terra")
 				}

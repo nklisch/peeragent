@@ -19,7 +19,7 @@ func TestBlockingCLIWorkerExitReturnsFailureAndAllowsResume(t *testing.T) {
 	// with no deadline. The fake worker immediately exits with no result file.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "--resume", "dead-session", "--cwd", cwd, "work")
+	cmd := exec.CommandContext(ctx, os.Args[0], "--resume", "dead-session", "--agent", "codex", "--model", "terra", "--cwd", cwd, "work")
 	cmd.Dir = cwd
 	output, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
@@ -48,7 +48,7 @@ func TestBlockingCLIWorkerExitReturnsFailureAndAllowsResume(t *testing.T) {
 	t.Setenv("PEERAGENT_FAKE_MODE", "incident-direct")
 	// This next fake Codex call fails with capacity; it must reach the target,
 	// rather than being refused by the dead session's guard.
-	next := exec.CommandContext(ctx, os.Args[0], "--resume", "dead-session", "--cwd", cwd, "work")
+	next := exec.CommandContext(ctx, os.Args[0], "--resume", "dead-session", "--agent", "codex", "--model", "terra", "--cwd", cwd, "work")
 	next.Dir = cwd
 	output, err = next.CombinedOutput()
 	if ctx.Err() != nil {

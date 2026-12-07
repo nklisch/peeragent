@@ -92,9 +92,11 @@ ZAI provider and retry.
   `--status` and `--result` with `metadata.indexed_only: true` and
   `metadata.index_warning` (no final message, logs, mailbox, or details are
   reconstructed). `--wait` returns last-known indexed history immediately.
-- Resume retains the saved model/effort from the most recent peeragent job for
-  that session; supply `--cwd <replacement-worktree>` when the original
-  directory was removed. If no prior job record is found, omitted options fall
-  back to current defaults with `metadata.resume_warning`.
+- Resume retains the saved agent, model and effort from the most recent
+  peeragent job for that session; supply `--cwd <replacement-worktree>` when
+  the original directory was removed. If no prior job record is found, a
+  resume that does not name both `--agent` and `--model` is refused with exit
+  2 and no job; one that names both runs, and an omitted effort falls back to
+  the current default with `metadata.resume_warning`.
 - Full terminal result JSON keeps its separate 30-day archive and takes
   precedence over the compact fallback.

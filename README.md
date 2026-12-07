@@ -272,11 +272,12 @@ remain available.
 
 ## Models, Effort, Profiles, And Access
 
-`--resume <agent-session>` keeps the model and effort from that session's most
-recent peeragent job. `--model` and `--effort` each override only their own value.
+`--resume <agent-session>` keeps the agent, model and effort from that session's
+most recent peeragent job. `--model` and `--effort` each override only their own value.
 The session's indexed directory is reused unless `--cwd` overrides it. If the
-previous job record is unavailable, omitted options use today's defaults and
-`metadata.resume_warning` explains the fallback. Launch and result metadata show
+previous job record is unavailable, a resume that does not name both `--agent`
+and `--model` is refused with exit 2 and no job started; one that names both
+runs, and an omitted effort uses today's default with `metadata.resume_warning`. Launch and result metadata show
 the resolved options. A new job must name `--agent` and `--model`; only a resume may omit them.
 
 Codex, Gemini, Claude, and Z.AI GLM 5.2 support `--effort`. Codex defaults to
