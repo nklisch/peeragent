@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.19.2
+
+### Fixed
+- Antigravity jobs on macOS no longer all end "failed: stop target group: operation not permitted". macOS answers a
+  stop of a process group whose leader has exited with "not permitted", not "no such process"; once the leader's exit
+  is seen, that answer means nothing is left to stop. A stop before the exit still reports the error.
+- The account pool's spend reader opens its conversation stores on Windows (`file:///C:/...`, and a network share as
+  `file:////server/share/...`); a relative store path is made absolute first.
+- A job whose worktree was removed while the index last saw it running lists as `interrupted` with stop reason
+  `worktree_removed`, unless a record still proves its worker alive. It no longer lists as running forever.
+- `--jobs` and `--jobs --all` read each job on its own: a job that can't be read is one row with `read_error` (status
+  `unreadable` when nothing else is known), a folder that can't be listed is one row, and the rest of the list prints.
+  A row whose `job.json` was read keeps its own fields when a later read fails. The text form prints `-` for a missing
+  job id or start time.
+- The test suite builds and passes on macOS and Windows again: Linux-only tests carry a build tag or a stated skip.
+
 ## v0.19.1
 
 ### Fixed
