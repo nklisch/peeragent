@@ -14,7 +14,7 @@ import (
 // after removing the job's worktree when the test asks.
 func fakePiMain() {
 	if dir := os.Getenv(fakeagy.RemoveBeforeFinalEnv); dir != "" {
-		_ = os.RemoveAll(dir)
+		fakeagy.RemoveWorktree(dir)
 	}
 	os.Stdout.WriteString("the final report")
 }
@@ -85,7 +85,8 @@ func TestEveryRunnerKeepsItsResultWhenItsWorktreeIsRemoved(t *testing.T) {
 					}
 					_, err := os.Stat(worktree)
 					if removed != os.IsNotExist(err) {
-						t.Fatalf("worktree removed=%v, stat: %v", removed, err)
+						left, _ := filepath.Glob(filepath.Join(worktree, ".peeragent", "jobs", "*", "*"))
+						t.Fatalf("worktree removed=%v, stat: %v, left %v", removed, err, left)
 					}
 				})
 			}

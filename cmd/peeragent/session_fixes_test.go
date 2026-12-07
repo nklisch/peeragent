@@ -42,7 +42,7 @@ func fakeCodexMain() {
 	mode := os.Getenv("PEERAGENT_FAKE_MODE")
 	if mode == "final-report" {
 		if dir := os.Getenv(fakeagy.RemoveBeforeFinalEnv); dir != "" {
-			_ = os.RemoveAll(dir)
+			fakeagy.RemoveWorktree(dir)
 		}
 		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"the final report"}}`)
 		fmt.Println(`{"type":"task_complete","last_agent_message":"the final report"}`)

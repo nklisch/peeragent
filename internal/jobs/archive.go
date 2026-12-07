@@ -105,7 +105,7 @@ func ReadArchivedResult(id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.Open(path)
+	file, err := openFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}

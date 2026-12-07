@@ -507,11 +507,23 @@ func (s *server) handle(id json.RawMessage, method string, params json.RawMessag
 	}
 }
 
+// RemoveWorktree removes dir as a job removing its own worktree does. The
+// worker may be taking a job lock in it at that moment, which can leave the
+// removal "directory not empty"; like an agent, it tries again.
+func RemoveWorktree(dir string) {
+	for attempt := 0; attempt < 20; attempt++ {
+		if err := os.RemoveAll(dir); err == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // turn streams the prompt's updates and answers it.
 func (s *server) turn(id json.RawMessage) {
 	// A job that removes its own worktree does so before its final words.
 	if dir := os.Getenv(RemoveBeforeFinalEnv); dir != "" {
-		_ = os.RemoveAll(dir)
+		RemoveWorktree(dir)
 	}
 	updates := s.script.Updates
 	if s.script.Reply != "" {

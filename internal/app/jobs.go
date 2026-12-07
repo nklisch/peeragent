@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -128,7 +127,7 @@ func (s *Service) jobResult(ctx context.Context, raw JobRequest, includeRunningM
 			return result.Result{}, err
 		}
 	}
-	content, err := os.ReadFile(job.ResultPath)
+	content, err := jobs.ReadFile(job.ResultPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			res := runningJobResultForRequest(req, job)
@@ -485,7 +484,7 @@ func WriteJobResult(path string, res result.Result) error {
 }
 
 func readStoredResult(path string) (result.Result, bool, error) {
-	content, err := os.ReadFile(path)
+	content, err := jobs.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return result.Result{}, false, nil

@@ -94,7 +94,7 @@ func ReadIndexedJob(id string) (IndexedJob, bool, error) {
 }
 
 func readJobIndexFile(path string) (IndexedJob, error) {
-	file, err := os.Open(path)
+	file, err := openFile(path)
 	if os.IsNotExist(err) {
 		return IndexedJob{}, nil
 	}

@@ -180,7 +180,7 @@ func (s Store) Load(id string) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	content, err := os.ReadFile(filepath.Join(dir, "job.json"))
+	content, err := ReadFile(filepath.Join(dir, "job.json"))
 	if err != nil {
 		return Job{}, err
 	}
@@ -326,14 +326,16 @@ type recordRemoved struct{}
 func (recordRemoved) Error() string        { return "the job's record folder was removed" }
 func (recordRemoved) Is(target error) bool { return target == fs.ErrNotExist }
 
-// RecordRemoved says the job's record folder no longer exists in any of the
-// store's places. Any other answer, one that cannot be read included, is false.
+// RecordRemoved says the job's record no longer exists in any of the store's
+// places: its folder is gone, or is being removed, or was made again empty by
+// a lock or a write racing the removal. Any other answer, one that cannot be
+// read included, is false.
 func (s Store) RecordRemoved(id string) bool {
 	dir, err := s.jobDir(id)
 	if err != nil {
 		return false
 	}
-	_, err = os.Stat(dir)
+	_, err = os.Stat(filepath.Join(dir, "job.json"))
 	return errors.Is(err, fs.ErrNotExist)
 }
 
