@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.19.3
+
+### Fixed
+- Priming an Antigravity pool account works on Windows. The priming launch is held in a Windows Job Object that ends
+  with its launcher, and a detached `--async` worker joined that job, so every priming job ended "interrupted; the
+  Antigravity turn was cut short". On Windows priming now runs in the foreground inside that job, and a timeout ends
+  the whole tree; Unix keeps the detached job.
+
 ## v0.19.2
 
 ### Fixed
