@@ -374,8 +374,14 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 	}
 	res.PendingHeavySteps = heavy.Pending(job.CWD, pid, session)
 	targetStatus := JobStatusFromResult(res.Status)
+	recordMissing := false
 	err := store.WithJobLock(job.ID, func() error {
 		current, err := store.Load(job.ID)
+		if errors.Is(err, fs.ErrNotExist) {
+			// Something remade the removed folder, a lock among them: the
+			// record itself is still gone.
+			recordMissing = true
+		}
 		if err != nil {
 			return err
 		}
@@ -406,7 +412,7 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 		_, err = store.SaveGuarded(current)
 		return err
 	})
-	if err != nil && errors.Is(err, fs.ErrNotExist) && store.RecordRemoved(job.ID) {
+	if err != nil && errors.Is(err, fs.ErrNotExist) && (recordMissing || store.RecordRemoved(job.ID)) {
 		return keepRemovedJobResult(job, res)
 	}
 	removeErr := store.RemovePID(job.ID)

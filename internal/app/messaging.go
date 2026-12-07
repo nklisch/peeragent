@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -339,8 +340,14 @@ func PrepareTurnInbox(ctx context.Context, job jobs.Job) (carry TurnInbox, prepa
 	return carry, nil
 }
 
+// A resumed job whose record folder was removed during its turn (its worktree
+// removed) has no attempt or mailbox left to settle: that is not an error, so
+// the worker goes on to keep the turn's result outside the folder.
 func (c TurnInbox) Acknowledge(execution executil.Result, executionErr error) error {
 	if c.attempt.ID == "" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Dir(c.attempt.Path)); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	accepted := executionErr == nil && execution.TurnStarted && !execution.CapacityExhausted && !execution.UsageLimited && !execution.AuthRequired && !execution.Interrupted
@@ -356,7 +363,12 @@ func (c TurnInbox) Acknowledge(execution executil.Result, executionErr error) er
 	}
 	var settleErr error
 	for _, source := range c.batches {
-		settleErr = errors.Join(settleErr, jobs.NewStore(source.CWD).SettleInboxAttempt(source.JobID, c.attempt.ID, outcome))
+		err := jobs.NewStore(source.CWD).SettleInboxAttempt(source.JobID, c.attempt.ID, outcome)
+		if errors.Is(err, jobs.ErrRecordRemoved) {
+			// A source job's record went with its worktree, and its mailbox with it.
+			err = nil
+		}
+		settleErr = errors.Join(settleErr, err)
 	}
 	return errors.Join(ownerErr, settleErr)
 }

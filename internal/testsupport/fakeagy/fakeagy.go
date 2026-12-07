@@ -22,6 +22,9 @@ const (
 	// ScriptEnv names the JSON script file; RecordEnv the JSON-lines record.
 	ScriptEnv = "PEERAGENT_FAKE_AGY_SCRIPT"
 	RecordEnv = "PEERAGENT_FAKE_AGY_RECORD"
+	// RemoveBeforeFinalEnv names a folder every fake target removes just
+	// before its final message, as a job that removes its own worktree does.
+	RemoveBeforeFinalEnv = "PEERAGENT_FAKE_REMOVE_BEFORE_FINAL"
 	// childEnv makes the fake a child agy started: it sleeps.
 	childEnv = "PEERAGENT_FAKE_AGY_CHILD"
 )
@@ -506,6 +509,10 @@ func (s *server) handle(id json.RawMessage, method string, params json.RawMessag
 
 // turn streams the prompt's updates and answers it.
 func (s *server) turn(id json.RawMessage) {
+	// A job that removes its own worktree does so before its final words.
+	if dir := os.Getenv(RemoveBeforeFinalEnv); dir != "" {
+		_ = os.RemoveAll(dir)
+	}
 	updates := s.script.Updates
 	if s.script.Reply != "" {
 		updates = append(updates, Text(s.script.Reply))

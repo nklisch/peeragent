@@ -551,7 +551,11 @@ func runAsyncJob(req input.Request) error {
 		if attempt > 0 {
 			logPath = filepath.Join(filepath.Dir(job.LogPath), fmt.Sprintf("target-retry-%d.log", attempt))
 		}
-		attachExecutionLog(jobReq, &res, execResult, logPath)
+		if !store.RecordRemoved(job.ID) {
+			// A worktree removed during the turn took the job folder with it:
+			// writing the log would make the folder again.
+			attachExecutionLog(jobReq, &res, execResult, logPath)
+		}
 		outputLimit := res.Status == result.StatusOutputLimit
 		authRequired := res.Status == result.StatusAuthRequired
 		if (res.Status != result.StatusCapacity && !outputLimit && !authRequired) || (outputLimit && outputLimitRetried) || (authRequired && authRetried) || attempt >= job.Spec.RetryCapacity || res.Metadata.AgentSession == "" {

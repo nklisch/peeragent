@@ -77,7 +77,7 @@ func jobAccountRecorder(ctx context.Context, cwd string) func(string) error {
 	}
 	store := jobs.NewStore(cwd)
 	return func(account string) error {
-		return store.WithJobLock(id, func() error {
+		err := store.WithJobLock(id, func() error {
 			job, err := store.Load(id)
 			if err != nil || jobs.IsTerminalStatus(job.Status) || job.Account == account {
 				return err
@@ -89,6 +89,11 @@ func jobAccountRecorder(ctx context.Context, cwd string) func(string) error {
 			_, err = jobs.WriteIndexedJob(jobs.JobIndexEntry(job))
 			return err
 		})
+		if errors.Is(err, jobs.ErrRecordRemoved) {
+			// The job's record went with its worktree; the run goes on.
+			return nil
+		}
+		return err
 	}
 }
 

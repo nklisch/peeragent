@@ -35,6 +35,10 @@ func TestMain(m *testing.M) {
 		fakeClaudeMain()
 		return
 	}
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "pi" {
+		fakePiMain()
+		return
+	}
 	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "agy" {
 		fakeagy.Main()
 		return
