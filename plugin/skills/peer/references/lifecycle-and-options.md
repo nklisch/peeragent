@@ -91,7 +91,11 @@ ZAI provider and retry.
   jobs stay discoverable through `--jobs --all` and return compact fallbacks on
   `--status` and `--result` with `metadata.indexed_only: true` and
   `metadata.index_warning` (no final message, logs, mailbox, or details are
-  reconstructed). `--wait` returns last-known indexed history immediately.
+  reconstructed). A job that finishes after its worktree was removed keeps
+  its full result, final message included. `--wait` keeps waiting on a job
+  whose worktree is gone while its recorded worker is alive; one that ended
+  with no result kept exits `6` from `--wait` and `--result`, its summary
+  opening `ended: its worktree was removed; its result was not kept`.
 - Resume retains the saved agent, model and effort from the most recent
   peeragent job for that session; supply `--cwd <replacement-worktree>` when
   the original directory was removed. If no prior job record is found, a

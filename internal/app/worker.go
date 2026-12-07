@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/result"
@@ -18,6 +20,11 @@ func (s *Service) WorkerExited(ctx context.Context, raw JobRequest, code int, wa
 	}
 	store := jobs.NewStore(req.CWD)
 	job, err := store.Load(req.JobID)
+	if errors.Is(err, fs.ErrNotExist) && store.RecordRemoved(req.JobID) {
+		// The record went with its worktree: the kept result, or the index's
+		// word that none was kept.
+		return s.JobResult(ctx, req)
+	}
 	if err != nil {
 		return result.Result{}, fmt.Errorf("load exited worker job %s: %w", req.JobID, err)
 	}

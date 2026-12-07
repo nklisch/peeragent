@@ -208,6 +208,12 @@ For several outstanding jobs, attach one waiter to
 first terminal result (ties in argument order), and exits `0` on terminal
 outcomes; rearm with the remaining IDs.
 
+`--wait`, `--wait-any` and `--result` exit `6` when the job's worktree was
+removed and its final result was not kept (summary opens `ended: its worktree
+was removed; its result was not kept`): read the work it left in Git, or resume
+its `agent_session` in a new worktree. A job that finishes after removing its
+own worktree keeps its result and returns it as usual.
+
 `--wait` and `--wait-any` exit `5` when the job ended with messages sent to it
 (`tell`) that it never read. The summary then opens with an `UNREAD:` line and
 the result carries top-level `inbox_unread` and `oldest_unread_age`: its work may

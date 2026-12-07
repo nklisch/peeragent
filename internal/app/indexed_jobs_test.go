@@ -58,7 +58,7 @@ func TestIndexedMetadataSurvivesRemovedWorktreeWithoutArchive(t *testing.T) {
 			want := status
 			if status == result.StatusRunning {
 				want = result.StatusInterrupted
-				if !strings.Contains(row.Summary, "worktree removed") {
+				if !strings.HasPrefix(row.Summary, "ended: its worktree was removed; its result was not kept") {
 					t.Fatalf("removed worktree unsaid: %q", row.Summary)
 				}
 			}

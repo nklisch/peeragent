@@ -394,8 +394,14 @@ files. When full result archives are unavailable, `--status` and `--result`
 return the compact indexed summary with `metadata.indexed_only: true` and an
 explicit `metadata.index_warning`; full message/details are absent.
 `metadata.started_at` and `metadata.finished_at` carry retained times.
-`--wait` returns indexed-only history immediately rather than polling a lost
-worktree indefinitely. To resume in a replacement worktree, pass its existing
+A job that finishes after its worktree was removed (a builder that removes its
+own worktree) writes its final result straight to the index and archive, never
+recreating the removed folder, so `--wait`, `--result` and `--status` return
+its real result, final message and exit code. While its folder is gone, an
+indexed job last known running is still running only while its recorded worker
+is proven alive, and `--wait` keeps waiting on it; one whose worker is gone or
+was never recorded ended with its folder, and `--wait` and `--result` report
+that no result was kept, with exit `6`. To resume in a replacement worktree, pass its existing
 path with `--cwd`; saved model and effort still apply. Indexed-only records are
 excluded from live-writer checks and old-mailbox carryover, so reads and resume
 do not recreate removed worktrees. Corrupt or unreadable local state is still
@@ -755,8 +761,8 @@ are usage exit `2`; storage/decoding errors remain infrastructure failures.
 Already terminal jobs return immediately, with ties in argument order. The
 selected job's ordinary result includes `metadata.job_id` and retains `--wait`
 exit behavior: terminal target outcomes exit `0`, with the target's outcome in
-`status` and `metadata.exit_code`, or `5` when the job ended with messages to it
-unread.
+`status` and `metadata.exit_code`, `5` when the job ended with messages to it
+unread, or `6` when it ended with its worktree and kept no result.
 
 `peeragent --jobs [--cwd DIR] [--all] [--json | --text]` lists every job in
 that directory, including finished jobs and unindexed local jobs, newest first.
@@ -766,8 +772,9 @@ indexed directories. Removed-worktree rows carry `indexed_only: true` and an
 id, agent, model, effort, cwd, last known status, `agent_session`, final summary,
 creation time and `finished_at` when finished. A removed-worktree row last
 known running whose worker is not proven alive lists as `interrupted`, with a
-summary saying its worktree was removed: removing a worktree removes its job
-folder, and nothing is left to finish the record. A job whose record cannot be
+summary saying its worktree was removed and its result was not kept: removing a
+worktree removes its job folder, and a worker that finished afterwards would
+have kept its result in the index. A job whose record cannot be
 read (a lock it cannot take, a corrupt `job.json`, a folder it may not list) is
 one row carrying `read_error`, with its indexed state when the index has one
 and status `unreadable` otherwise; the rest of the list still prints. It does
@@ -818,6 +825,12 @@ spaces. Relative directories resolve against the caller's directory.
 - `4`: Async job lookup failed.
 - `5`: `--wait` or `--wait-any` returned a job that ended with messages to it
   unread. The result is printed as usual; only the exit code differs.
+- `6`: `--wait`, `--wait-any` or `--result` returned a job that ended with its
+  record folder gone (most often its worktree removed) and no final result
+  kept. The result reads `interrupted` with stop reason `worktree_removed`
+  (`job_record_removed` when the worktree itself remains), and its summary opens
+  `ended: its worktree was removed; its result was not kept`. `--status` reports
+  the same job with exit `0`.
 
 ## Job State
 

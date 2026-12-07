@@ -64,7 +64,7 @@ func (s *Service) jobStatuses(ctx context.Context, requests []JobRequest, skipMi
 func unreadableJobStatus(req JobRequest, indexed map[string]jobs.IndexedJob, err error) result.JobStatus {
 	record := result.JobStatus{Version: version.Version, JobID: req.JobID, CWD: req.CWD, Status: result.StatusUnreadable}
 	if entry, ok := indexed[req.JobID]; ok && sameJobDirectory(entry.CWD, req.CWD) {
-		record = indexedJobStatus(reconcileIndexedWorker(entry))
+		record = indexedJobStatus(reconcileIndexedWorker(entry, false))
 	}
 	record.ReadError = err.Error()
 	return record
@@ -87,7 +87,7 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 				}
 			}
 			if found && sameJobDirectory(entry.CWD, req.CWD) {
-				record := indexedJobStatus(reconcileIndexedWorker(entry))
+				record := indexedJobStatus(reconcileIndexedWorker(entry, true))
 				record.LookupWarning = req.LookupWarning
 				return record, true, nil
 			}

@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -307,10 +309,32 @@ func (s Store) WithJobLock(id string, fn func() error) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	// A lock never recreates a record folder: removing a worktree removes its
+	// job records, and a folder made again would hold only a stray lock.
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("lock job %s: %w", id, ErrRecordRemoved)
 	}
 	return withFileLock(filepath.Join(dir, "lock"), fn)
+}
+
+// ErrRecordRemoved is a job whose record folder no longer exists, most often
+// because the worktree it lived under was removed. It is an fs.ErrNotExist.
+var ErrRecordRemoved error = recordRemoved{}
+
+type recordRemoved struct{}
+
+func (recordRemoved) Error() string        { return "the job's record folder was removed" }
+func (recordRemoved) Is(target error) bool { return target == fs.ErrNotExist }
+
+// RecordRemoved says the job's record folder no longer exists in any of the
+// store's places. Any other answer, one that cannot be read included, is false.
+func (s Store) RecordRemoved(id string) bool {
+	dir, err := s.jobDir(id)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(dir)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // WithFileLock runs fn holding the lock at lockPath, as job locks are held.

@@ -605,6 +605,13 @@ jobs return immediately. If several are terminal when checked, argument order
 breaks the tie. Like `--wait`, terminal results exit `0` even for failed or
 cancelled targets; inspect `status` and `metadata.exit_code` for their outcomes.
 
+Both exit `6` when the job ended with its worktree removed and no final result
+was kept (an older build's job, or a worker killed after the removal); the
+summary opens `ended: its worktree was removed; its result was not kept`, and
+`--result` exits `6` too. A job that finishes after its worktree is removed
+keeps its result, so waiting on it returns its final message as usual, and a
+job whose worktree is gone but whose worker is alive is still waited on.
+
 Both exit `5` when the job ended with messages sent to it that it never read.
 The result's summary then opens with an `UNREAD:` line, and its top-level
 `inbox_unread` and `oldest_unread_age` say how many and how old. Resume such a
@@ -627,7 +634,8 @@ bin/peeragent --status <job-id>
 that directory, including finished jobs and unindexed local jobs, newest first.
 `--all` also includes retained metadata from removed worktrees, marked as
 `indexed_only` with an explicit warning; one last known running whose worker is
-gone or unknown lists as `interrupted`, its worktree removed. A job whose record
+gone or unknown lists as `interrupted`: its worktree was removed and its result
+was not kept. A job whose record
 cannot be read is one row saying what could not be read (`read_error`), and the
 rest still list. It does not search arbitrary directories. JSON output is one object
 per line, using the multi-job status fields: job id, agent, model, status,

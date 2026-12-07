@@ -112,6 +112,24 @@ type Metadata struct {
 // return ended with messages to it that it never read.
 const ExitUnread = 5
 
+// ExitResultNotKept is the exit code of --wait, --wait-any and --result when
+// the job ended with its record folder gone, most often its worktree removed,
+// and its final result was not kept: no final message or exit code survives.
+const ExitResultNotKept = 6
+
+// Stop reasons of a job that ended with its record folder gone and no result kept.
+const (
+	StopWorktreeRemoved = "worktree_removed"
+	StopRecordRemoved   = "job_record_removed"
+)
+
+// ResultNotKept reports a job read from the per-user index that ended with its
+// record folder and left no final result.
+func ResultNotKept(res Result) bool {
+	return res.Metadata.IndexedOnly && res.Status != StatusRunning &&
+		(res.Metadata.StopReason == StopWorktreeRemoved || res.Metadata.StopReason == StopRecordRemoved)
+}
+
 // EndedUnread reports a finished job with unread messages addressed to it.
 func EndedUnread(res Result) bool {
 	return res.Status != StatusRunning && !res.Metadata.IndexedOnly && res.InboxUnread > 0

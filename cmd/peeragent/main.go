@@ -439,9 +439,10 @@ func waitForJobResult(ctx context.Context, req input.Request) error {
 		if err != nil {
 			return err
 		}
-		// Keep JSON stdout to one document: only the terminal result.
-		// Indexed history cannot prove that an absent worker is still running.
-		if res.Status != result.StatusRunning || res.Metadata.IndexedOnly {
+		// Keep JSON stdout to one document: only the terminal result. A job
+		// whose record folder is gone reads as running only while its recorded
+		// worker is alive; it keeps its result when it finishes.
+		if res.Status != result.StatusRunning {
 			return writeJobControlResult(ctx, req, res)
 		}
 		<-ticker.C
@@ -468,6 +469,11 @@ func writeJobControlResult(ctx context.Context, req input.Request, res result.Re
 	}
 	if res.Metadata.ExitCode == 4 {
 		os.Exit(4)
+	}
+	// A job that ended with its worktree and kept no result has no final
+	// message to hand over; --status only reports.
+	if (req.WaitJobID != "" || len(req.WaitAnyJobs) > 0 || req.ResultJobID != "") && result.ResultNotKept(res) {
+		return exitStatus(result.ExitResultNotKept)
 	}
 	// A waiter must not take a result as clean when the job never read
 	// messages sent to it; --result and --status only report.
@@ -591,6 +597,10 @@ func runAsyncJob(req input.Request) error {
 			proceed = true
 			return nil
 		})
+		if errors.Is(err, fs.ErrNotExist) && store.RecordRemoved(job.ID) {
+			// The worktree went with the job's record: no retry, keep this result.
+			return finishAsyncJob(store, job, res)
+		}
 		if err != nil {
 			return err
 		}
@@ -614,6 +624,9 @@ func runAsyncJob(req input.Request) error {
 			current.CapacityRetries = attempt + 1
 			return store.Save(current)
 		}); err != nil {
+			if errors.Is(err, fs.ErrNotExist) && store.RecordRemoved(job.ID) {
+				return finishAsyncJob(store, job, res)
+			}
 			return err
 		}
 	}

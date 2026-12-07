@@ -406,11 +406,46 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 		_, err = store.SaveGuarded(current)
 		return err
 	})
+	if err != nil && errors.Is(err, fs.ErrNotExist) && store.RecordRemoved(job.ID) {
+		return keepRemovedJobResult(job, res)
+	}
 	removeErr := store.RemovePID(job.ID)
 	if err != nil {
 		return err
 	}
 	return removeErr
+}
+
+// keepRemovedJobResult keeps the result of a job whose record folder was
+// removed while it ran, most often with its worktree, where that removal does
+// not reach: the per-user index and result archive that --wait, --result and
+// --status read once the folder is gone. Nothing is written under the folder.
+func keepRemovedJobResult(job jobs.Job, res result.Result) error {
+	res.Metadata.ResumeWarning = job.ResumeWarning
+	setResultJobMetadata(&res, job)
+	encoded, err := result.FormatJSON(res)
+	if err != nil {
+		return err
+	}
+	if warnings := keepTerminalResult(res, append(encoded, '\n')); len(warnings) > 0 {
+		return fmt.Errorf("keep job %s result after its record folder was removed: %s", job.ID, strings.Join(warnings, "; "))
+	}
+	return nil
+}
+
+// keepTerminalResult writes a terminal result's index entry and archive copy,
+// both outside the worktree, and says what it could not write.
+func keepTerminalResult(res result.Result, encoded []byte) []string {
+	var warnings []string
+	if _, err := jobs.WriteIndexedJob(indexedEntryFromResult(res)); err != nil {
+		warnings = append(warnings, "index terminal metadata: "+err.Error())
+	} else if err := jobs.PruneJobIndex(); err != nil {
+		warnings = append(warnings, "prune job index: "+err.Error())
+	}
+	if err := jobs.ArchiveResult(res.Metadata.JobID, encoded); err != nil {
+		warnings = append(warnings, "archive terminal result: "+err.Error())
+	}
+	return warnings
 }
 
 // WriteJobResult is the canonical atomic result-file writer used by child
@@ -424,15 +459,7 @@ func WriteJobResult(path string, res result.Result) error {
 		return err
 	}
 	if res.Metadata.JobID != "" && isTerminalResultStatus(res.Status) {
-		var warnings []string
-		if _, err := jobs.WriteIndexedJob(indexedEntryFromResult(res)); err != nil {
-			warnings = append(warnings, "index terminal metadata: "+err.Error())
-		} else if err := jobs.PruneJobIndex(); err != nil {
-			warnings = append(warnings, "prune job index: "+err.Error())
-		}
-		if err := jobs.ArchiveResult(res.Metadata.JobID, append(encoded, '\n')); err != nil {
-			warnings = append(warnings, "archive terminal result: "+err.Error())
-		}
+		warnings := keepTerminalResult(res, append(encoded, '\n'))
 		if len(warnings) > 0 {
 			// Index storage is optional: preserve completion and expose the limitation
 			// in the repository result instead of turning completed work into failure.

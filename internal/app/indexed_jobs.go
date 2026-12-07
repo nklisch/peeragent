@@ -145,7 +145,8 @@ func readIndexedJobResult(req JobRequest) (result.Result, bool, error) {
 	if !found || !sameJobDirectory(entry.CWD, req.CWD) {
 		return result.Result{}, false, nil
 	}
-	entry = reconcileIndexedWorker(entry)
+	// The job's record is absent here: it was neither loadable nor archived.
+	entry = reconcileIndexedWorker(entry, true)
 	summary := entry.Summary
 	if summary == "" {
 		summary = fmt.Sprintf("Last indexed state for job %s: %s", entry.ID, entry.Status)
@@ -169,24 +170,31 @@ func indexedJobStatus(entry jobs.IndexedJob) result.JobStatus {
 
 // Missing worktrees have no local terminal writer. Retained worker identity can
 // still distinguish a live job from a process lost since the last snapshot. A
-// running job whose folder is gone and whose worker no record proves alive has
-// ended with its worktree: removing a worktree removes its job records, and the
-// index is all that remains.
-func reconcileIndexedWorker(entry jobs.IndexedJob) jobs.IndexedJob {
+// running job whose record folder is gone (recordGone, or its whole worktree)
+// and whose worker no record proves alive has ended with that folder: a worker
+// that finishes after the removal keeps its result in the index and archive,
+// so reaching here means no result was kept. A worker still alive keeps the
+// job running.
+func reconcileIndexedWorker(entry jobs.IndexedJob, recordGone bool) jobs.IndexedJob {
 	if entry.Status != jobs.StatusRunning {
 		return entry
 	}
 	workerGone := entry.Worker != nil && entry.Worker.Gone()
-	removed := worktreeRemoved(entry.CWD)
-	if !workerGone && !(removed && entry.Worker == nil) {
+	worktreeGone := worktreeRemoved(entry.CWD)
+	recordGone = recordGone || worktreeGone
+	if !workerGone && !(recordGone && entry.Worker == nil) {
 		return entry
 	}
 	entry.Status = jobs.StatusInterrupted
 	entry.ExitCode = 1
-	if removed {
-		entry.StopReason = "worktree_removed"
-		entry.StopMessage = "the job's worktree was removed, and its job record with it"
-		entry.Summary = "stopped: worktree removed; " + entry.StopMessage
+	if recordGone {
+		entry.StopReason = result.StopRecordRemoved
+		entry.StopMessage = "its job record was removed; its result was not kept"
+		if worktreeGone {
+			entry.StopReason = result.StopWorktreeRemoved
+			entry.StopMessage = "its worktree was removed; its result was not kept"
+		}
+		entry.Summary = "ended: " + entry.StopMessage
 		if entry.AgentSession != "" {
 			entry.Summary += "; resumable with --resume " + entry.AgentSession + " --cwd DIR"
 		}

@@ -1,7 +1,9 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -14,7 +16,17 @@ import (
 
 // RecordJobProgress shares cancellation's lock, so an observation can never
 // overwrite a terminal winner. Messages live separately to keep status cheap.
+// A job whose record folder was removed while it ran (its worktree removed)
+// has nowhere to record progress; the run goes on and keeps its result at finish.
 func RecordJobProgress(store jobs.Store, id string, progress executil.Progress) error {
+	err := recordJobProgress(store, id, progress)
+	if errors.Is(err, fs.ErrNotExist) && store.RecordRemoved(id) {
+		return nil
+	}
+	return err
+}
+
+func recordJobProgress(store jobs.Store, id string, progress executil.Progress) error {
 	return store.WithJobLock(id, func() error {
 		job, err := store.Load(id)
 		if err != nil {
