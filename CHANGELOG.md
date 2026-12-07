@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.19.7
+
+### Fixed
+- A job that removes its own worktree before its final message keeps its result on every runner (Codex, Gemini over
+  ACP, Pi), fresh or resumed. v0.19.5 kept it only when nothing touched the job folder after the removal, but the
+  worker's target-output log write made the removed job folder again, so finishing found a folder without a record
+  and kept nothing; and a resumed job's message-inbox settlement failed on the removed folder and ended the worker
+  before it finished. The log is no longer written once the folder is gone, finishing keeps the result whenever the
+  record is missing, and a resume's inbox, like a pool job's account record, has nothing to settle in a removed folder.
+
 ## v0.19.6
 
 ### Fixed
