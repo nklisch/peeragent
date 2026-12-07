@@ -24,6 +24,9 @@ const (
 	StatusBlocked      Status = "blocked"
 	StatusCancelled    Status = "cancelled"
 	StatusRunning      Status = "running"
+	// StatusUnreadable is a listed job whose record could not be read, with
+	// no indexed state to show instead; JobStatus.ReadError says why.
+	StatusUnreadable Status = "unreadable"
 )
 
 // Result is the public result contract. FinalMessage is the job's complete

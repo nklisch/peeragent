@@ -169,7 +169,9 @@ func TestLiveMetadataWinsAndCorruptionIsNotMasked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(job.LogPath), "job.json"), []byte("{broken"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.ListJobs(context.Background(), cwd, true); err == nil {
-		t.Fatal("corrupt local metadata was hidden")
+	// Corruption is the job's own row, said, and never the live record.
+	rows, err = service.ListJobs(context.Background(), cwd, true)
+	if err != nil || len(rows) != 1 || rows[0].ReadError == "" || !rows[0].IndexedOnly || !strings.Contains(result.FormatJobStatuses(rows), "could not read") {
+		t.Fatalf("corrupt local metadata was hidden: %#v %v", rows, err)
 	}
 }

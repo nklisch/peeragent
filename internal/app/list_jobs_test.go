@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nklisch/peeragent/internal/jobs"
+	"github.com/nklisch/peeragent/internal/result"
 )
 
 func TestListJobsSkipsAbsentButReportsCorruptMetadata(t *testing.T) {
@@ -29,7 +30,9 @@ func TestListJobsSkipsAbsentButReportsCorruptMetadata(t *testing.T) {
 	if err := os.WriteFile(path, []byte("malformed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.ListJobs(context.Background(), cwd, false); err == nil || !strings.Contains(err.Error(), "load async job") {
-		t.Fatalf("corrupt metadata hidden: %v", err)
+	// Corrupt metadata is the job's own row, saying what could not be read.
+	records, err = service.ListJobs(context.Background(), cwd, false)
+	if err != nil || len(records) != 1 || records[0].JobID != job.ID || records[0].Status != result.StatusUnreadable || !strings.Contains(records[0].ReadError, "load async job") {
+		t.Fatalf("corrupt metadata hidden: %#v %v", records, err)
 	}
 }

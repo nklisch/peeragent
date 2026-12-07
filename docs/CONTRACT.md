@@ -395,7 +395,8 @@ worktree indefinitely. To resume in a replacement worktree, pass its existing
 path with `--cwd`; saved model and effort still apply. Indexed-only records are
 excluded from live-writer checks and old-mailbox carryover, so reads and resume
 do not recreate removed worktrees. Corrupt or unreadable local state is still
-an error; the archive never masks it. After index resolution, the selected
+an error for one job's reads, and a listing's `read_error` for its row; the
+archive never masks it. After index resolution, the selected
 folder must match the archived result's directory, comparing
 case-insensitively on Windows and default macOS filesystems, and exactly on
 Linux. A successful status lookup reports exit code zero regardless of the
@@ -759,8 +760,14 @@ that directory, including finished jobs and unindexed local jobs, newest first.
 indexed directories. Removed-worktree rows carry `indexed_only: true` and an
 `index_warning` explaining that local files/logs are unavailable. They retain
 id, agent, model, effort, cwd, last known status, `agent_session`, final summary,
-creation time and `finished_at` when finished. Last-known running status is not
-proof of a live process. It does not search arbitrary directories. JSON output is one object
+creation time and `finished_at` when finished. A removed-worktree row last
+known running whose worker is not proven alive lists as `interrupted`, with a
+summary saying its worktree was removed: removing a worktree removes its job
+folder, and nothing is left to finish the record. A job whose record cannot be
+read (a lock it cannot take, a corrupt `job.json`, a folder it may not list) is
+one row carrying `read_error`, with its indexed state when the index has one
+and status `unreadable` otherwise; the rest of the list still prints. It does
+not search arbitrary directories. JSON output is one object
 per line, using the multi-job status fields: job id, agent, model, status,
 `started_at` (creation time), `last_message_at` when available, and
 `agent_session`. An empty JSON list produces no lines; `--text` prints a table.

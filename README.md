@@ -625,7 +625,10 @@ bin/peeragent --status <job-id>
 `peeragent --jobs [--cwd DIR] [--all] [--json | --text]` lists every job in
 that directory, including finished jobs and unindexed local jobs, newest first.
 `--all` also includes retained metadata from removed worktrees, marked as
-`indexed_only` with an explicit warning. It does not search arbitrary directories. JSON output is one object
+`indexed_only` with an explicit warning; one last known running whose worker is
+gone or unknown lists as `interrupted`, its worktree removed. A job whose record
+cannot be read is one row saying what could not be read (`read_error`), and the
+rest still list. It does not search arbitrary directories. JSON output is one object
 per line, using the multi-job status fields: job id, agent, model, status,
 `started_at` (creation time), `last_message_at` when available, and
 `agent_session`. An empty JSON list produces no lines; `--text` prints a table.

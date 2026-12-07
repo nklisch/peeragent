@@ -39,6 +39,9 @@ type JobStatus struct {
 	FinalReceived   bool       `json:"final_received"`
 	HeadCommit      string     `json:"head_commit,omitempty"`
 	CWD             string     `json:"cwd"`
+	// ReadError is what could not be read of this job's record; the row
+	// shows what was read before it, or the job's indexed state.
+	ReadError string `json:"read_error,omitempty"`
 }
 
 func FormatJobStatuses(records []JobStatus) string {
@@ -47,6 +50,12 @@ func FormatJobStatuses(records []JobStatus) string {
 	fmt.Fprintln(w, "JOB\tSTATUS\tAGENT\tMODEL\tEFFORT\tAGENT_SESSION\tSTARTED\tFINISHED\tCAPACITY_BACKOFF\tHEAD\tLAST_EVENT\tLAST_MESSAGE\tINBOX_UNREAD\tOLDEST_UNREAD\tMESSAGING\tOUTBOX_SENT\tLAST_MESSAGE_AT\tNOTE")
 	for _, r := range records {
 		note := r.Summary
+		if r.ReadError != "" {
+			if note != "" {
+				note += "; "
+			}
+			note += "could not read: " + r.ReadError
+		}
 		if r.LookupWarning != "" {
 			note += "; " + r.LookupWarning
 		}

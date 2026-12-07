@@ -6,6 +6,7 @@ import (
 
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/result"
+	"github.com/nklisch/peeragent/internal/version"
 )
 
 // ListJobs includes all lifecycle states, newest first. --all broadens directory
@@ -36,6 +37,7 @@ func (s *Service) ListJobs(ctx context.Context, cwd string, all bool) ([]result.
 	}
 	seen := map[string]bool{}
 	seenJobs := map[string]bool{}
+	var unreadable []result.JobStatus
 	for _, req := range requests {
 		seenJobs[req.JobID] = true
 	}
@@ -47,7 +49,9 @@ func (s *Service) ListJobs(ctx context.Context, cwd string, all bool) ([]result.
 		store := jobs.NewStore(dir)
 		ids, err := store.ListIDs()
 		if err != nil {
-			return nil, err
+			// A folder whose jobs cannot be listed is one row; the rest list.
+			unreadable = append(unreadable, result.JobStatus{Version: version.Version, CWD: dir, Status: result.StatusUnreadable, ReadError: err.Error()})
+			continue
 		}
 		for _, id := range ids {
 			req := JobRequest{CWD: dir, JobID: id}
@@ -61,6 +65,7 @@ func (s *Service) ListJobs(ctx context.Context, cwd string, all bool) ([]result.
 	if err != nil {
 		return nil, err
 	}
+	records = append(records, unreadable...)
 	sort.Slice(records, func(i, j int) bool {
 		if records[i].StartedAt.Equal(records[j].StartedAt) {
 			if records[i].JobID == records[j].JobID {
