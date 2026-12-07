@@ -173,7 +173,13 @@ func (r *SpendReader) store(path string) (storeData, error) {
 // that is not a conversation store (agy's conversation_summaries.db index)
 // gives no candidates.
 func readStore(path string, modified time.Time) (storeData, error) {
-	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=ro&_pragma=busy_timeout(100)&_pragma=query_only(1)"}).String()
+	// SQLite reads a Windows drive path as file:///C:/...; without the
+	// leading slash, the drive letter would be the URI's authority.
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	dsn := (&url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=ro&_pragma=busy_timeout(100)&_pragma=query_only(1)"}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return storeData{}, err

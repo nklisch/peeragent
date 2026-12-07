@@ -30,6 +30,9 @@ func TestEveryTargetFiltersTerminalEnvironment(t *testing.T) {
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PEERAGENT_TERMINAL_ENV_HELPER", "1")
 	t.Setenv("PEERAGENT_ENV_SENTINEL", "ordinary=value")
+	// Windows refuses Gemini jobs unless told otherwise; the fake agy ends
+	// with its job, so the override is safe here.
+	t.Setenv("PEERAGENT_GEMINI_ON_WINDOWS", "1")
 	for _, name := range terminalenv.TerminalEnvNames() {
 		t.Setenv(name, "fixture")
 	}

@@ -458,7 +458,12 @@ func TestTheT3FeedDecodesAsT3Reads(t *testing.T) {
 	}
 	// A ready group carries the share agy reported used; a group agy has not
 	// reported has no window, and an account with neither has none at all.
-	if a := windows["a"]; len(a) != 4 || a[0]["usedPercent"] != 15.4 || a[0]["kind"] != "weekly" || a[1]["usedPercent"] != 4.7 || a[1]["kind"] != "session" || a[3]["usedPercent"] != float64(92) || a[0]["resetsAt"] == nil || instances["a"] != "antigravity-a" || instances["b"] != nil {
+	// A host that reads no quota from agy has no reading to show for a.
+	if !agypool.QuotaReadable() {
+		if len(windows["a"]) != 0 || instances["a"] != "antigravity-a" || instances["b"] != nil {
+			t.Fatalf("a without quota reads: %v %v", windows["a"], instances)
+		}
+	} else if a := windows["a"]; len(a) != 4 || a[0]["usedPercent"] != 15.4 || a[0]["kind"] != "weekly" || a[1]["usedPercent"] != 4.7 || a[1]["kind"] != "session" || a[3]["usedPercent"] != float64(92) || a[0]["resetsAt"] == nil || instances["a"] != "antigravity-a" || instances["b"] != nil {
 		t.Fatalf("a: %v %v", windows["a"], instances)
 	}
 	if b := windows["b"]; len(b) != 2 || b[0]["label"] != "Gemini spent" || b[0]["usedPercent"] != float64(100) || b[1]["label"] != "Opus cooling" {

@@ -155,6 +155,9 @@ func dryAt(fraction float64, reset, read time.Time) State {
 }
 
 func TestAnEmptyReadingHoldsUntilItsResetWhileFresh(t *testing.T) {
+	if !QuotaReadable() {
+		t.Skip("quota is read on Linux only")
+	}
 	cfg := three()
 	reset := t0.Add(2 * time.Hour)
 	st := dryAt(0, reset, t0)
@@ -180,6 +183,9 @@ func TestAnEmptyReadingHoldsUntilItsResetWhileFresh(t *testing.T) {
 }
 
 func TestTheActiveAccountMovesOnBeforeItRunsDry(t *testing.T) {
+	if !QuotaReadable() {
+		t.Skip("quota is read on Linux only")
+	}
 	cfg := three()
 	st := dryAt(quotaLimits.low/2, t0.Add(time.Hour), t0)
 	st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
@@ -204,6 +210,9 @@ func TestTheActiveAccountMovesOnBeforeItRunsDry(t *testing.T) {
 }
 
 func TestQuotaReadsKeepToTheirRates(t *testing.T) {
+	if !QuotaReadable() {
+		t.Skip("quota is read on Linux only")
+	}
 	st, ok := claimJobRead(State{}, "a", t0)
 	if !ok {
 		t.Fatal("first job read refused")

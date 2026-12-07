@@ -254,6 +254,9 @@ func TestAProbeIsDueForTheGroupWithoutAReading(t *testing.T) {
 // A resumed session keeps its own account while it has any room; a new job
 // leaves a low active account.
 func TestAResumeKeepsItsAccountWhileItHasRoom(t *testing.T) {
+	if !QuotaReadable() {
+		t.Skip("quota is read on Linux only")
+	}
 	st := dryAt(0.07, t0.Add(time.Hour), t0)
 	st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
 	now := t0.Add(time.Minute)

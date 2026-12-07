@@ -5,6 +5,7 @@ package executil
 import (
 	"errors"
 	"os/exec"
+	"runtime"
 	"sync"
 	"syscall"
 )
@@ -32,10 +33,18 @@ func (g *ownedGroup) stop() error {
 		return nil
 	}
 	err := g.signal(-g.pid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
+	if errors.Is(err, syscall.ESRCH) || groupHoldsOnlyTheExited(err) {
 		return nil
 	}
 	return err
+}
+
+// groupHoldsOnlyTheExited says a group signal found nothing left to stop.
+// Darwin answers EPERM, not ESRCH, when every member of the group has exited
+// and the unreaped leader alone keeps its number; a group of our own,
+// started by us, holds nothing else that refuses our signal.
+func groupHoldsOnlyTheExited(err error) bool {
+	return runtime.GOOS == "darwin" && errors.Is(err, syscall.EPERM)
 }
 
 func (g *ownedGroup) reap(wait func() error) error {
