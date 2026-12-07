@@ -78,11 +78,55 @@ func TestLaunchLineageEnvironmentReceived(t *testing.T) {
 			t.Setenv("HEAVY_SESSION", tc.heavy)
 			t.Setenv("CODEX_THREAD_ID", tc.codex)
 			t.Setenv("HEAVY_PARENT_SESSIONS", tc.inherited)
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			t.Setenv("CLAUDE_SESSION_ID", "")
 			cmd := exec.Command(path, "receive")
 			cmd.Env = LaunchEnvironment(os.Environ(), t.TempDir())
 			data, err := cmd.Output()
 			if err != nil || string(data) != tc.want {
 				t.Fatalf("received %q, %v; want %q", data, err, tc.want)
+			}
+		})
+	}
+}
+
+// The current heavy client's --help names no subcommands, so the whoami probe
+// fails and the lineage comes from the environment in the client's own order.
+func TestLaunchLineageFromClaudeSession(t *testing.T) {
+	path := fakeHeavy(t)
+	t.Setenv("FAKE_HEAVY_LEGACY", "1")
+	for _, tc := range []struct{ name, heavy, codex, claudeCode, claude, inherited, want string }{
+		{"claude code session", "", "", "launcher", "", "", "launcher"},
+		{"claude session", "", "", "", "older", "", "older"},
+		{"claude code before claude", "", "", "launcher", "older", "", "launcher"},
+		{"codex thread before claude", "", "thread", "launcher", "", "", "thread"},
+		{"heavy session first", "fallback", "thread", "launcher", "", "", "fallback"},
+		{"extends lineage", "", "", "launcher", "", "root:middle", "root:middle:launcher"},
+		{"control: no session", "", "", "", "", "", ""},
+		{"control: lineage untouched", "", "", "", "", "root", "root"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HEAVY_SESSION", tc.heavy)
+			t.Setenv("CODEX_THREAD_ID", tc.codex)
+			t.Setenv("CLAUDE_CODE_SESSION_ID", tc.claudeCode)
+			t.Setenv("CLAUDE_SESSION_ID", tc.claude)
+			t.Setenv("HEAVY_PARENT_SESSIONS", tc.inherited)
+			env := LaunchEnvironment(os.Environ(), t.TempDir())
+			cmd := exec.Command(path, "receive")
+			cmd.Env = env
+			data, err := cmd.Output()
+			if err != nil || string(data) != tc.want {
+				t.Fatalf("received %q, %v; want %q", data, err, tc.want)
+			}
+			// The target keeps its own identity: lineage adds, never replaces.
+			for key, value := range map[string]string{"CODEX_THREAD_ID": tc.codex, "CLAUDE_CODE_SESSION_ID": tc.claudeCode, "HEAVY_SESSION": tc.heavy} {
+				found := false
+				for _, entry := range env {
+					found = found || entry == key+"="+value
+				}
+				if !found {
+					t.Fatalf("%s=%q not kept in %v", key, value, env)
+				}
 			}
 		})
 	}

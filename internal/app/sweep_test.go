@@ -119,3 +119,63 @@ func TestProcessLauncherExportsHeavyLineage(t *testing.T) {
 		t.Fatal("worker did not receive lineage")
 	}
 }
+
+// A launch from a Claude session with no heavy client on PATH (the whoami probe
+// cannot run) still hands the worker, and so the target, its lineage. The async
+// path, a resume and a blocking launch all start the worker the same way.
+func TestServiceLaunchPathsCarryClaudeLineage(t *testing.T) {
+	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HEAVY_SESSION", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CLAUDE_SESSION_ID", "")
+	lineage := func(env []string) string {
+		value := ""
+		for _, entry := range env {
+			if v, ok := strings.CutPrefix(entry, "HEAVY_PARENT_SESSIONS="); ok {
+				value = v
+			}
+		}
+		return value
+	}
+	for _, tc := range []struct{ name, session, inherited, want string }{
+		{"claude session", "launcher", "", "launcher"},
+		{"extends lineage", "launcher", "root", "root:launcher"},
+		{"control: no session", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_SESSION_ID", tc.session)
+			t.Setenv("HEAVY_PARENT_SESSIONS", tc.inherited)
+			var cmds []*exec.Cmd
+			launcher := ProcessLauncher{command: func(string, ...string) *exec.Cmd {
+				cmd := exec.Command(os.Args[0], "-test.run=^$")
+				cmds = append(cmds, cmd)
+				return cmd
+			}}
+			service := NewService(Options{Launcher: launcher, BlockingLauncher: launcher, Executable: func() (string, error) { return "unused", nil }})
+			cwd := t.TempDir()
+			fresh := input.Delegation{CWD: cwd, Agent: "codex", TaskText: "work"}
+			resume := input.Delegation{CWD: cwd, Agent: "codex", Model: "luna", Resume: "earlier-session", TaskText: "more"}
+			if _, err := service.Launch(context.Background(), fresh); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.Launch(context.Background(), resume); err != nil {
+				t.Fatal(err)
+			}
+			_, worker, err := service.LaunchBlocking(context.Background(), input.Delegation{CWD: t.TempDir(), Agent: "codex", TaskText: "blocking"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker.Wait()
+			if len(cmds) != 3 {
+				t.Fatalf("started %d workers", len(cmds))
+			}
+			for i, cmd := range cmds {
+				// An empty inherited value is the same as none for heavy.
+				if got := lineage(cmd.Env); got != tc.want {
+					t.Fatalf("worker %d received lineage %q, want %q", i, got, tc.want)
+				}
+			}
+		})
+	}
+}

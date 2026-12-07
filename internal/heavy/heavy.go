@@ -64,11 +64,14 @@ func LaunchEnvironment(env []string, cwd string) []string {
 			owner = strings.TrimSpace(string(data))
 		}
 	}
-	if owner == "" {
-		owner = get("HEAVY_SESSION")
-	}
-	if owner == "" {
-		owner = get("CODEX_THREAD_ID")
+	// The heavy client's own owner order. Current clients do not list their
+	// management commands in --help, so the probe above finds no whoami and
+	// this order is what names a launching Claude session.
+	for _, key := range []string{"HEAVY_SESSION", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"} {
+		if owner != "" {
+			break
+		}
+		owner = get(key)
 	}
 	if owner == "" {
 		return env
