@@ -43,6 +43,28 @@ func resumeOptions(delegation input.Delegation, previous []jobs.Job) (input.Dele
 	return delegation, "", nil
 }
 
+// movedFolderNote tells a resumed conversation that its working folder moved.
+// A resumed session can keep its tools' working directory at the folder its
+// last job ran in (Antigravity does, even though session/resume names the new
+// one), and that folder is often a removed worktree; the note says where the
+// conversation now works.
+func movedFolderNote(delegation input.Delegation, previous []jobs.Job) string {
+	if delegation.Resume == "" || len(previous) == 0 {
+		return ""
+	}
+	latest := previous[0]
+	for _, job := range previous[1:] {
+		if job.CreatedAt.After(latest.CreatedAt) || job.CreatedAt.Equal(latest.CreatedAt) && job.ID > latest.ID {
+			latest = job
+		}
+	}
+	if latest.CWD == "" || sameJobDirectory(latest.CWD, delegation.CWD) {
+		return ""
+	}
+	return fmt.Sprintf("Your working folder is now %s. This conversation last worked in %s, which may no longer exist: run every tool and shell command in %s, changing into it first.\n\n",
+		delegation.CWD, latest.CWD, delegation.CWD)
+}
+
 // protectSession prevents lost/interleaved work from two agents writing the
 // same session. A terminal job or a recorded process that has exited is harmless.
 // --allow-concurrent-session is the explicit escape hatch.

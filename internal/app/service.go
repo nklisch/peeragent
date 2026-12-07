@@ -182,6 +182,7 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	if delegation.Resume != "" && delegation.Agent == string(agent.GeminiID) {
 		delegation.ResumeAccount = sessionAccount(previous)
 	}
+	delegation.TaskText = movedFolderNote(delegation, previous) + delegation.TaskText
 	store := jobs.NewStore(delegation.CWD)
 	job, err := store.Create(delegation.CWD, execSpecFromDelegation(delegation), delegation.TaskText)
 	if err != nil {

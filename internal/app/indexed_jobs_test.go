@@ -175,3 +175,55 @@ func TestLiveMetadataWinsAndCorruptionIsNotMasked(t *testing.T) {
 		t.Fatalf("corrupt local metadata was hidden: %#v %v", rows, err)
 	}
 }
+
+// A conversation resumed in another folder is told where it now works; one
+// resumed in its own folder is told nothing.
+func TestResumeInAnotherFolderSaysWhereItNowWorks(t *testing.T) {
+	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
+	old, replacement := t.TempDir(), t.TempDir()
+	launcher := &fakeLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	started, err := service.Launch(context.Background(), normalizedDelegation(t, input.Delegation{Agent: "gemini", CWD: old, TaskText: "work", Model: "neon"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := jobs.NewStore(old)
+	if err := RecordJobProgress(store, started.Metadata.JobID, executil.Progress{Event: "thread.started", AgentSession: "moving-session"}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.Load(started.Metadata.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishJob(store, first, result.Result{Status: result.StatusSuccess, Summary: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(old); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		cwd  string
+		note bool
+	}{{replacement, true}, {replacement, false}} {
+		_, err := service.Launch(context.Background(), normalizedDelegation(t, input.Delegation{Agent: "gemini", CWD: tc.cwd, TaskText: "continue", Resume: "moving-session"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompt, err := jobs.NewStore(tc.cwd).ReadPrompt(launcher.job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The second resume runs where the first one did: nothing moved.
+		said := strings.HasPrefix(prompt, "Your working folder is now "+tc.cwd+". This conversation last worked in "+old)
+		if said != tc.note || !strings.HasSuffix(prompt, "continue") {
+			t.Fatalf("note %v: %q", tc.note, prompt)
+		}
+		finished, err := jobs.NewStore(tc.cwd).Load(launcher.job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishJob(jobs.NewStore(tc.cwd), finished, result.Result{Status: result.StatusSuccess, Summary: "done"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
