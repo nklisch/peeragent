@@ -402,7 +402,10 @@ indexed job last known running is still running only while its recorded worker
 is proven alive, and `--wait` keeps waiting on it; one whose worker is gone or
 was never recorded ended with its folder, and `--wait` and `--result` report
 that no result was kept, with exit `6`. To resume in a replacement worktree, pass its existing
-path with `--cwd`; saved model and effort still apply. Indexed-only records are
+path with `--cwd`; saved model and effort still apply. A resume whose folder
+differs from the session's latest job's folder opens its prompt by naming the
+new working folder and the old one, since a resumed session can keep its tools
+in the folder it last worked in. Indexed-only records are
 excluded from live-writer checks and old-mailbox carryover, so reads and resume
 do not recreate removed worktrees. Corrupt or unreadable local state is still
 an error for one job's reads, and a listing's `read_error` for its row; the

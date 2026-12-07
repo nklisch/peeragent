@@ -98,7 +98,8 @@ ZAI provider and retry.
   opening `ended: its worktree was removed; its result was not kept`.
 - Resume retains the saved agent, model and effort from the most recent
   peeragent job for that session; supply `--cwd <replacement-worktree>` when
-  the original directory was removed. If no prior job record is found, a
+  the original directory was removed. The resumed prompt then opens by naming
+  the new working folder and the old one. If no prior job record is found, a
   resume that does not name both `--agent` and `--model` is refused with exit
   2 and no job; one that names both runs, and an omitted effort falls back to
   the current default with `metadata.resume_warning`.

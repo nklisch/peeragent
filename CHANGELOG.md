@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.19.5
+
+### Fixed
+- A job that finishes after its worktree was removed (a builder that removes its own worktree at the end of its task)
+  keeps its final result: progress after the removal no longer ends the run, nothing recreates the removed folder, and
+  the result goes to the per-user index and archive. `--wait`, `--result` and `--status` return its real result, final
+  message and exit code. Before, a waiter got `running` with exit 0 and no final message.
+- While a job's folder is gone, `--wait` keeps waiting as long as its recorded worker is alive. A job that ended with
+  its folder and kept no result (an older build's job, or a worker killed after the removal) reads `interrupted`, stop
+  reason `worktree_removed`, summary `ended: its worktree was removed; its result was not kept`, and `--wait`,
+  `--wait-any` and `--result` exit `6`. `--status` still exits `0`.
+- A conversation resumed with `--cwd` in another folder is told in its prompt where it now works and where it last
+  worked. A resumed Antigravity session kept its tools in the earlier, often removed, worktree.
+
 ## v0.19.4
 
 ### Changed
