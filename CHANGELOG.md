@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.19.8
+
+### Fixed
+- A Codex job that removes its own worktree, with the job store inside that worktree, keeps its result. A progress
+  event racing the removal could find the record's folder half removed or made again by a lock, read it as present,
+  and fail the run on the missing `job.json`; a job's record now counts as removed whenever its `job.json` is gone.
+- On Windows, reading a job's `job.json`, `result.json`, index entry or archived result retries briefly while another
+  process replaces the file, instead of failing with "being used by another process".
+
 ## v0.19.7
 
 ### Fixed
