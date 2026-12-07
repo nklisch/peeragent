@@ -78,7 +78,7 @@ func TestAnUnreadableJobIsOneRowOfTheListing(t *testing.T) {
 	if row := rows[hidden]; row.Status != result.StatusSuccess || !row.IndexedOnly || !strings.Contains(row.ReadError, "permission denied") {
 		t.Fatalf("indexed job in a closed folder: %#v", row)
 	}
-	if text := result.FormatJobStatuses(records); !strings.Contains(text, "could not read: mailbox") {
+	if text := result.FormatJobStatuses(records); !strings.Contains(text, "could not read: mailbox") || !strings.Contains(text, "folder "+closed) {
 		t.Fatalf("text list hid the unreadable mailbox:\n%s", text)
 	}
 }

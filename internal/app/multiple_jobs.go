@@ -97,10 +97,22 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 		}
 		return result.JobStatus{}, false, fmt.Errorf("load async job %q: %w", req.JobID, err)
 	}
-	job, err = reconcileWorker(jobs.NewStore(req.CWD), job)
-	if err != nil {
-		return result.JobStatus{}, false, err
+	// Once job.json is read, the row is the job's own: a later read that
+	// fails in a listing leaves the row, saying what could not be read.
+	record := baseJobStatus(req, job)
+	stop := func(what string, err error) (result.JobStatus, bool, error) {
+		if !skipMissing || ctx.Err() != nil {
+			return result.JobStatus{}, false, fmt.Errorf("read job %s %s: %w", job.ID, what, err)
+		}
+		record.ReadError = fmt.Sprintf("%s: %v", what, err)
+		return record, true, nil
 	}
+	reconciled, err := reconcileWorker(jobs.NewStore(req.CWD), job)
+	if err != nil {
+		return stop("worker", err)
+	}
+	job = reconciled
+	record = baseJobStatus(req, job)
 	head, known := heads[req.CWD]
 	if !known {
 		out, err := exec.CommandContext(ctx, "git", "-C", req.CWD, "rev-parse", "--verify", "HEAD").Output()
@@ -109,25 +121,26 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 		}
 		heads[req.CWD] = head
 	}
+	record.HeadCommit = head
 	progress, err := jobs.ReadProgress(job.LogPath)
 	if err != nil {
-		return result.JobStatus{}, false, fmt.Errorf("read job %s progress: %w", job.ID, err)
+		return stop("progress", err)
 	}
-	summary, failure, failureReason := "", "", ""
+	record.LastEventAt, record.LastMessage = progress.At, progress.LastMessage
 	poolStop := false
-	var finishedAt *time.Time
 	if jobs.IsTerminalStatus(job.Status) {
-		finishedAt = &job.UpdatedAt
+		finishedAt := job.UpdatedAt
+		record.FinishedAt = &finishedAt
 		stored, exists, err := readStoredResult(job.ResultPath)
 		if err != nil {
-			return result.JobStatus{}, false, err
+			return stop("result", err)
 		}
 		if exists {
-			failure, summary = stored.Failure, stored.Summary
-			failureReason = stored.FailureReason
+			record.Failure, record.Summary = stored.Failure, stored.Summary
+			record.FailureReason = stored.FailureReason
 			poolStop = stored.Metadata.UsageScope != ""
 			if stored.Metadata.FinishedAt != nil {
-				finishedAt = stored.Metadata.FinishedAt
+				record.FinishedAt = stored.Metadata.FinishedAt
 			}
 		}
 	}
@@ -135,45 +148,33 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 	case poolStop:
 		// An account pool's stop keeps its own words.
 	case job.Status == jobs.StatusCapacity:
-		summary = result.CapacitySummary(job.Spec.Agent, job.Session())
+		record.Summary = result.CapacitySummary(job.Spec.Agent, job.Session())
 	case job.Status == jobs.StatusOutputLimit:
-		summary = result.OutputLimitSummary(job.Spec.Agent, job.Session())
+		record.Summary = result.OutputLimitSummary(job.Spec.Agent, job.Session())
 	case job.Status == jobs.StatusAuthRequired || job.Status == jobs.StatusInterrupted:
-		summary = result.RecoverySummary(job.Spec.Agent, ResultStatusFromJob(string(job.Status)), job.Session())
+		record.Summary = result.RecoverySummary(job.Spec.Agent, ResultStatusFromJob(string(job.Status)), job.Session())
 	}
-	record := result.JobStatus{
-		LookupWarning: req.LookupWarning,
-		FinishedAt:    finishedAt,
-		IndexWarning:  job.IndexWarning,
-		Failure:       failure,
-		FailureReason: failureReason,
-		Version:       version.Version, Agent: job.Spec.Agent,
-		KeepTerminalEnv: job.Spec.KeepTerminalEnv,
-		LastEventAt:     progress.At, LastMessage: progress.LastMessage, Summary: summary,
-		JobID: job.ID, CWD: req.CWD, Status: ResultStatusFromJob(string(job.Status)),
-		Model: job.Spec.Model, Effort: job.Spec.Effort, AgentSession: job.Session(),
-		StartedAt: job.CreatedAt, CapacityBackoff: !jobs.IsTerminalStatus(job.Status) && job.CapacityBackoffUntil != nil && time.Now().Before(*job.CapacityBackoffUntil),
-		HeadCommit: head, FinalReceived: job.FinalReceived && !jobs.IsTerminalStatus(job.Status),
-	}
-	// The job itself was read: a mailbox that cannot be read leaves its row,
-	// saying so, rather than the whole listing.
 	mailbox, err := jobs.MailboxSnapshot(ctx, jobs.NewStore(req.CWD), job.ID)
 	if err != nil {
-		if !skipMissing || ctx.Err() != nil {
-			return result.JobStatus{}, false, fmt.Errorf("read job %s mailbox: %w", job.ID, err)
-		}
-		record.ReadError = fmt.Sprintf("mailbox: %v", err)
-		return record, true, nil
+		return stop("mailbox", err)
 	}
 	support, err := jobs.NewStore(req.CWD).MessagingSupport(job, mailbox)
 	if err != nil {
-		if !skipMissing || ctx.Err() != nil {
-			return result.JobStatus{}, false, err
-		}
-		record.ReadError = fmt.Sprintf("messaging: %v", err)
-		return record, true, nil
+		return stop("messaging", err)
 	}
 	record.MessageStats = mailbox.Stats()
 	record.MessagingEnabled, record.MessagingSource, record.MessagingWarning = support.Enabled, support.Source, support.Warning
 	return record, true, nil
+}
+
+// baseJobStatus is the row job.json alone gives.
+func baseJobStatus(req JobRequest, job jobs.Job) result.JobStatus {
+	return result.JobStatus{
+		LookupWarning: req.LookupWarning, IndexWarning: job.IndexWarning,
+		Version: version.Version, Agent: job.Spec.Agent, KeepTerminalEnv: job.Spec.KeepTerminalEnv,
+		JobID: job.ID, CWD: req.CWD, Status: ResultStatusFromJob(string(job.Status)),
+		Model: job.Spec.Model, Effort: job.Spec.Effort, AgentSession: job.Session(), StartedAt: job.CreatedAt,
+		CapacityBackoff: !jobs.IsTerminalStatus(job.Status) && job.CapacityBackoffUntil != nil && time.Now().Before(*job.CapacityBackoffUntil),
+		FinalReceived:   job.FinalReceived && !jobs.IsTerminalStatus(job.Status),
+	}
 }

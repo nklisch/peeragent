@@ -31,8 +31,9 @@ func fakeAgyEnvironment(t *testing.T, script fakeagy.Script) (string, string) {
 	if err := os.WriteFile(filepath.Join(cwd, "bin", name), content, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Windows refuses Gemini jobs unless told otherwise; the fake agy is
-	// stopped by its job, so the override is safe here.
+	// Windows refuses Gemini jobs unless told otherwise. The override is safe
+	// for jobs that end on their own; a test that cancels a job needs its
+	// process group and is built on Unix only.
 	t.Setenv("PEERAGENT_GEMINI_ON_WINDOWS", "1")
 	return cwd, fakeagy.Use(t, cwd, script)
 }
@@ -246,61 +247,6 @@ func TestGeminiResumeUsesSessionResumeThenLoad(t *testing.T) {
 	}
 }
 
-func TestGeminiCancelReachesSessionCancel(t *testing.T) {
-	// A command the agent started holds agy's output; it ends with the job.
-	cwd, record := fakeAgyEnvironment(t, fakeagy.Script{HoldPrompt: true, Child: true, ChildHoldsOutput: true, Updates: []map[string]any{fakeagy.Text("Starting."), fakeagy.Tool("Run tests")}})
-	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "--model", "neon", "work")
-	id := launched.Metadata.JobID
-	store := jobs.NewStore(cwd)
-	job, err := store.Load(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The session and the running tool reach --status while the turn runs.
-	observed := waitForObservation(t, cwd, id, "--status", func(res result.Result) bool {
-		progress, _ := jobs.ReadProgress(job.LogPath)
-		return res.Metadata.AgentSession == "acp-session-1" && progress.Event == "tool:Run tests"
-	})
-	if observed.Status != result.StatusRunning || observed.Metadata.LastMessage != "Starting." {
-		t.Fatalf("status while running: %#v", observed)
-	}
-	cliResultTell(t, cwd, id, "a reply for the running job")
-	cancelled := cliResult(t, cwd, "--cancel", id)
-	if cancelled.Status != result.StatusCancelled {
-		t.Fatalf("cancel: %#v", cancelled)
-	}
-	entries := fakeagy.Read(t, record)
-	if got := sent(t, entries, "session/cancel")["sessionId"]; got != "acp-session-1" {
-		t.Fatalf("session/cancel for %v", got)
-	}
-	if entries[0].JobID != id {
-		t.Fatalf("agy ran without its job identity: %q", entries[0].JobID)
-	}
-	assertAgentGone(t, entries[0].PID)
-	for _, entry := range entries {
-		if entry.ChildPID != 0 {
-			assertAgentGone(t, entry.ChildPID)
-		}
-	}
-
-	// The reply nobody read reaches the session's next prompt.
-	fakeagy.Use(t, cwd, fakeagy.Script{Reply: "resumed"})
-	resumed := geminiJob(t, cwd, "--resume", "acp-session-1", "carry on")
-	if resumed.Status != result.StatusSuccess || finalMessage(resumed) != "resumed" {
-		t.Fatalf("resume after cancel: status=%s final=%q", resumed.Status, finalMessage(resumed))
-	}
-	entries = fakeagy.Read(t, record)
-	var prompt []byte
-	for _, entry := range entries {
-		if entry.Method == "session/prompt" {
-			prompt = entry.Params
-		}
-	}
-	if !strings.Contains(string(prompt), "a reply for the running job") || !strings.Contains(string(prompt), "carry on") {
-		t.Fatalf("resumed prompt %s", prompt)
-	}
-}
-
 func TestGeminiResultsKeepAccountDataOut(t *testing.T) {
 	const (
 		address   = "marker.account@example.com"
@@ -350,38 +296,5 @@ func TestGeminiOutputLimitResumesUnderGemini(t *testing.T) {
 	res := geminiJob(t, cwd, "work")
 	if res.Status != result.StatusOutputLimit || !strings.Contains(res.Summary, "peeragent --agent gemini --resume acp-session-1") || strings.Contains(res.Summary, "Codex") {
 		t.Fatalf("status=%s summary=%q", res.Status, res.Summary)
-	}
-}
-
-// A resumed prompt agy refused never reached the agent: the replies it
-// carried stay unread for the next one.
-func TestGeminiRefusedResumeKeepsUnreadReplies(t *testing.T) {
-	cwd, record := fakeAgyEnvironment(t, fakeagy.Script{HoldPrompt: true, Updates: []map[string]any{fakeagy.Text("Starting.")}})
-	launched := cliResult(t, cwd, "--async", "--agent", "gemini", "--model", "neon", "work")
-	id := launched.Metadata.JobID
-	waitForObservation(t, cwd, id, "--status", func(res result.Result) bool { return res.Metadata.AgentSession == "acp-session-1" })
-	cliResultTell(t, cwd, id, "a reply nobody has read")
-	if cancelled := cliResult(t, cwd, "--cancel", id); cancelled.Status != result.StatusCancelled {
-		t.Fatalf("cancel: %#v", cancelled)
-	}
-
-	fakeagy.Use(t, cwd, fakeagy.Script{PromptError: &fakeagy.RPCError{Code: -32602, Message: "Invalid params"}})
-	refused := geminiJob(t, cwd, "--resume", "acp-session-1", "carry on")
-	if refused.Status == result.StatusSuccess {
-		t.Fatalf("refused prompt: %#v", refused)
-	}
-	fakeagy.Use(t, cwd, fakeagy.Script{Reply: "resumed"})
-	resumed := geminiJob(t, cwd, "--resume", "acp-session-1", "carry on")
-	if resumed.Status != result.StatusSuccess {
-		t.Fatalf("resume: status=%s summary=%q", resumed.Status, resumed.Summary)
-	}
-	var prompt []byte
-	for _, entry := range fakeagy.Read(t, record) {
-		if entry.Method == "session/prompt" {
-			prompt = entry.Params
-		}
-	}
-	if !strings.Contains(string(prompt), "a reply nobody has read") {
-		t.Fatalf("the reply was lost: %s", prompt)
 	}
 }

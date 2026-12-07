@@ -50,6 +50,13 @@ func FormatJobStatuses(records []JobStatus) string {
 	fmt.Fprintln(w, "JOB\tSTATUS\tAGENT\tMODEL\tEFFORT\tAGENT_SESSION\tSTARTED\tFINISHED\tCAPACITY_BACKOFF\tHEAD\tLAST_EVENT\tLAST_MESSAGE\tINBOX_UNREAD\tOLDEST_UNREAD\tMESSAGING\tOUTBOX_SENT\tLAST_MESSAGE_AT\tNOTE")
 	for _, r := range records {
 		note := r.Summary
+		// A folder whose jobs could not be listed has no job: name the folder.
+		if r.JobID == "" && r.CWD != "" {
+			if note != "" {
+				note += "; "
+			}
+			note += "folder " + r.CWD
+		}
 		if r.ReadError != "" {
 			if note != "" {
 				note += "; "
@@ -60,7 +67,10 @@ func FormatJobStatuses(records []JobStatus) string {
 			note += "; " + r.LookupWarning
 		}
 		if r.FinalReceived {
-			note = "final message received, process still alive"
+			if note != "" {
+				note += "; "
+			}
+			note += "final message received, process still alive"
 		}
 		if r.IndexWarning != "" {
 			if note != "" {
@@ -104,7 +114,14 @@ func FormatJobStatuses(records []JobStatus) string {
 		if r.FinishedAt != nil {
 			finished = r.FinishedAt.UTC().Format(time.RFC3339)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\t%s\t%d\t%s\t%t\t%d\t%s\t%s\n", r.JobID, r.Status, r.Agent, r.Model, r.Effort, r.AgentSession, r.StartedAt.UTC().Format(time.RFC3339), finished, r.CapacityBackoff, r.HeadCommit, lastEvent, r.LastMessage, r.InboxUnread, oldestUnreadAge(r.MessageStats), r.MessagingEnabled, r.OutboxSent, lastMessage, note)
+		id, started := r.JobID, "-"
+		if id == "" {
+			id = "-"
+		}
+		if !r.StartedAt.IsZero() {
+			started = r.StartedAt.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\t%s\t%s\t%s\t%d\t%s\t%t\t%d\t%s\t%s\n", id, r.Status, r.Agent, r.Model, r.Effort, r.AgentSession, started, finished, r.CapacityBackoff, r.HeadCommit, lastEvent, r.LastMessage, r.InboxUnread, oldestUnreadAge(r.MessageStats), r.MessagingEnabled, r.OutboxSent, lastMessage, note)
 	}
 	_ = w.Flush()
 	return out.String()

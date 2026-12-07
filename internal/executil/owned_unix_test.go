@@ -71,3 +71,27 @@ func TestExitObservationLeavesLeaderWaitable(t *testing.T) {
 		t.Fatalf("exit observation reaped the leader: %v", err)
 	}
 }
+
+// EPERM means nothing was left to stop only on Darwin, and only once the
+// leader's exit has been seen; a forced stop before then reports it.
+func TestOnlyAnExitedDarwinGroupTurnsEPERMIntoNothingToStop(t *testing.T) {
+	for _, c := range []struct {
+		goos   string
+		exited bool
+		err    error
+		want   bool
+	}{
+		{"darwin", true, syscall.EPERM, true},
+		{"darwin", false, syscall.EPERM, false},
+		{"linux", true, syscall.EPERM, false},
+		{"darwin", true, syscall.EINVAL, false},
+	} {
+		if got := signalFoundNothing(c.goos, c.exited, c.err); got != c.want {
+			t.Errorf("%s exited=%t %v: %t, want %t", c.goos, c.exited, c.err, got, c.want)
+		}
+	}
+	group := &ownedGroup{pid: 12345, signal: func(int, syscall.Signal) error { return syscall.EPERM }}
+	if err := group.stop(); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("a refused stop before exit: %v", err)
+	}
+}

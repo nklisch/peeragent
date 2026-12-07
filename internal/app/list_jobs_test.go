@@ -36,3 +36,29 @@ func TestListJobsSkipsAbsentButReportsCorruptMetadata(t *testing.T) {
 		t.Fatalf("corrupt metadata hidden: %#v %v", records, err)
 	}
 }
+
+// A job whose job.json was read keeps its own row when a later read fails.
+func TestAListedJobKeepsItsOwnFieldsWhenItsResultIsUnreadable(t *testing.T) {
+	cwd := t.TempDir()
+	store := jobs.NewStore(cwd)
+	spec := testJobSpec()
+	spec.Model = "gpt-6-astra"
+	job, err := store.Create(cwd, spec, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishJob(store, job, result.Result{Status: result.StatusSuccess, Summary: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(job.ResultPath, []byte("malformed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	records, err := NewService(Options{}).ListJobs(context.Background(), cwd, false)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("listing: %#v %v", records, err)
+	}
+	row := records[0]
+	if row.JobID != job.ID || row.Status != result.StatusSuccess || row.Model != "gpt-6-astra" || row.StartedAt.IsZero() || row.IndexedOnly || !strings.HasPrefix(row.ReadError, "result: ") {
+		t.Fatalf("row: %#v", row)
+	}
+}

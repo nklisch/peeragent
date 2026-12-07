@@ -89,3 +89,19 @@ func TestSpendIsReadFromTheAccountsOwnStoresPerQuotaGroup(t *testing.T) {
 		t.Fatalf("empty folder %v %v", none, err)
 	}
 }
+
+// A store's address keeps its authority empty for every path form: a drive
+// path, a UNC share and a Unix path.
+func TestAStoreAddressNamesItsPathWithoutAnAuthority(t *testing.T) {
+	const query = "?mode=ro&_pragma=busy_timeout(100)&_pragma=query_only(1)"
+	for path, want := range map[string]string{
+		"C:/Users/a b/x.db":   "file:///C:/Users/a%20b/x.db",
+		"//server/share/x.db": "file:////server/share/x.db",
+		"/home/a/x.db":        "file:///home/a/x.db",
+	} {
+		got := readOnlyStoreURI(path)
+		if got != want+query {
+			t.Errorf("%s: %s, want %s", path, got, want)
+		}
+	}
+}

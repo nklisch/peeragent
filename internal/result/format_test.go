@@ -55,3 +55,24 @@ func TestTextResultIncludesMessagePointer(t *testing.T) {
 		}
 	}
 }
+
+// A listing row keeps every note: a received final message adds to what
+// could not be read, and a row with no job or start time prints "-" there.
+func TestAJobListingRowKeepsEveryNote(t *testing.T) {
+	text := FormatJobStatuses([]JobStatus{
+		{JobID: "20260101T000000Z-00000000", Status: StatusRunning, Summary: "working", ReadError: "mailbox: permission denied", FinalReceived: true},
+		{CWD: "/some/folder", Status: StatusUnreadable, ReadError: "list jobs: permission denied"},
+	})
+	for _, want := range []string{"working; could not read: mailbox: permission denied; final message received", "folder /some/folder; could not read: list jobs"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "0001-01-01") {
+		t.Fatalf("a zero start time printed:\n%s", text)
+	}
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if fields := strings.Fields(lines[2]); fields[0] != "-" || fields[1] != string(StatusUnreadable) {
+		t.Fatalf("folder row: %q", lines[2])
+	}
+}

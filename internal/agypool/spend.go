@@ -173,13 +173,11 @@ func (r *SpendReader) store(path string) (storeData, error) {
 // that is not a conversation store (agy's conversation_summaries.db index)
 // gives no candidates.
 func readStore(path string, modified time.Time) (storeData, error) {
-	// SQLite reads a Windows drive path as file:///C:/...; without the
-	// leading slash, the drive letter would be the URI's authority.
-	slashed := filepath.ToSlash(path)
-	if !strings.HasPrefix(slashed, "/") {
-		slashed = "/" + slashed
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return storeData{}, err
 	}
-	dsn := (&url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=ro&_pragma=busy_timeout(100)&_pragma=query_only(1)"}).String()
+	dsn := readOnlyStoreURI(filepath.ToSlash(abs))
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return storeData{}, err
@@ -763,4 +761,17 @@ func AccountSpend(records []SpendRecord, st AccountState, now time.Time) []Group
 		out = append(out, spend)
 	}
 	return out
+}
+
+// readOnlyStoreURI is the SQLite address that opens an absolute,
+// slash-separated path read-only. The authority stays empty: SQLite as built
+// here refuses any other (no SQLITE_ALLOW_URI_AUTHORITY). A Windows drive path
+// becomes file:///C:/..., which SQLite opens as C:/...; a UNC path
+// (//server/share/...) becomes file:////server/share/..., whose path SQLite
+// keeps as //server/share/..., which Windows opens as the share.
+func readOnlyStoreURI(slashed string) string {
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return (&url.URL{Scheme: "file", Path: slashed, RawQuery: "mode=ro&_pragma=busy_timeout(100)&_pragma=query_only(1)"}).String()
 }
