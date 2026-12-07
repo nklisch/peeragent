@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.19.6
+
+### Fixed
+- A job launched from a Claude Code session now carries that session in `HEAVY_PARENT_SESSIONS`, so the session can
+  manage (cancel, wait on) the heavy jobs the peer submits. The current heavy client's `--help` lists no subcommands,
+  so the `heavy whoami` probe never ran, and the fallback read only `HEAVY_SESSION` and `CODEX_THREAD_ID`. The
+  fallback now follows the heavy client's order: `HEAVY_SESSION`, `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`,
+  `CLAUDE_SESSION_ID`. An inherited lineage is extended, and the target's own session variables are unchanged.
+
 ## v0.19.5
 
 ### Fixed

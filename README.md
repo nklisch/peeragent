@@ -561,10 +561,12 @@ after the agent message. See [messaging details](docs/MESSAGING.md).
 
 ## Heavy integration
 
-When the optional `heavy` client is installed, delegated workers inherit
-`HEAVY_PARENT_SESSIONS`: the existing colon-separated lineage plus the launcher's
-owner from `heavy whoami`, falling back to `HEAVY_SESSION`, then `CODEX_THREAD_ID`.
-This lets heavyd authorize ancestor sessions to manage delegated heavy work.
+Delegated workers inherit `HEAVY_PARENT_SESSIONS`: the existing colon-separated
+lineage plus the launcher's owner from `heavy whoami` when the client lists that
+command, else the first of `HEAVY_SESSION`, `CODEX_THREAD_ID`,
+`CLAUDE_CODE_SESSION_ID` and `CLAUDE_SESSION_ID`, the heavy client's own order.
+The target keeps its own session variables. This lets heavyd authorize ancestor
+sessions to manage delegated heavy work.
 
 At handback, peeragent records queued or running heavy work in `pending_heavy_steps`
 (`job`, `state`, `command`) and warns in text output. Ownership matches process ancestry
