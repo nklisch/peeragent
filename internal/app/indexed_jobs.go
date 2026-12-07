@@ -2,7 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"strings"
 	"time"
 
@@ -165,13 +168,41 @@ func indexedJobStatus(entry jobs.IndexedJob) result.JobStatus {
 }
 
 // Missing worktrees have no local terminal writer. Retained worker identity can
-// still distinguish a live job from a process lost since the last snapshot.
+// still distinguish a live job from a process lost since the last snapshot. A
+// running job whose folder is gone and whose worker no record proves alive has
+// ended with its worktree: removing a worktree removes its job records, and the
+// index is all that remains.
 func reconcileIndexedWorker(entry jobs.IndexedJob) jobs.IndexedJob {
-	if entry.Status == jobs.StatusRunning && entry.Worker != nil && entry.Worker.Gone() {
-		entry.Status = jobs.StatusInterrupted
-		entry.Summary = result.RecoverySummary(entry.Agent, result.StatusInterrupted, entry.AgentSession)
-		entry.ExitCode = 1
-		entry.StopReason = "worker_interrupted"
+	if entry.Status != jobs.StatusRunning {
+		return entry
 	}
+	workerGone := entry.Worker != nil && entry.Worker.Gone()
+	removed := worktreeRemoved(entry.CWD)
+	if !workerGone && !(removed && entry.Worker == nil) {
+		return entry
+	}
+	entry.Status = jobs.StatusInterrupted
+	entry.ExitCode = 1
+	if removed {
+		entry.StopReason = "worktree_removed"
+		entry.StopMessage = "the job's worktree was removed, and its job record with it"
+		entry.Summary = "stopped: worktree removed; " + entry.StopMessage
+		if entry.AgentSession != "" {
+			entry.Summary += "; resumable with --resume " + entry.AgentSession + " --cwd DIR"
+		}
+		return entry
+	}
+	entry.Summary = result.RecoverySummary(entry.Agent, result.StatusInterrupted, entry.AgentSession)
+	entry.StopReason = "worker_interrupted"
 	return entry
+}
+
+// worktreeRemoved says a job's folder no longer exists. Any other answer,
+// including one that cannot be read, leaves the job as its index says.
+func worktreeRemoved(cwd string) bool {
+	if cwd == "" {
+		return false
+	}
+	_, err := os.Stat(cwd)
+	return errors.Is(err, fs.ErrNotExist)
 }

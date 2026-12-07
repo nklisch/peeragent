@@ -53,7 +53,16 @@ func TestIndexedMetadataSurvivesRemovedWorktreeWithoutArchive(t *testing.T) {
 				t.Fatalf("list: %#v %v", records, err)
 			}
 			row := records[0]
-			if row.JobID != id || row.Agent != "codex" || row.Model != "gpt-6.2-astra" || row.Effort != "xhigh" || row.AgentSession != "saved-conversation" || row.CWD != cwd || row.Status != status || !row.IndexedOnly || !row.StartedAt.Equal(original.CreatedAt) || row.IndexWarning != jobs.IndexedOnlyWarning {
+			// A job left running when its worktree went, with no worker to
+			// prove it alive, ended with the worktree.
+			want := status
+			if status == result.StatusRunning {
+				want = result.StatusInterrupted
+				if !strings.Contains(row.Summary, "worktree removed") {
+					t.Fatalf("removed worktree unsaid: %q", row.Summary)
+				}
+			}
+			if row.JobID != id || row.Agent != "codex" || row.Model != "gpt-6.2-astra" || row.Effort != "xhigh" || row.AgentSession != "saved-conversation" || row.CWD != cwd || row.Status != want || !row.IndexedOnly || !row.StartedAt.Equal(original.CreatedAt) || row.IndexWarning != jobs.IndexedOnlyWarning {
 				t.Fatalf("indexed row: %#v", row)
 			}
 			if (row.FinishedAt != nil) != (status != result.StatusRunning) {
@@ -67,7 +76,7 @@ func TestIndexedMetadataSurvivesRemovedWorktreeWithoutArchive(t *testing.T) {
 			}
 			for _, read := range []func(context.Context, JobRequest) (result.Result, error){service.JobResult, service.JobStatus} {
 				got, err := read(context.Background(), JobRequest{JobID: id})
-				if err != nil || got.Status != status || !got.Metadata.IndexedOnly || got.Metadata.AgentSession != row.AgentSession || got.Metadata.Model != row.Model || got.Metadata.Effort != row.Effort || got.Details != "" || got.FinalMessage != nil || got.Metadata.IndexWarning != jobs.IndexedOnlyWarning {
+				if err != nil || got.Status != want || !got.Metadata.IndexedOnly || got.Metadata.AgentSession != row.AgentSession || got.Metadata.Model != row.Model || got.Metadata.Effort != row.Effort || got.Details != "" || got.FinalMessage != nil || got.Metadata.IndexWarning != jobs.IndexedOnlyWarning {
 					t.Fatalf("read: %#v %v", got, err)
 				}
 			}
