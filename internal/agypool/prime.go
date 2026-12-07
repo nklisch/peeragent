@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -407,8 +408,11 @@ func (s Store) RunPrimeJob(ctx context.Context, exe, account, group string) erro
 	}
 	env := primeEnv(os.Environ(), s.Root)
 
+	// On Windows the job runs in the foreground, inside the Job Object
+	// runOwnedCLI holds: a detached worker started by --async would join
+	// that job and end with its launcher, and --cancel cannot reach a
+	// Windows worker anyway. A timeout then ends the whole tree at once.
 	launchArgs := []string{
-		"--async",
 		"--agent", "gemini",
 		"--account", account,
 		"--model", PrimeModel(group),
@@ -418,6 +422,9 @@ func (s Store) RunPrimeJob(ctx context.Context, exe, account, group string) erro
 		"--cwd", primeDir,
 		"--json",
 		"--", PrimePrompt,
+	}
+	if runtime.GOOS != "windows" {
+		launchArgs = append([]string{"--async"}, launchArgs...)
 	}
 	launchOut, launchErrOut, launchErr := runOwnedCLI(ctx, exe, launchArgs, primeDir, env)
 	if ctx.Err() != nil {
