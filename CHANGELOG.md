@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.19.4
+
+### Changed
+- A `--resume` with no `--agent` takes its agent from the session's earlier jobs (the per-user index and the jobs in
+  `--cwd`). One whose earlier job can't be found, and that doesn't name both `--agent` and `--model`, is refused at
+  launch (exit 2, no job started), listing the agent and model choices to resume it with; with both flags it runs as
+  asked. A session with earlier jobs under two agents is refused and asks for `--agent`. Before, such a resume ran
+  under Codex and a Gemini session failed in two seconds with "no rollout found for thread id".
+
 ## v0.19.3
 
 ### Fixed
