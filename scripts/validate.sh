@@ -12,7 +12,10 @@ step() {
 }
 
 step "go tests"
-go test ./...
+# cmd/peeragent runs its jobs as real processes, one test after another, and takes
+# about eight minutes on an idle machine; go test's default ten-minute limit per
+# package fails a release run on a busy workstation.
+go test -timeout 30m ./...
 
 step "build"
 scripts/build.sh
