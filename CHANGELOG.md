@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.19.9
+
+### Fixed
+- A live job is never ended, or recorded failed, because another process held its lock. A worker whose progress
+  record found the job's lock held past the five-second wait (the job's own `peeragent inbox`, stalled on a loaded
+  machine, was the holder) ended the target and recorded the job failed with `acquire job lock ...: timed out after
+  5s`. A progress event whose lock stays busy is now kept and recorded with the next event, and the records that keep
+  the job's result (its process ID, a resume's inbox, its capacity-retry state and its terminal result) wait until
+  the lock frees. Commands such as `tell`, `inbox` and `--status` keep the bounded wait.
+- A `--resume` that names neither `--full-access` nor `--sandbox` runs with the access mode of the session's most
+  recent job, as it already did with its model and effort. A resume of a full-access job ran sandboxed. The per-user
+  index records each job's access mode, so a resume in a replacement worktree keeps it too.
+
 ## v0.19.8
 
 ### Fixed
