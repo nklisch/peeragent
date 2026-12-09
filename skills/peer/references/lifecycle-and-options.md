@@ -96,8 +96,9 @@ ZAI provider and retry.
   whose worktree is gone while its recorded worker is alive; one that ended
   with no result kept exits `6` from `--wait` and `--result`, its summary
   opening `ended: its worktree was removed; its result was not kept`.
-- Resume retains the saved agent, model and effort from the most recent
-  peeragent job for that session; supply `--cwd <replacement-worktree>` when
+- Resume retains the saved agent, model, effort and access mode (`--full-access`
+  or the sandboxed default) from the most recent peeragent job for that
+  session, each unless overridden; supply `--cwd <replacement-worktree>` when
   the original directory was removed. The resumed prompt then opens by naming
   the new working folder and the old one. If no prior job record is found, a
   resume that does not name both `--agent` and `--model` is refused with exit

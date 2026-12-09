@@ -96,7 +96,7 @@ func importArchivedJobMetadata(known []jobs.IndexedJob) ([]jobs.IndexedJob, erro
 
 func indexedEntryFromResult(res result.Result) jobs.IndexedJob {
 	entry := jobs.IndexedJob{ID: res.Metadata.JobID, Agent: res.Metadata.Agent,
-		Model: res.Metadata.Model, Effort: res.Metadata.Effort, CWD: res.Metadata.CWD,
+		Model: res.Metadata.Model, Effort: res.Metadata.Effort, Access: res.Metadata.Access, CWD: res.Metadata.CWD,
 		AgentSession: res.Metadata.AgentSession, Account: res.Metadata.Account, SessionAccount: res.Metadata.SessionAccount, Status: JobStatusFromResult(res.Status),
 		Summary: res.Summary, Failure: res.Failure, FailureReason: res.FailureReason, FinishedAt: res.Metadata.FinishedAt,
 		ExitCode: res.Metadata.ExitCode, StopReason: res.Metadata.StopReason, StopMessage: res.Metadata.StopMessage}

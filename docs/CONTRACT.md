@@ -94,6 +94,8 @@ Options:
   containment while tool permissions remain auto-approved for headless autonomy.
 - `--full-access`: Remove target sandboxing. Gemini still auto-approves tools in
   either mode; full access additionally removes its terminal sandbox.
+  A new job without either flag runs in the default mode; a `--resume` without
+  either runs in the access mode of the session's most recent peeragent job.
 - `--worktree`: Reserved for future isolated worktree execution.
 - `--effort <low|medium|high|xhigh>`: Set target reasoning effort. Codex
   defaults to `high` (or `xhigh` for Luna/Terra) and accepts all four levels.
@@ -128,8 +130,11 @@ Options:
   resumed launches; the override also bypasses an interrupted launcher's lock.
 - `--resume <agent-session>`: Resume a prior target-agent session when the
   target supports it. Use this for continuity inside one review loop; omit it
-  for an independent second opinion. Omitted `--model` and `--effort` inherit
-  independently from the session's most recent peeragent job; explicit flags win.
+  for an independent second opinion. Omitted `--model`, `--effort` and access
+  mode (`--full-access` or `--sandbox`) inherit independently from the session's
+  most recent peeragent job, from its record or, once its worktree is removed,
+  from the per-user index; explicit flags win. With no earlier job, an omitted
+  access mode is a new job's default.
   An omitted `--agent` is the session's earlier jobs' agent. When no earlier
   job is found for the session, a resume that omits `--agent` or `--model` is
   refused at launch with exit 2 and no job, saying the session was not found
@@ -402,7 +407,7 @@ indexed job last known running is still running only while its recorded worker
 is proven alive, and `--wait` keeps waiting on it; one whose worker is gone or
 was never recorded ended with its folder, and `--wait` and `--result` report
 that no result was kept, with exit `6`. To resume in a replacement worktree, pass its existing
-path with `--cwd`; saved model and effort still apply. A resume whose folder
+path with `--cwd`; saved model, effort and access mode still apply. A resume whose folder
 differs from the session's latest job's folder opens its prompt by naming the
 new working folder and the old one, since a resumed session can keep its tools
 in the folder it last worked in. Indexed-only records are
@@ -942,7 +947,8 @@ running and the job keeps its real result.
 The wrapper:
 
 - Preserves arbitrary task text as data.
-- Does not run full access unless explicitly requested.
+- Does not run full access unless explicitly requested, by the launch itself or
+  by the earlier job of the session a `--resume` continues.
 - Does not silently switch target agents.
 - Does not retry failures except the documented capacity, output-limit and login
   continuations when async Codex retries are explicitly enabled.

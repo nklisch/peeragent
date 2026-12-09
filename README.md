@@ -272,8 +272,9 @@ remain available.
 
 ## Models, Effort, Profiles, And Access
 
-`--resume <agent-session>` keeps the agent, model and effort from that session's
-most recent peeragent job. `--model` and `--effort` each override only their own value.
+`--resume <agent-session>` keeps the agent, model, effort and access mode from that
+session's most recent peeragent job. `--model`, `--effort`, and `--full-access` or
+`--sandbox` each override only their own value.
 The session's indexed directory is reused unless `--cwd` overrides it. If the
 previous job record is unavailable, a resume that does not name both `--agent`
 and `--model` is refused with exit 2 and no job started; one that names both
@@ -451,7 +452,9 @@ a Gemini delegation as a trusted local agent even without peeragent's
 no separate peeragent sandbox flag, so its delegation requires the same trusted
 repository and machine context.
 
-Use full access only for a trusted repo and an explicit reason:
+A `--resume` that names neither `--full-access` nor `--sandbox` keeps the access
+mode of the session's most recent job. Use full access only for a trusted repo
+and an explicit reason:
 
 ```sh
 bin/peeragent --agent claude --model opus --full-access "Run the trusted local migration."
@@ -737,7 +740,7 @@ keeps those jobs discoverable, including their session, model, effort and finish
 time. When no full result archive remains, `--status` and `--result` return the
 indexed summary and mark `metadata.indexed_only: true`. Resume with
 `--resume <agent-session> --cwd <existing-replacement-worktree>` to keep the
-saved model/effort without recreating the removed directory or its old mailbox.
+saved model, effort and access mode without recreating the removed directory or its old mailbox.
 Full result archives retain their separate 30-day lifetime and take precedence;
 older archives are promoted into compact metadata during listing or resumption.
 

@@ -94,7 +94,8 @@ Flags:
   --profile <name>                Codex profile override.
   --account <name>                Gemini only: run on this account of the
                                   Antigravity account pool and no other.
-  --resume <agent-session>        Resume with the last job's model/effort unless overridden;
+  --resume <agent-session>        Resume with the last job's model, effort and access
+                                  (--full-access or --sandbox) unless overridden;
                                   use its recorded directory unless --cwd is set.
   --no-preamble                   Send task text without the standard execution/messaging preamble.
   --keep-terminal-env             Retain inherited terminal-control variables (default strips them).
@@ -778,6 +779,7 @@ func delegationFromRequest(req input.Request) input.Delegation {
 		Model:                  req.Model,
 		InheritEffort:          req.InheritEffort,
 		InheritModel:           req.InheritModel,
+		InheritAccess:          req.InheritAccess,
 		Resume:                 req.Resume,
 	}
 }

@@ -19,15 +19,17 @@ const IndexedOnlyWarning = "Indexed metadata only; local job files and logs are 
 // IndexedJob is enough to find and resume a conversation after its worktree is
 // removed. Prompts, messages, mailboxes, and raw logs stay in their existing stores.
 type IndexedJob struct {
-	Worker       *ProcessIdentity `json:"worker,omitempty"`
-	ID           string           `json:"id"`
-	Agent        string           `json:"agent"`
-	Model        string           `json:"model"`
-	Effort       string           `json:"effort"`
-	CWD          string           `json:"cwd"`
-	Status       Status           `json:"status"`
-	AgentSession string           `json:"agent_session"`
-	Account      string           `json:"account,omitempty"`
+	Worker *ProcessIdentity `json:"worker,omitempty"`
+	ID     string           `json:"id"`
+	Agent  string           `json:"agent"`
+	Model  string           `json:"model"`
+	Effort string           `json:"effort"`
+	// Access is the job's access mode, which a resume of its session keeps.
+	Access       string `json:"access,omitempty"`
+	CWD          string `json:"cwd"`
+	Status       Status `json:"status"`
+	AgentSession string `json:"agent_session"`
+	Account      string `json:"account,omitempty"`
 	// SessionAccount is the pool account AgentSession lives on.
 	SessionAccount string     `json:"session_account,omitempty"`
 	Summary        string     `json:"summary,omitempty"`
@@ -42,7 +44,7 @@ type IndexedJob struct {
 
 func JobIndexEntry(job Job) IndexedJob {
 	entry := IndexedJob{Worker: job.Worker, ID: job.ID, Agent: job.Spec.Agent, Model: job.Spec.Model,
-		Effort: job.Spec.Effort, CWD: job.CWD, Status: job.Status,
+		Effort: job.Spec.Effort, Access: job.Spec.Access, CWD: job.CWD, Status: job.Status,
 		AgentSession: job.Session(), Account: job.Account, SessionAccount: job.SessionAccount, StartedAt: job.CreatedAt}
 	if IsTerminalStatus(job.Status) {
 		entry.FinishedAt = &job.UpdatedAt

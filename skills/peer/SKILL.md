@@ -294,7 +294,7 @@ Do not claim success unless the wrapper reports `success`.
   `gemini-4-neon|gemini-4-carbon|claude-opus-5-5` only), Z.AI (`glm-5.2`).
 - `--effort <low|medium|high|xhigh>` — target reasoning effort.
 - `--resume <agent-session>` — continue a prior session (inherits last job's
-  model/effort and directory unless overridden; use `--allow-concurrent-session`
+  model, effort, access mode and directory unless overridden; use `--allow-concurrent-session`
   only for intentional overlap).
 - `--async`, `--retry-capacity <N>`, `--capacity-backoff <duration>` — async
   execution and Codex capacity recovery.

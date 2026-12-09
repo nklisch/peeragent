@@ -159,9 +159,9 @@ automatic retries. There is no pane-input fallback or additional background owne
 Session discovery is shared by the concurrent-resume check, option inheritance
 and unread-inbox carryover, avoiding repeated worktree scans. Jobs are
 deduplicated by recorded job ID across directory aliases. Input normalization
-preserves which model and effort were omitted. Under the session launch lock,
-the newest job by creation time supplies those options (job ID breaks ties);
-progress on older jobs does not change precedence. The resolved pair is
+preserves which model, effort and access mode were omitted. Under the session
+launch lock, the newest job by creation time supplies those options (job ID breaks ties);
+progress on older jobs does not change precedence. The resolved options are
 validated and saved in the new execution spec before the worker starts, so
 retries retain it. An omitted agent is read from the session's earlier jobs
 at parse time. With no earlier job, a resume that omits its agent or model is
@@ -185,7 +185,9 @@ Default execution starts in the current checkout with the strongest autonomous
 mode each target can provide without removing its available sandbox.
 
 Full-access execution is explicit. The wrapper exposes it as `--full-access` and
-labels it in the result. A Gemini job has nobody to answer permission prompts, so
+labels it in the result. A resume that names neither `--full-access` nor
+`--sandbox` keeps the access mode of the session's most recent job, which the
+per-user index also records for a job whose worktree was removed. A Gemini job has nobody to answer permission prompts, so
 both Gemini paths use `--dangerously-skip-permissions` for autonomous tool use.
 The default also enables agy's terminal sandbox; full access removes that
 terminal containment. Antigravity's sandbox does not confine direct file tools,

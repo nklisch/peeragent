@@ -107,8 +107,9 @@ or listing row, even when the job was started by an older binary.
 ### Resume
 
 `--resume <agent-session>` continues a target session in its indexed directory
-unless `--cwd` overrides it. Each omitted model or effort inherits from the
-session's most recent peeragent job; an explicit flag overrides that option.
+unless `--cwd` overrides it. Each omitted model, effort or access mode
+(`--full-access`, `--sandbox`) inherits from the session's most recent peeragent
+job; an explicit flag overrides that option.
 An omitted `--agent` is the session's earlier jobs' agent. If the previous job
 record is unavailable, a resume that omits `--agent` or `--model` is refused with
 exit 2 and no job; with both named, an omitted effort keeps the current default

@@ -99,3 +99,51 @@ func TestAResumeOfAnUnknownSessionStartsNothing(t *testing.T) {
 		t.Fatalf("an agent ran: %s", data)
 	}
 }
+
+// A resume that names no access mode runs with the access of the session's
+// latest job, read from its record or, once its worktree is removed, from the
+// per-user index; --sandbox and --full-access override it.
+func TestAResumeKeepsTheLatestJobsAccess(t *testing.T) {
+	_, record := fakeCodexEnvironment(t)
+	t.Setenv("PEERAGENT_FAKE_MODE", "messaging")
+	first, replacement := t.TempDir(), t.TempDir()
+	if res := cliResult(t, first, "--agent", "codex", "--model", "terra", "--full-access", "work"); res.Metadata.Access != "full-access" {
+		t.Fatalf("first job access = %q", res.Metadata.Access)
+	}
+	for _, step := range []struct {
+		name, cwd, access string
+		flags             []string
+	}{
+		{"keeps full access", first, "full-access", nil},
+		{"sandbox overrides", first, "default", []string{"--sandbox"}},
+		{"keeps the sandbox it was last given", first, "default", nil},
+		{"full access overrides", first, "full-access", []string{"--full-access"}},
+		{"keeps full access from the index once the worktree is gone", replacement, "full-access", nil},
+	} {
+		if step.cwd == replacement {
+			if err := os.RemoveAll(first); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res := cliResult(t, step.cwd, append([]string{"--resume", "fake-session", "--cwd", step.cwd, "continue"}, step.flags...)...)
+		if res.Status != result.StatusSuccess || res.Metadata.Access != step.access {
+			t.Fatalf("%s: status %s, access %q; want %q", step.name, res.Status, res.Metadata.Access, step.access)
+		}
+		job, err := jobs.NewStore(step.cwd).Load(res.Metadata.JobID)
+		if err != nil || job.Spec.Access != step.access || job.Spec.FullAccess != (step.access == "full-access") {
+			t.Fatalf("%s: saved spec %#v, %v", step.name, job.Spec, err)
+		}
+		data, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls []struct{ Args []string }
+		if err := json.Unmarshal(data, &calls); err != nil || len(calls) == 0 {
+			t.Fatalf("calls = %s, %v", data, err)
+		}
+		argv := strings.Join(calls[len(calls)-1].Args, " ")
+		if strings.Contains(argv, "--dangerously-bypass-approvals-and-sandbox") != (step.access == "full-access") {
+			t.Fatalf("%s: codex arguments %s", step.name, argv)
+		}
+	}
+}
