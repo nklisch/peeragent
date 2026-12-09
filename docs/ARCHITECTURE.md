@@ -238,6 +238,17 @@ Blocking callers poll persisted completion without reconciling worker loss;
 their owned process handle supplies the exit code and diagnostic log. External
 observers reconcile proven process loss to `interrupted`.
 
+Each job has one lifecycle lock: a kernel lock on `lock.guard`, which frees when
+its holder exits, and an owner file naming the holder. Every critical section is
+a few file reads and writes. Commands wait a bounded five seconds for it and then
+fail. The worker never lets contention end its job: the records that keep its
+result (the process ID, the reserved and settled inbox of a resume, the
+capacity-retry state and the terminal result) wait for as long as a live process
+holds the lock, and a progress event whose record finds it busy past the bounded
+wait is kept and folded into the next event's record. Progress keeps the bounded
+wait because the worker reads none of the target's output while it waits, and the
+holder can be the target's own `peeragent inbox`.
+
 Workspace-write Codex jobs use `.peeragent/jobs/` at the worktree root so the
 target can update its inbox. Other Git jobs use `<git-dir>/peeragent/jobs/`.
 Outside Git, jobs use `.peeragent/jobs/` in the target directory. The store

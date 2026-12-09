@@ -258,7 +258,7 @@ func (s Store) WritePID(id string, pid int) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return s.WithJobLock(id, func() error {
+	return s.WithJobLockBlocking(id, func() error {
 		job, err := s.Load(id)
 		if err != nil {
 			return err
@@ -303,7 +303,10 @@ func (s Store) RemovePID(id string) error {
 
 // WithJobLock serializes short updates that keep job.json and result.json
 // consistent. A kernel lock releases on death; the removable owner file also
-// coordinates with older binaries and diagnoses a live holder.
+// coordinates with older binaries and diagnoses a live holder. It waits a
+// bounded time and then fails with ErrLockBusy, which suits a command a person
+// or an agent runs; a job's own worker keeps its result with
+// WithJobLockBlocking instead.
 func (s Store) WithJobLock(id string, fn func() error) error {
 	dir, err := s.jobDir(id)
 	if err != nil {
@@ -316,6 +319,42 @@ func (s Store) WithJobLock(id string, fn func() error) error {
 	}
 	return withFileLock(filepath.Join(dir, "lock"), fn)
 }
+
+// WithJobLockBlocking is WithJobLock that waits for as long as another live
+// process holds the lock: a job's worker uses it for the records that keep its
+// result (the process ID at launch, the inbox it carries, its retry state and
+// its terminal result). Every holder's critical section is a few file reads and
+// writes, and the kernel lock frees when its holder exits, so the wait ends; a
+// bounded wait would turn a holder stalled on a loaded machine into a failed
+// job. Any other failure, fn's own errors included, returns at once.
+func (s Store) WithJobLockBlocking(id string, fn func() error) error {
+	for {
+		ran := false
+		err := s.WithJobLock(id, func() error { ran = true; return fn() })
+		if ran || !errors.Is(err, ErrLockBusy) {
+			return err
+		}
+	}
+}
+
+// ErrLockBusy is a lock another live process held for the whole bounded wait:
+// its kernel lock, which frees only when the holder lets go or exits, or an
+// owner file naming a process that is still running.
+var ErrLockBusy = errors.New("job lock held by another live process")
+
+type lockBusyError struct {
+	path   string
+	holder int
+}
+
+func (e lockBusyError) Error() string {
+	if e.holder == 0 {
+		return fmt.Sprintf("acquire job lock %s: timed out after %s", e.path, jobLockTimeout)
+	}
+	return fmt.Sprintf("acquire job lock %s: timed out after %s (holder pid %d, still running)", e.path, jobLockTimeout, e.holder)
+}
+
+func (lockBusyError) Is(target error) bool { return target == ErrLockBusy }
 
 // ErrRecordRemoved is a job whose record folder no longer exists, most often
 // because the worktree it lived under was removed. It is an fs.ErrNotExist.
@@ -364,7 +403,12 @@ func withFileLock(lockPath string, fn func() error) error {
 			break
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("acquire job lock %s: timed out after %s", lockPath, jobLockTimeout)
+			if ownedHere(lockPath) {
+				// Waiting longer could wait on this process itself.
+				return fmt.Errorf("acquire job lock %s: timed out after %s; this process holds it", lockPath, jobLockTimeout)
+			}
+			// Only a live process holds a kernel lock.
+			return lockBusyError{path: lockPath}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -417,10 +461,25 @@ func withFileLock(lockPath string, fn func() error) error {
 			continue
 		}
 		if time.Now().After(deadline) {
+			if owner.PID > 1 && owner.PID != os.Getpid() {
+				// The owner file names a process that is still running.
+				return lockBusyError{path: lockPath, holder: owner.PID}
+			}
 			return fmt.Errorf("acquire job lock %s: timed out after %s (holder pid %d); remove the stale lock file manually if its identity cannot be checked", lockPath, jobLockTimeout, owner.PID)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// ownedHere says the lock's owner file names this process: most often a lock
+// taken again inside its own critical section, which no wait ends.
+func ownedHere(lockPath string) bool {
+	data, err := os.ReadFile(lockPath)
+	if err != nil {
+		return false
+	}
+	var owner ProcessIdentity
+	return json.Unmarshal(data, &owner) == nil && owner.PID == os.Getpid()
 }
 
 func (s Store) jobDir(id string) (string, error) {

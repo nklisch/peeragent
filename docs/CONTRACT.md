@@ -929,6 +929,13 @@ Compact indexed metadata retains worker identity for reads after worktree remova
 Job and session locks use kernel locks released at process death. Owner files
 left by provably dead holders are recovered under that lock; unknown/live owners
 retain the bounded lock wait and manual removal or concurrent-session override.
+Commands (`tell`, `inbox`, status reads, cancellation) wait the bounded time for
+a job's lock and then fail. A job's own worker never fails for a lock another
+live process holds: the records that keep its result (its process ID at launch,
+the inbox a resume carries, its capacity-retry state and its terminal result)
+wait until the lock frees, and a progress event whose lock stays busy past the
+bounded wait is kept and recorded with the next event, so the target keeps
+running and the job keeps its real result.
 
 ## Guarantees
 

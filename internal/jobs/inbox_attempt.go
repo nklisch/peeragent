@@ -215,9 +215,10 @@ func (s Store) recoverInboxLocked(id string, state *inboxState) error {
 
 // ReserveInbox snapshots and reserves under the writer/reader lock. The
 // returned messages are delivered only in the prompt until this attempt ends.
+// The worker waits for the lock as long as another process holds it.
 func ReserveInbox(ctx context.Context, store Store, id string, attempt InboxAttempt) ([]Message, error) {
 	var entries []Message
-	err := store.WithJobLock(id, func() error {
+	err := store.WithJobLockBlocking(id, func() error {
 		mailbox, err := MailboxSnapshotLocked(ctx, store, id)
 		if err != nil {
 			return err
@@ -235,8 +236,10 @@ func ReserveInbox(ctx context.Context, store Store, id string, attempt InboxAtte
 }
 
 // SettleInboxAttempt updates only entry state, not another history snapshot.
+// The worker waits for the lock as long as another process holds it: the
+// turn's result is kept after this.
 func (s Store) SettleInboxAttempt(id, attemptID string, outcome InboxAttemptStatus) error {
-	return s.WithJobLock(id, func() error {
+	return s.WithJobLockBlocking(id, func() error {
 		state, err := s.readInboxStateLocked(id)
 		if err != nil {
 			return err

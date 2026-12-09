@@ -518,9 +518,7 @@ func runAsyncJob(req input.Request) error {
 	ctx, stop := asyncJobContext()
 	defer stop()
 	ctx = executil.WithJobContext(ctx, job.ID, filepath.Dir(job.LogPath))
-	ctx = executil.WithProgress(ctx, func(progress executil.Progress) error {
-		return app.RecordJobProgress(store, job.ID, progress)
-	})
+	ctx = executil.WithProgress(ctx, app.NewProgressRecorder(store, job.ID).Record)
 
 	outputLimitRetried := false
 	authRetried := false
@@ -581,7 +579,7 @@ func runAsyncJob(req input.Request) error {
 			backoff = 0
 		}
 		proceed := false
-		err = store.WithJobLock(job.ID, func() error {
+		err = store.WithJobLockBlocking(job.ID, func() error {
 			current, err := store.Load(job.ID)
 			if err != nil {
 				return err
@@ -616,7 +614,7 @@ func runAsyncJob(req input.Request) error {
 		case <-ctx.Done():
 			return nil
 		}
-		if err := store.WithJobLock(job.ID, func() error {
+		if err := store.WithJobLockBlocking(job.ID, func() error {
 			current, err := store.Load(job.ID)
 			if err != nil {
 				return err

@@ -40,6 +40,10 @@ func fakeCodexMain() {
 		fmt.Println(`{"type":"thread.started","thread_id":"fake-session"}`)
 	}
 	mode := os.Getenv("PEERAGENT_FAKE_MODE")
+	if mode == "lock-contention" {
+		fakeCodexUnderLockContention()
+		return
+	}
 	if mode == "final-report" {
 		if dir := os.Getenv(fakeagy.RemoveBeforeFinalEnv); dir != "" {
 			fakeagy.RemoveWorktree(dir)

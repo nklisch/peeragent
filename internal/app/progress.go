@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
@@ -13,6 +14,59 @@ import (
 	"github.com/nklisch/peeragent/internal/result"
 	"github.com/nklisch/peeragent/internal/version"
 )
+
+// ProgressRecorder records a running job's progress for its worker. An
+// observation whose record finds the job's lock busy past the bounded wait
+// (another live process holds it) is kept and written with the next one,
+// instead of ending the run. It does not wait without bound: while it waits,
+// the worker reads none of the target's output, and the holder can be the
+// target's own `peeragent inbox`, whose output the target may stop reading
+// while its own writes to the worker are not read. Progress is what a status
+// read shows while the job runs; the terminal result is written regardless.
+type ProgressRecorder struct {
+	store jobs.Store
+	id    string
+	mu    sync.Mutex
+	kept  *executil.Progress
+}
+
+func NewProgressRecorder(store jobs.Store, id string) *ProgressRecorder {
+	return &ProgressRecorder{store: store, id: id}
+}
+
+// Record writes an observation, folding in any kept one.
+func (r *ProgressRecorder) Record(progress executil.Progress) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.kept != nil {
+		progress = foldProgress(*r.kept, progress)
+	}
+	err := RecordJobProgress(r.store, r.id, progress)
+	if errors.Is(err, jobs.ErrLockBusy) {
+		r.kept = &progress
+		return nil
+	}
+	r.kept = nil
+	return err
+}
+
+// foldProgress is the newer observation, with what it leaves unsaid taken from
+// the one kept before it.
+func foldProgress(kept, next executil.Progress) executil.Progress {
+	if next.Event == "" {
+		next.Event = kept.Event
+	}
+	if next.LastMessage == "" {
+		next.LastMessage = kept.LastMessage
+	}
+	if next.Message == "" {
+		next.Message = kept.Message
+	}
+	if next.AgentSession == "" {
+		next.AgentSession, next.Account = kept.AgentSession, kept.Account
+	}
+	return next
+}
 
 // RecordJobProgress shares cancellation's lock, so an observation can never
 // overwrite a terminal winner. Messages live separately to keep status cheap.
