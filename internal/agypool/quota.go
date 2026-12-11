@@ -42,12 +42,19 @@ var quotaLimits = struct {
 	// only orders. It matches probeEvery, so a stale reading is one a probe
 	// may replace.
 	fresh time.Duration
-	// low: below this fraction left, the active account hands its group on
-	// to an account with more room before it runs dry. A job's turn often
-	// spends a few hundredths of a five-hour window, and a turn that runs dry
-	// stops mid-work and is continued elsewhere from its last words, so new
-	// jobs leave while the jobs already on it still have room to finish.
+	// low: below this fraction left of a short limit (the 5-hour one), the
+	// active account hands its group on to an account with more room before
+	// it runs dry. A job's turn often spends a few hundredths of a five-hour
+	// window, and a turn that runs dry stops mid-work and is continued
+	// elsewhere from its last words, so new jobs leave while the jobs already
+	// on it still have room to finish. A short limit refills within hours, so
+	// what it leaves is not lost.
 	low float64
+	// lowWeekly: the same for the weekly limit. What a weekly limit leaves at
+	// its reset is lost, and a turn spends a small share of a week, so the
+	// account is drained: it hands on only once the limit is spent, and the
+	// one turn that runs dry continues elsewhere.
+	lowWeekly float64
 	// ask bounds one request to agy's language server; up how long a
 	// probe's agy may take to answer with quota once its session is open (it
 	// answers within a second on agy 1.5.21); probe one whole probe: start,
@@ -76,6 +83,7 @@ var quotaLimits = struct {
 	probeEvery: 10 * time.Minute,
 	fresh:      10 * time.Minute,
 	low:        0.10,
+	lowWeekly:  0,
 	ask:        3 * time.Second,
 	up:         8 * time.Second,
 	probe:      45 * time.Second,
@@ -343,15 +351,37 @@ func (a AccountState) dryUntil(group string, now time.Time) time.Time {
 	return until
 }
 
-// low says a fresh reading found the group's binding window below the
-// threshold.
+// low says a fresh reading found one of the group's live limits below its
+// threshold (lowFor).
 func (a AccountState) low(group string, now time.Time) bool {
+	_, ok := a.lowWindow(group, now)
+	return ok
+}
+
+// lowWindow is the live limit of a fresh reading below its threshold, the
+// emptiest where several are.
+func (a AccountState) lowWindow(group string, now time.Time) (Window, bool) {
 	q, ok := a.reading(group, now)
 	if !ok {
-		return false
+		return Window{}, false
 	}
-	w, ok := q.Lowest(now)
-	return ok && w.Fraction < quotaLimits.low
+	var found Window
+	seen := false
+	for _, w := range q.live(now) {
+		if w.Fraction < lowFor(w) && (!seen || w.Fraction < found.Fraction) {
+			found, seen = w, true
+		}
+	}
+	return found, seen
+}
+
+// lowFor is the share left below which a limit hands its account's group on:
+// quotaLimits.lowWeekly for a weekly limit, quotaLimits.low for a shorter one.
+func lowFor(w Window) float64 {
+	if w.Window == "weekly" {
+		return quotaLimits.lowWeekly
+	}
+	return quotaLimits.low
 }
 
 // NotStarted is what a full limit says in place of its reset: agy's reset

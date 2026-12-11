@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.19.10
+
+### Changed
+- The Antigravity account pool drains an account's weekly limit before handing its jobs on. An account below 10% of
+  any limit handed new jobs to a roomier account, so up to a tenth of a weekly limit sat unused until its reset, when
+  it is lost. Now only a short limit (the 5-hour one, which refills within hours) hands on below 10%; a weekly limit
+  hands on once it is spent, and the one turn that runs dry continues on the next account from its last words, as a
+  job that meets a spent account already does. A hand-on's reason names the limit that caused it.
+
 ## v0.19.9
 
 ### Fixed

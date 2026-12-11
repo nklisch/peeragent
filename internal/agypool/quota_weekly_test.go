@@ -146,3 +146,28 @@ func TestUnknownWeeklyResetsFallBackToPriority(t *testing.T) {
 		t.Fatalf("known before unknown: %+v", d)
 	}
 }
+
+func TestAWeeklyLimitIsDrainedBeforeTheAccountHandsOn(t *testing.T) {
+	if !QuotaReadable() {
+		t.Skip("quota is read on Linux only")
+	}
+	day := 24 * time.Hour
+	for _, tc := range []struct {
+		name         string
+		weekly, five float64
+		want         string
+	}{
+		{"a's weekly limit nearly spent, its 5-hour limit roomy: a is drained", 0.05, 0.9, "a"},
+		{"a's weekly limit spent: b", 0, 0.9, "b"},
+		{"control: a's 5-hour limit below the threshold: b", 0.6, quotaLimits.low / 2, "b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := readAs(State{}, "a", limits(tc.weekly, t0.Add(2*day), tc.five, t0.Add(4*time.Hour)), t0)
+			st = readAs(st, "b", limits(0.9, t0.Add(5*day), 0.9, t0.Add(4*time.Hour)), t0)
+			st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
+			if d := Choose(two(), st, Request{Model: neon}, t0.Add(time.Minute)); d.Account != tc.want {
+				t.Fatalf("took %+v, want %s", d, tc.want)
+			}
+		})
+	}
+}

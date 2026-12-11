@@ -103,8 +103,7 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 	why := ""
 	if len(roomy) > 0 {
 		if active != "" && st.account(active).low(group, now) && slices.ContainsFunc(candidates, func(a Account) bool { return a.Name == active }) {
-			q, _ := st.account(active).reading(group, now)
-			w, _ := q.Lowest(now)
+			w, _ := st.account(active).lowWindow(group, now)
 			why = fmt.Sprintf("%s had %d%% of its %s limit for %s left", active, int(w.Fraction*100), strings.ToLower(WindowName(w.Window)), GroupLabel(group))
 		}
 		candidates = roomy
