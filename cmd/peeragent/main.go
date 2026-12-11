@@ -83,7 +83,7 @@ Flags:
                                   keeps the earlier job's.
   --model <name>                  Model (codex: astra|luna|terra|sol,
                                   sol selects gpt-6.2-sol, astra selects
-                                  gpt-6.2-astra flagship; claude: fable|sonnet|opus|haiku;
+                                  gpt-6.3-astra flagship; claude: fable|sonnet|opus|haiku;
                                   gemini: neon|carbon|opus (gemini-4-neon|gemini-4-carbon|
                                   claude-opus-5-5, Opus 5.5 through Antigravity);
                                   zai: glm-5.2 only).

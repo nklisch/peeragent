@@ -17,7 +17,7 @@ Host assistant session
 
 Supported target CLIs:
 
-- `codex exec` for Codex, including GPT-6.2 Astra and Sol, the GPT-6 and
+- `codex exec` for Codex, including GPT-6.3 Astra, GPT-6.2 Sol, the GPT-6 and
   GPT-6.1 tiers, plus GPT-5.6 Luna, Terra, and Sol selection.
 - `agy acp`, Antigravity's Agent Client Protocol (ACP) server, for Gemini and
   the other models Antigravity serves.

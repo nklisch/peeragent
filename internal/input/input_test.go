@@ -394,7 +394,7 @@ func TestCodexModelDefaultEffortAndOverride(t *testing.T) {
 		{"luna", "xhigh"}, {"gpt6-luna", "xhigh"}, {"gpt-6-luna", "xhigh"},
 		{"gpt5.6-luna", "xhigh"}, {"gpt-5.6-luna", "xhigh"},
 		{"sol", "high"}, {"gpt-6-sol", "high"}, {"gpt-5.6-sol", "high"},
-		{"astra", "high"}, {"gpt-6.2-astra", "high"}, {"gpt-6-astra", "high"},
+		{"astra", "high"}, {"gpt-6.3-astra", "high"}, {"gpt-6.2-astra", "high"}, {"gpt-6-astra", "high"},
 		{"gpt-6.2-sol", "high"}, {"gpt-6.1-sol", "high"},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
@@ -670,7 +670,9 @@ func TestParseRejectsUnsupportedZAIModel(t *testing.T) {
 
 func TestParseCodexModels(t *testing.T) {
 	tests := map[string]string{
-		"astra":           "gpt-6.2-astra",
+		"astra":           "gpt-6.3-astra",
+		"gpt6.3-astra":    "gpt-6.3-astra",
+		"gpt-6.3-astra":   "gpt-6.3-astra",
 		"gpt6.2-astra":    "gpt-6.2-astra",
 		"gpt-6.2-astra":   "gpt-6.2-astra",
 		" GPT-6.2-ASTRA ": "gpt-6.2-astra",

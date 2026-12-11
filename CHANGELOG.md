@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.19.12
+
+### Changed
+- The Codex `astra` alias (and `gpt6.3-astra`) selects `gpt-6.3-astra`, default effort `high`. `gpt-6.2-astra` and
+  `gpt6.2-astra` still select GPT-6.2 Astra explicitly.
+
 ## v0.19.11
 
 ### Changed
