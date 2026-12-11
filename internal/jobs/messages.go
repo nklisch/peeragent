@@ -79,10 +79,21 @@ func (m Mailbox) StatsAt(now time.Time) MessageStats {
 	return stats
 }
 
+func (m Mailbox) inboxEntryStatus(index int) string {
+	if index < m.Read || m.state.Entries[index].Read {
+		return "read"
+	}
+	if m.state.Entries[index].Attempt != nil {
+		return "reserved"
+	}
+	return "unread"
+}
+
 func (m Mailbox) Conversation() []Message {
 	entries := make([]Message, 0, len(m.Inbox)+len(m.Outbox))
-	for _, entry := range m.Inbox {
+	for i, entry := range m.Inbox {
 		entry.Direction = "inbox"
+		entry.Status = m.inboxEntryStatus(i)
 		entries = append(entries, entry)
 	}
 	for _, entry := range m.Outbox {
@@ -125,7 +136,8 @@ func (s Store) ReadMailboxLocked(id string) (Mailbox, error) {
 	return m, nil
 }
 
-// ConversationHistory does not read, settle, or acknowledge inbox state.
+// ConversationHistory reports each inbox message's read/unread/reserved state
+// without mutating, settling, or acknowledging inbox state on disk.
 func (s Store) ConversationHistory(id string) ([]Message, error) {
 	var entries []Message
 	err := s.WithJobLock(id, func() error {
@@ -133,6 +145,16 @@ func (s Store) ConversationHistory(id string) ([]Message, error) {
 		if err != nil {
 			return err
 		}
+		state, err := s.readInboxStateLocked(id)
+		if err != nil {
+			return err
+		}
+		if _, err := resolveInboxState(&state); err != nil {
+			return err
+		}
+		state.advanceRead()
+		m.state = state
+		m.Read = state.Read
 		entries = m.Conversation()
 		return nil
 	})

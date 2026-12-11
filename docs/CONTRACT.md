@@ -179,7 +179,9 @@ Messages use literal argv, never shell evaluation. Use `--` before literal text
 beginning with a dash. Commands inside a job first announce unread entries on
 stderr, preserving machine-readable stdout. `inbox` emits unread `{time, from,
 text}` entries as JSONL and marks them read under the same lock as `tell`.
-Finished jobs reject `tell` and suggest `--resume`. `say` uses a captured Claude
+On a finished job with a recorded agent session, `tell` queues the message as
+unread for the session's next `--resume`; finished jobs with no session reject
+`tell`. `say` uses a captured Claude
 Code native inbox or a parent peer job's mailbox, preserving its fixed origin
 label. It never submits terminal input. Unsupported or ambiguous launchers and
 failed transports retain the question as `queued` in the job's result
@@ -203,8 +205,9 @@ After asking a question, watch your inbox for the answer: run `peeragent inbox` 
 until it arrives, and keep doing independent work meanwhile.
 
 `--no-preamble` persists in the execution spec and suppresses the whole standard
-execution/messaging preamble. Resumed prompts include unread entries from prior
-jobs for that agent/session; capacity continuations include their own unread
+execution/messaging preamble. Resumed prompts append unread entries from prior
+jobs for that agent/session after the given prompt, marked as messages from the
+orchestrator; capacity continuations include their own unread
 inbox. These entries are reserved by their attempt and hidden from inbox output,
 unread notices and status counts while the target runs. Target output and a
 non-capacity outcome mark them read; startup failure, cancellation, interruption and capacity/login

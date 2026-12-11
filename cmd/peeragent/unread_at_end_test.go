@@ -114,4 +114,18 @@ func TestResumeUnreadResumesTheJobsSession(t *testing.T) {
 	if _, err := resumeUnreadArgs(context.Background(), []string{readJob.ID, "--cwd", readCwd}); err == nil || !strings.Contains(err.Error(), "no unread messages") {
 		t.Fatalf("read job resumed: %v", err)
 	}
+
+	// End-to-end: --resume-unread delivers the unread messages and marks them read.
+	t.Setenv("PEERAGENT_FAKE_MODE", "messaging")
+	if err := jobs.IndexSession("codex", "session-unread", cwd); err != nil {
+		t.Fatal(err)
+	}
+	launched := cliResult(t, cwd, "--resume-unread", job.ID)
+	final := cliResult(t, cwd, "--wait", launched.Metadata.JobID)
+	if !strings.Contains(final.Details, "use the designer's layout") || !strings.Contains(final.Details, "keep the old name") {
+		t.Fatalf("resume-unread missing messages: %s", final.Details)
+	}
+	if m, err := jobs.NewStore(cwd).Mailbox(job.ID); err != nil || m.UnreadCount() != 0 {
+		t.Fatalf("resume-unread did not mark read: %#v %v", m, err)
+	}
 }

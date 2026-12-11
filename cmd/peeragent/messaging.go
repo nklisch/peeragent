@@ -96,6 +96,10 @@ func runMessageCommand(ctx context.Context, req input.Request) error {
 		if err != nil {
 			return err
 		}
+		if jobs.IsTerminalStatus(receipt.Status) {
+			_, err = fmt.Fprintf(os.Stdout, "queued for the session's next resume (%s) on job %s (%s, %s); %s\n", receipt.AgentSession, receipt.JobID, receipt.Agent, receipt.Status, receipt.UnreadSummary())
+			return err
+		}
 		contextNote := ""
 		if receipt.MessagingEnabled {
 			contextNote = "; " + jobs.InboxReadContext

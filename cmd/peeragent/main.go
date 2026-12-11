@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/app"
@@ -64,6 +65,8 @@ Usage:
   peeragent --version
   peeragent say ["<text>"] [--prompt-file <path>]  (2,000 characters maximum)
   peeragent tell <job-id> [--cwd DIR] ['<text>'] [--prompt-file <path>]
+                                  Send a message to a running job, or queue it on a
+                                  finished job with a session for its next --resume.
   peeragent inbox
   peeragent messages <job-id> [--cwd DIR] [--json | --text]
   peeragent --result|--wait|--cancel <job-id> [flags]
@@ -97,6 +100,7 @@ Flags:
   --resume <agent-session>        Resume with the last job's model, effort and access
                                   (--full-access or --sandbox) unless overridden;
                                   use its recorded directory unless --cwd is set.
+                                  Delivers unread session messages after the prompt.
   --no-preamble                   Send task text without the standard execution/messaging preamble.
   --keep-terminal-env             Retain inherited terminal-control variables (default strips them).
   --allow-concurrent-session       Allow another job to write the same agent session.
@@ -538,7 +542,9 @@ func runAsyncJob(req input.Request) error {
 			if err != nil {
 				return err
 			}
-			attemptReq.TaskText = carried.Text + attemptReq.TaskText
+			if carried.Text != "" {
+				attemptReq.TaskText = strings.TrimSpace(attemptReq.TaskText) + carried.Text
+			}
 		}
 		res, execResult, execErr := applicationService.DelegateWithExecution(ctx, delegationFromRequest(attemptReq))
 		if err := carried.Acknowledge(execResult, execErr); err != nil {

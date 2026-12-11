@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.19.11
+
+### Changed
+- `peeragent tell <job-id>` on a finished job with a recorded agent session queues the message as unread for that
+  session's next `--resume` instead of refusing it, printing a one-line receipt (`queued for the session's next resume`).
+  Finished jobs with no recorded session are still refused with the reason.
+- A plain `peeragent --resume <session>` (blocking or `--async`) appends unread messages for that session after the
+  given prompt, labelled as messages from the orchestrator, in order, each once, and marks them read once the turn is
+  accepted. `--resume-unread` keeps working as before.
+- `peeragent messages <job-id>` reports each inbox message's state (`unread`, `reserved`, or `read`) without consuming
+  or mutating inbox state.
+
 ## v0.19.10
 
 ### Changed

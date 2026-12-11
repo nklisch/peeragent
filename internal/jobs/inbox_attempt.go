@@ -177,10 +177,11 @@ func (state *inboxState) advanceRead() {
 	}
 }
 
-// recoverInboxLocked settles each distinct attempt once. Live reservations
-// stay hidden. A terminal acceptance commits them even if its worker is dead;
-// an abandoned attempt without an outcome returns them to unread.
-func (s Store) recoverInboxLocked(id string, state *inboxState) error {
+// resolveInboxState settles each distinct attempt once in memory. Live
+// reservations stay hidden. A terminal acceptance marks them read even if its
+// worker is dead; an abandoned attempt without an outcome returns them to
+// unread.
+func resolveInboxState(state *inboxState) (bool, error) {
 	outcomes := map[string]InboxAttemptStatus{}
 	changed := false
 	for index, entry := range state.Entries {
@@ -193,7 +194,7 @@ func (s Store) recoverInboxLocked(id string, state *inboxState) error {
 			var err error
 			outcome, err = inboxAttemptOutcome(attempt)
 			if err != nil {
-				return err
+				return false, err
 			}
 			outcomes[attempt.ID] = outcome
 		}
@@ -206,8 +207,14 @@ func (s Store) recoverInboxLocked(id string, state *inboxState) error {
 			changed = true
 		}
 	}
-	if !changed {
-		return nil
+	return changed, nil
+}
+
+// recoverInboxLocked persists resolved attempts into inbox-state.json.
+func (s Store) recoverInboxLocked(id string, state *inboxState) error {
+	changed, err := resolveInboxState(state)
+	if err != nil || !changed {
+		return err
 	}
 	state.advanceRead()
 	return s.writeInboxStateLocked(id, *state)

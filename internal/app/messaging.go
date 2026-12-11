@@ -56,9 +56,10 @@ func recordLauncher(job jobs.Job) error {
 }
 
 type TellReceipt struct {
-	JobID  string
-	Agent  string
-	Status jobs.Status
+	JobID        string
+	Agent        string
+	Status       jobs.Status
+	AgentSession string
 	jobs.MessageStats
 	MessagingSource  string
 	MessagingEnabled bool
@@ -70,7 +71,11 @@ func (s *Service) Tell(ctx context.Context, raw JobRequest, from, text string) e
 	return err
 }
 
-func (s *Service) TellWithReceipt(ctx context.Context, raw JobRequest, from, text string) (receipt TellReceipt, err error) {
+func (s *Service) TellWithReceipt(ctx context.Context, raw JobRequest, from, text string) (TellReceipt, error) {
+	return s.tellWithReceipt(ctx, raw, from, text, true)
+}
+
+func (s *Service) tellWithReceipt(ctx context.Context, raw JobRequest, from, text string, allowFinished bool) (receipt TellReceipt, err error) {
 	req, err := s.normalizeJobRequest(ctx, raw)
 	if err != nil {
 		return receipt, err
@@ -87,8 +92,15 @@ func (s *Service) TellWithReceipt(ctx context.Context, raw JobRequest, from, tex
 		if err != nil {
 			return fmt.Errorf("load job %s: %w", req.JobID, err)
 		}
-		if jobs.IsTerminalStatus(job.Status) {
-			return fmt.Errorf("job %s is finished; use --resume %s to continue", job.ID, resumeHint(job.Session()))
+		session := strings.TrimSpace(job.Session())
+		finished := jobs.IsTerminalStatus(job.Status)
+		if finished {
+			if !allowFinished {
+				return fmt.Errorf("job %s is finished; use --resume %s to continue", job.ID, resumeHint(session))
+			}
+			if session == "" {
+				return fmt.Errorf("message not queued: job %s is finished and recorded no agent session to resume", job.ID)
+			}
 		}
 		mailbox, err := jobs.MailboxSnapshotLocked(ctx, store, job.ID)
 		if err != nil {
@@ -98,7 +110,7 @@ func (s *Service) TellWithReceipt(ctx context.Context, raw JobRequest, from, tex
 		if err != nil {
 			return err
 		}
-		if !support.Enabled && strings.TrimSpace(job.Session()) == "" {
+		if !finished && !support.Enabled && session == "" {
 			return fmt.Errorf("message not queued: job %s has no messaging inbox and no agent session to --resume; wait for its session to be recorded and try again", job.ID)
 		}
 		now := time.Now().UTC()
@@ -114,7 +126,7 @@ func (s *Service) TellWithReceipt(ctx context.Context, raw JobRequest, from, tex
 		if stats.LastMessageAt == nil || now.After(*stats.LastMessageAt) {
 			stats.LastMessageAt = &now
 		}
-		receipt = TellReceipt{JobID: job.ID, Agent: job.Spec.Agent, Status: job.Status, MessageStats: stats, MessagingEnabled: support.Enabled, MessagingSource: support.Source, Warning: support.Warning}
+		receipt = TellReceipt{JobID: job.ID, Agent: job.Spec.Agent, Status: job.Status, AgentSession: session, MessageStats: stats, MessagingEnabled: support.Enabled, MessagingSource: support.Source, Warning: support.Warning}
 		return nil
 	})
 	return receipt, err
@@ -259,7 +271,7 @@ func (s *Service) Say(ctx context.Context, raw JobRequest, text string) (receipt
 	defer cancel()
 	if channel.PeerJob != nil {
 		parent := channel.PeerJob
-		reply, err := s.TellWithReceipt(deliveryCtx, JobRequest{CWD: parent.CWD, JobID: parent.JobID}, job.ID, messageHeader(job)+entry.Text)
+		reply, err := s.tellWithReceipt(deliveryCtx, JobRequest{CWD: parent.CWD, JobID: parent.JobID}, job.ID, messageHeader(job)+entry.Text, false)
 		switch {
 		case err != nil:
 			entry.Status, entry.Reason = "queued", "launcher job inbox unavailable: "+err.Error()
@@ -328,13 +340,10 @@ func PrepareTurnInbox(ctx context.Context, job jobs.Job) (carry TurnInbox, prepa
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].entry.Time.Before(entries[j].entry.Time) })
 	var text strings.Builder
 	if len(entries) > 0 {
-		text.WriteString("\n\nLauncher messages sent while the job ran (reserved for this attempt):\n")
+		text.WriteString("\n\nMessages from the orchestrator (reserved for this attempt):\n")
 	}
 	for _, item := range entries {
 		fmt.Fprintf(&text, "[%s · %s · job %s] %s\n", item.entry.Time.Format(time.RFC3339Nano), item.entry.From, item.id, item.entry.Text)
-	}
-	if len(entries) > 0 {
-		text.WriteString("\n")
 	}
 	carry.Text = text.String()
 	return carry, nil

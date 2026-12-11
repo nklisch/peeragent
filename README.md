@@ -480,8 +480,9 @@ bin/peeragent --agent codex --model luna -- "review 20261027T161759Z-654b65f7"
 
 ## Job messages
 
-The launcher can reply to a running job, and the job can ask its launcher a
-question without receiving terminal-control addresses:
+The launcher can reply to a running job — or queue a message on a finished job
+with a recorded session for its next `--resume` — and the job can ask its
+launcher a question without receiving terminal-control addresses:
 
 ```sh
 peeragent tell <job-id> [--cwd DIR] '<text>'  # launcher → job mailbox
@@ -521,6 +522,7 @@ separated by a blank line. Paths are relative to the calling process.
 
 `tell` confirms persisted delivery, for example:
 `delivered to job <id> (<agent>, <status>); unread 3, oldest 2h14m; the job reads its inbox between long steps`.
+On a finished job with a recorded session, `tell` queues the message as unread and prints `queued for the session's next resume (<session>) on job <id> (<agent>, <status>); ...`; a finished job with no session is refused.
 Delivery does not mean the job has read the reply. The count and oldest unread
 age come from the delivery lock; the job may read the reply immediately afterward.
 Status and job listings expose `oldest_unread_at` and `oldest_unread_age` alongside
@@ -532,8 +534,8 @@ running prompt are excluded until their reservation is released.
 
 New jobs record `messaging_enabled` in `job.json`, and launch JSON reports that same saved state.
 `tell` to a job without messaging prints `queued for the next --resume (N pending)`
-when its agent session is known. Replies stay in the job folder and are prepended to the next
-resume prompt, clearly labelled as messages sent while the job ran. If no session is known,
+when its agent session is known. Replies stay in the job folder and are appended after the next
+resume prompt, clearly labelled as messages from the orchestrator. If no session is known,
 `tell` exits non-zero and says the message was not queued; retry after the session is recorded.
 
 For older jobs without that field, a saved messaging preamble or an outbound `say` entry proves messaging
@@ -554,7 +556,7 @@ After asking a question, watch your inbox for the answer: run `peeragent inbox` 
 until it arrives, and keep doing independent work meanwhile.
 
 `--no-preamble` sends task text only. Each command inside a job announces unread
-replies on stderr. Resumes include unread messages in the new
+replies on stderr. Resumes append unread messages after the new
 prompt and reserve them, hiding them from the running target's inbox and unread
 count. Target output and an accepted turn mark them read; startup failure,
 capacity/login refusal or interruption releases them. A dead worker's unresolved reservation recovers

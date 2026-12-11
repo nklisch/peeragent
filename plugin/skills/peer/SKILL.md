@@ -169,8 +169,10 @@ For a running job, send a reply with:
 <resolved-peeragent-bin> tell <job-id> --prompt-file <path>
 ```
 
-Finished jobs require `--resume`. Use single quotes or `--prompt-file` so
-backticks are not expanded by the shell.
+On a finished job with a recorded session, `tell` queues the message for the
+session's next `--resume` (delivered after the resume prompt, then marked read)
+and refuses finished jobs with no session. Use single quotes or `--prompt-file`
+so backticks are not expanded by the shell.
 
 Inside a job, `peeragent inbox` reads and acknowledges replies, and every
 command announces unread replies on stderr. If a tool display truncates inbox

@@ -8,8 +8,10 @@ as with launch. Files are relative to the caller, independently of `--cwd`.
 Messaging does not read stdin.
 The usual job index resolves the directory unless `--cwd` overrides it. A reply
 appends `{time, from, text}` to `inbox.jsonl`. `from` uses the caller's Herdr pane,
-its peeragent job identity, or `launcher`. A finished job refuses replies and
-suggests `--resume <agent-session>`.
+its peeragent job identity, or `launcher`. A finished job with a recorded agent
+session queues the message as unread for the session's next `--resume` and prints
+`queued for the session's next resume (<session>) on job <id> (<agent>, <status>); ...`;
+a finished job with no session is refused.
 
 `tell` confirms persisted delivery, for example:
 `delivered to job <id> (<agent>, <status>); unread 3, oldest 2h14m; the job reads its inbox between long steps`.
@@ -24,8 +26,8 @@ running prompt are excluded until their reservation is released.
 
 New jobs record `messaging_enabled` in `job.json`, and launch JSON reports that same saved state.
 `tell` to a job without messaging prints `queued for the next --resume (N pending)`
-when its agent session is known. Replies stay in the job folder and are prepended to the next
-resume prompt, clearly labelled as messages sent while the job ran. If no session is known,
+when its agent session is known. Replies stay in the job folder and are appended after the next
+resume prompt, clearly labelled as messages from the orchestrator. If no session is known,
 `tell` exits non-zero and says the message was not queued; retry after the session is recorded.
 
 For older jobs without that field, a saved messaging preamble or an outbound `say` entry proves messaging

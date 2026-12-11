@@ -121,9 +121,10 @@ both `--agent` and `--model`; there is no default agent or model.
 
 Jobs receive `PEERAGENT_JOB_ID` and `PEERAGENT_JOB_DIR` and a standard messaging
 preamble, unless `--no-preamble` requests task text only. `peeragent tell <job-id>
-[--cwd DIR] "<text>"` appends launcher replies to running jobs. `peeragent inbox`
+[--cwd DIR] "<text>"` delivers launcher replies to running jobs, or queues them on
+finished jobs with a recorded session for the session's next `--resume`. `peeragent inbox`
 prints and acknowledges unread replies; commands inside a job announce unread
-counts on stderr. Resumes carry unread replies into the resumed prompt.
+counts on stderr. Resumes append unread replies after the resumed prompt.
 
 Use `peeragent say` only to ask a question you can't settle yourself, never for status or progress updates.
 Your final handback carries the final status, so don't repeat it in a message.

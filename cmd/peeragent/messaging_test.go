@@ -353,12 +353,22 @@ func TestTellInboxNoticeAndStatus(t *testing.T) {
 	if final.Metadata.InboxUnread != 0 || len(final.Conversation) != 2 {
 		t.Fatalf("result %#v", final)
 	}
-	// A finished job keeps its conversation and gives a useful resume hint.
+	// A finished job with no session refuses tell and stores nothing.
 	cliResult(t, root, "--cancel", job.ID)
-	cmd = exec.Command(os.Args[0], "tell", job.ID, "--cwd", root, "too late")
-	output, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(output), "--resume") {
-		t.Fatalf("finished tell %v %s", err, output)
+	noSession, err := jobs.NewStore(root).Create(root, jobs.ExecSpec{Agent: "codex"}, "no-session task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noSession.Status = jobs.StatusComplete
+	if err := jobs.NewStore(root).Save(noSession); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := controlOutput(t, root, "tell", noSession.ID, "--cwd", root, "too late")
+	if err == nil || !strings.Contains(out+stderr, "message not queued") || !strings.Contains(out+stderr, "no agent session to resume") {
+		t.Fatalf("finished tell without session: out=%q err=%q %v", out, stderr, err)
+	}
+	if m, mErr := jobs.NewStore(root).Mailbox(noSession.ID); mErr != nil || len(m.Inbox) != 0 {
+		t.Fatalf("finished job without session stored message: %#v %v", m, mErr)
 	}
 }
 
@@ -608,4 +618,126 @@ func consumeTestInbox(store jobs.Store, id string) ([]jobs.Message, error) {
 	var entries []jobs.Message
 	err := store.ReadInbox(id, func(batch []jobs.Message) error { entries = batch; return nil })
 	return entries, err
+}
+
+func TestTellFinishedJobQueuesAndDeliversOnResume(t *testing.T) {
+	for _, async := range []bool{false, true} {
+		name := "blocking"
+		if async {
+			name = "async"
+		}
+		t.Run(name, func(t *testing.T) {
+			root, _ := fakeMessagingEnvironment(t)
+			store := jobs.NewStore(root)
+			finished, err := store.Create(root, jobs.ExecSpec{Agent: "codex", Model: "gpt-6.1-terra"}, "suspended task")
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := "suspended-session-" + name
+			finished.AgentSession = session
+			finished.Status = jobs.StatusComplete
+			if err := store.Save(finished); err != nil {
+				t.Fatal(err)
+			}
+			if err := jobs.IndexJob(finished.ID, root); err != nil {
+				t.Fatal(err)
+			}
+			if err := jobs.IndexSession("codex", session, root); err != nil {
+				t.Fatal(err)
+			}
+
+			for i, text := range []string{"first redirect", "second redirect"} {
+				stdout, stderr, err := controlOutput(t, root, "tell", finished.ID, text)
+				if err != nil || stderr != "" {
+					t.Fatalf("tell %d failed: out=%q err=%q %v", i+1, stdout, stderr, err)
+				}
+				if strings.Count(strings.TrimRight(stdout, "\n"), "\n") != 0 {
+					t.Fatalf("expected one-line receipt, got %q", stdout)
+				}
+				if !strings.Contains(stdout, "queued for the session's next resume") || !strings.Contains(stdout, session) || !strings.Contains(stdout, fmt.Sprintf("unread %d", i+1)) {
+					t.Fatalf("unexpected finished tell receipt: %q", stdout)
+				}
+			}
+
+			// messages reports queued entries as unread without consuming them.
+			msgText, stderr, err := controlOutput(t, root, "messages", finished.ID)
+			if err != nil || stderr != "" || strings.Count(msgText, "(unread)") != 2 || !strings.Contains(msgText, "first redirect") || !strings.Contains(msgText, "second redirect") {
+				t.Fatalf("messages text before resume: %q %q %v", msgText, stderr, err)
+			}
+			msgJSON, stderr, err := controlOutput(t, root, "messages", finished.ID, "--json")
+			if err != nil || stderr != "" {
+				t.Fatalf("messages json before resume: %q %q %v", msgJSON, stderr, err)
+			}
+			for _, line := range strings.Split(strings.TrimSpace(msgJSON), "\n") {
+				var entry jobs.Message
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatal(err)
+				}
+				if entry.Direction != "inbox" || entry.Status != "unread" {
+					t.Fatalf("expected unread inbox entry, got %#v", entry)
+				}
+			}
+
+			// A plain --resume delivers both messages after the given prompt, marked as from the orchestrator, in order, each once.
+			args := []string{"--resume", session}
+			if async {
+				args = append(args, "--async")
+			}
+			args = append(args, "heavy jobs finished; continue")
+			res := cliResult(t, t.TempDir(), args...)
+			if async {
+				res = cliResult(t, root, "--wait", res.Metadata.JobID)
+			}
+			var snapshot struct {
+				Prompt string
+			}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(res.Details, "stdout:\n")), &snapshot); err != nil {
+				t.Fatalf("snapshot %v %s", err, res.Details)
+			}
+			promptIdx := strings.Index(snapshot.Prompt, "heavy jobs finished; continue")
+			headerIdx := strings.Index(snapshot.Prompt, "Messages from the orchestrator")
+			firstIdx := strings.Index(snapshot.Prompt, "first redirect")
+			secondIdx := strings.Index(snapshot.Prompt, "second redirect")
+			if promptIdx < 0 || headerIdx <= promptIdx || firstIdx <= headerIdx || secondIdx <= firstIdx ||
+				strings.Count(snapshot.Prompt, "first redirect") != 1 || strings.Count(snapshot.Prompt, "second redirect") != 1 {
+				t.Fatalf("resume prompt did not append messages in order once: %q", snapshot.Prompt)
+			}
+
+			// Messages are now marked read in mailbox and messages output.
+			m, err := store.Mailbox(finished.ID)
+			if err != nil || m.UnreadCount() != 0 || m.Read != 2 {
+				t.Fatalf("mailbox after resume: %#v %v", m, err)
+			}
+			msgText, stderr, err = controlOutput(t, root, "messages", finished.ID)
+			if err != nil || stderr != "" || strings.Count(msgText, "(read)") != 2 || strings.Contains(msgText, "(unread)") {
+				t.Fatalf("messages text after resume: %q %q %v", msgText, stderr, err)
+			}
+
+			// A subsequent resume does not redeliver them.
+			again := cliResult(t, root, "--resume", session, "follow-up")
+			if strings.Contains(again.Details, "first redirect") || strings.Contains(again.Details, "second redirect") {
+				t.Fatalf("messages redelivered on second resume: %s", again.Details)
+			}
+		})
+	}
+
+	// inbox also reports a queued message on a finished job before resume consumes it.
+	root, _ := fakeMessagingEnvironment(t)
+	store := jobs.NewStore(root)
+	finished, err := store.Create(root, jobs.ExecSpec{Agent: "codex", Model: "gpt-6.1-terra"}, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished.AgentSession = "inbox-check-session"
+	finished.Status = jobs.StatusComplete
+	if err := store.Save(finished); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := controlOutput(t, root, "tell", finished.ID, "queued for inbox check"); err != nil || stderr != "" {
+		t.Fatalf("tell: %q %v", stderr, err)
+	}
+	stdout, stderr, err := messageCLI(t, finished, "inbox")
+	if err != nil || !strings.Contains(stderr, "1 unread message(s)") || !strings.Contains(stdout, "queued for inbox check") {
+		t.Fatalf("inbox on finished job: out=%q err=%q %v", stdout, stderr, err)
+	}
 }

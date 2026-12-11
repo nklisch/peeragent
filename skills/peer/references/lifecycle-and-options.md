@@ -36,9 +36,9 @@ ZAI provider and retry.
   message is retained as `queued` in the job's `--result` conversation with no
   automatic retry. Native submission has no acceptance/read acknowledgement.
 - `--status` shows mailbox counts and unread ages; `--result` includes the
-  ordered conversation after the agent message. Resumes carry unread replies
-  into their prompt. `--no-preamble` suppresses standard execution/messaging
-  instructions and sends task text only.
+  ordered conversation after the agent message. Resumes append unread replies
+  after their prompt, labelled as messages from the orchestrator. `--no-preamble`
+  suppresses standard execution/messaging instructions and sends task text only.
 - Replies carried in a prompt are reserved by that attempt and hidden from its
   inbox, unread notice, and status count while it runs. Target output and a
   non-capacity outcome mark them read. Startup failure, cancellation, and

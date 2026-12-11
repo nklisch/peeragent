@@ -8,9 +8,9 @@ import (
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
-// resumeUnreadPrompt follows the unread messages a --resume carries into the
+// resumeUnreadPrompt precedes the unread messages a --resume carries into the
 // next turn's prompt (see app.PrepareTurnInbox).
-const resumeUnreadPrompt = "Your last turn ended without reading the launcher messages above. Read each one, revise what you did to follow them, and hand back again."
+const resumeUnreadPrompt = "Your last turn ended without reading the messages from the orchestrator below. Read each one, revise what you did to follow them, and hand back again."
 
 // resumeUnreadArgs turns `--resume-unread JOB [--cwd DIR] [launch flags]` into
 // the async resume of that job's session. The resume carries every unread
