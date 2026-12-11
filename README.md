@@ -409,7 +409,46 @@ Usage → Limits view can show the same accounts: add the HTTP source
 `http://127.0.0.1:4319/t3/quota.json` under Settings → Providers → Usage
 providers. Desktop notifications say when every account is spent for a quota
 group or an account needs signing in; `"notifications_off": true` in
-`pool.json` stops them.
+`pool.json` stops them. Each account on the page (both Antigravity and Codex)
+also has per-window **Stop at** (usage % at which the pool hands new jobs on)
+and **Reserve** (share % kept back untouched until the window resets) sliders
+that save immediately to `pool.json` and apply on the next job placement.
+
+### Several Codex accounts
+
+Codex jobs can rotate across several OpenAI accounts using the same pool
+machinery. Your existing single Codex sign-in (`~/.codex` or `$CODEX_HOME`) is
+automatically adopted as `default` (priority `0`) on first use without copying
+or moving its files. Add another account in one command:
+
+```sh
+peeragent codex-pool add NAME            # creates CODEX_HOME for NAME and starts `codex login`
+peeragent codex-pool add NAME --device-auth  # device-code sign-in for headless machines
+peeragent codex-pool status              # per account: ready/spent/waiting/needs sign-in,
+                                         # 5-hour & weekly usage with reset times, and reset offers
+peeragent codex-pool plan                # read-only staggered weekly slots and holds
+```
+
+peeragent never reads, prints, or stores Codex tokens beyond what `codex login`
+writes into each account's own `CODEX_HOME`. Usage for each account's 5-hour
+and weekly windows (with reset times, plan type, credit balance, and any
+OpenAI-granted usage reset credits on offer) is read through `codex app-server`
+and shown in `peeragent codex-pool status` as well as on the local accounts
+page (`http://127.0.0.1:4319/`) beside the Antigravity accounts. When OpenAI
+grants an account a usage reset credit, a **Claim reset** button appears beside
+that account on the pool page; resets are never claimed automatically.
+
+Hand-on follows the same rules as the Antigravity pool: the account whose
+weekly limit resets soonest goes first (draining a weekly limit before handing
+on by default, while stepping around a low 5-hour limit), then by priority,
+and a Codex job that meets one account's usage limit or sign-in error
+continues on the next enabled account automatically under the same job id.
+`metadata.account` names the account by its pool name only, and `--account NAME`
+pins a Codex job to one account. `peeragent codex-pool login NAME` signs an
+account in again, `test NAME` checks sign-in and refreshes usage, and `enable`,
+`disable`, `priority NAME N`, and `remove NAME --yes` (which leaves an adopted
+`~/.codex` folder untouched) manage the pool. The pool lives in
+`~/.config/peeragent/codex-pool/` (`PEERAGENT_CODEX_POOL_DIR` overrides it).
 
 Codex also supports profiles:
 

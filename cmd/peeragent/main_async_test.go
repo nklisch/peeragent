@@ -28,6 +28,10 @@ func TestMain(m *testing.M) {
 		return
 	}
 	if filepath.Base(os.Args[0]) == "codex" || filepath.Base(os.Args[0]) == "codex.exe" {
+		if os.Getenv("PEERAGENT_FAKE_CODEX_POOL") == "1" {
+			fakeCodexPoolMain()
+			return
+		}
 		fakeCodexMain()
 		return
 	}

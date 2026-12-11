@@ -39,3 +39,33 @@ func terminalControlVariable(name string) bool {
 	}
 	return false
 }
+
+func applyEnvOverrides(base, extra, removed []string) []string {
+	if len(extra) == 0 && len(removed) == 0 {
+		return base
+	}
+	drop := map[string]bool{}
+	norm := func(k string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	for _, k := range removed {
+		drop[norm(k)] = true
+	}
+	for _, kv := range extra {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			drop[norm(k)] = true
+		}
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		k, _, _ := strings.Cut(entry, "=")
+		if drop[norm(k)] {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, extra...)
+}

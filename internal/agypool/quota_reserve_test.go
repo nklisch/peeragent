@@ -159,8 +159,8 @@ func TestAfterWaitingOnAProbeTheChoiceProbesAgain(t *testing.T) {
 			store := poolWith(t)
 			if err := store.Update(time.Now(), func(_ *Config, st *State) ([]Event, error) {
 				st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
-				*st = st.clone()
-				account := st.account("a")
+				*st = st.Clone()
+				account := st.Account("a")
 				account.QuotaProbing = time.Now().Add(time.Minute) // another process probes a
 				st.Accounts["a"] = account
 				return nil, nil
@@ -172,7 +172,7 @@ func TestAfterWaitingOnAProbeTheChoiceProbesAgain(t *testing.T) {
 				now := time.Now().UTC()
 				_ = store.Update(now, func(_ *Config, st *State) ([]Event, error) {
 					*st = ApplyQuota(*st, "a", reading(tc.aLeft, now.Add(time.Hour), now), QuotaFromProbe, now)
-					account := st.account("a")
+					account := st.Account("a")
 					account.QuotaProbing = time.Time{}
 					st.Accounts["a"] = account
 					return nil, nil

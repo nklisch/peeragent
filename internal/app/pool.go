@@ -7,7 +7,11 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/nklisch/peeragent/internal/accountpool"
+	"github.com/nklisch/peeragent/internal/agent"
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/codex"
+	"github.com/nklisch/peeragent/internal/codexpool"
 	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/gemini"
 	"github.com/nklisch/peeragent/internal/input"
@@ -38,6 +42,54 @@ func execGemini(ctx context.Context, delegation input.Delegation, opts gemini.Op
 	}
 	pooled := gemini.PoolOptions{Pin: delegation.Account, ResumeAccount: delegation.ResumeAccount, Handoff: handoffFor(ctx, delegation)}
 	return gemini.ExecAccounts(ctx, opts, pooled, agypool.JobPort{Store: store, OnChoose: jobAccountRecorder(ctx, delegation.CWD), Probe: store.ProbeQuotaFor})
+}
+
+// execCodex runs a Codex job on the Codex account pool when one is set up (or
+// auto-adopted from the user's existing Codex sign-in). With no account in the
+// pool, codex runs on its own default sign-in.
+func execCodex(ctx context.Context, delegation input.Delegation, opts codex.Options) (executil.Result, error) {
+	store, err := codexpool.Open()
+	if err != nil {
+		return executil.Result{ExitCode: 1, FailureMessage: err.Error()}, err
+	}
+	if _, err := store.EnsureAdopted(); err != nil {
+		return executil.Result{ExitCode: 1, FailureMessage: err.Error()}, err
+	}
+	cfg, _, err := store.Load()
+	if err != nil {
+		return executil.Result{ExitCode: 1, FailureMessage: err.Error()}, err
+	}
+	if len(cfg.Accounts) == 0 {
+		if delegation.Account != "" {
+			err := fmt.Errorf("--account %s: the Codex account pool has no accounts; add one with `peeragent codex-pool add NAME`", delegation.Account)
+			return executil.Result{ExitCode: 2, FailureMessage: err.Error()}, err
+		}
+		return codex.Exec(ctx, opts)
+	}
+	resumeAccount := delegation.ResumeAccount
+	if delegation.Resume != "" && delegation.Account == "" && resumeAccount == "" {
+		// Pre-pool Codex sessions live in the adopted default CODEX_HOME.
+		if adopted := store.AdoptedAccountName(cfg); adopted != "" {
+			resumeAccount = adopted
+		} else {
+			return codex.Exec(ctx, opts)
+		}
+	}
+	h := handoffFor(ctx, delegation)
+	pooled := accountpool.PoolOptions{
+		Pin:           delegation.Account,
+		ResumeAccount: resumeAccount,
+		Handoff: accountpool.Handoff{
+			JobID:         h.JobID,
+			StartRevision: h.StartRevision,
+			Task:          h.Task,
+		},
+	}
+	return codex.ExecAccounts(ctx, opts, pooled, codexpool.JobPort{
+		Store:    store,
+		OnChoose: jobAccountRecorder(ctx, delegation.CWD),
+		Probe:    store.ProbeQuotaFor,
+	})
 }
 
 // handoffFor is what a fresh conversation continuing this job's work is
@@ -117,9 +169,27 @@ func sessionAccount(previous []jobs.Job) string {
 	return latest.SessionAccount
 }
 
-// checkAccount refuses a launch pinned to an account the pool does not have.
-func checkAccount(name string) error {
+// checkAccount refuses a launch pinned to an account the target's pool does not have.
+func checkAccount(targetAgent, name string) error {
 	if name == "" {
+		return nil
+	}
+	if targetAgent == string(agent.CodexID) {
+		store, err := codexpool.Open()
+		if err != nil {
+			return err
+		}
+		_, _ = store.EnsureAdopted()
+		cfg, _, err := store.Load()
+		if err != nil {
+			return err
+		}
+		if !cfg.Has(name) {
+			if len(cfg.Accounts) == 0 {
+				return errors.New("--account " + name + ": the Codex account pool has no accounts; add one with `peeragent codex-pool add NAME`")
+			}
+			return fmt.Errorf("--account %s: the Codex account pool has no account by that name; `peeragent codex-pool status` lists them", name)
+		}
 		return nil
 	}
 	store, err := agypool.Open()

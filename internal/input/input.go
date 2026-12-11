@@ -84,7 +84,10 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		return parseMessage(args, getwd)
 	}
 	if len(args) > 0 && args[0] == "agy-pool" {
-		return parsePool(args[1:])
+		return parsePool("agy", args[1:])
+	}
+	if len(args) > 0 && args[0] == "codex-pool" {
+		return parsePool("codex", args[1:])
 	}
 	parsed, err := parseArgs(args)
 	if err != nil {
@@ -352,7 +355,7 @@ func isInteractiveTTY(stdin io.Reader) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-const RealCommands = "say, tell, inbox, messages, agy-pool; controls: --jobs, --status, --result, --wait, --wait-any, --cancel"
+const RealCommands = "say, tell, inbox, messages, agy-pool, codex-pool; controls: --jobs, --status, --result, --wait, --wait-any, --cancel"
 
 var commandWord = regexp.MustCompile(`^[a-z][a-z-]*$`)
 

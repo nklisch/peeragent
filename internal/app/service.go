@@ -172,14 +172,14 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	}
 	delegation, warning, err := resumeOptions(delegation, previous)
 	if err == nil {
-		err = checkAccount(delegation.Account)
+		err = checkAccount(delegation.Agent, delegation.Account)
 	}
 	if err != nil {
 		res := failedDelegationResult(delegation, err)
 		res.Metadata.ExitCode = 2
 		return res, err
 	}
-	if delegation.Resume != "" && delegation.Agent == string(agent.GeminiID) {
+	if delegation.Resume != "" && (delegation.Agent == string(agent.GeminiID) || delegation.Agent == string(agent.CodexID)) {
 		delegation.ResumeAccount = sessionAccount(previous)
 	}
 	delegation.TaskText = movedFolderNote(delegation, previous) + delegation.TaskText

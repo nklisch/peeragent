@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/codexpool"
 	"github.com/nklisch/peeragent/internal/input"
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/poolpage"
@@ -33,15 +34,30 @@ func poolServe(ctx context.Context, out io.Writer, store agypool.Store, pool *in
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
-	server, err := poolpage.New(poolpage.Options{
+	var codexStore *codexpool.Store
+	if cs, err := codexpool.Open(); err == nil {
+		_, _ = cs.EnsureAdopted()
+		codexStore = &cs
+	}
+	opts := poolpage.Options{
 		Store:      store,
+		CodexStore: codexStore,
 		OpenLink:   open,
 		Probe:      store.ProbeQuota,
 		PrimeProbe: store.ProbeQuotaFor,
 		Prime: func(ctx context.Context, account, group string) error {
 			return store.RunPrimeJob(ctx, exe, account, group)
 		},
-	}, pool.Port)
+	}
+	if codexStore != nil {
+		cs := *codexStore
+		opts.CodexProbe = cs.ProbeQuota
+		opts.CodexPrimeProbe = cs.ProbeQuotaFor
+		opts.CodexPrime = func(ctx context.Context, account, group string) error {
+			return cs.RunPrimeJob(ctx, exe, account, group)
+		}
+	}
+	server, err := poolpage.New(opts, pool.Port)
 	if err != nil {
 		return err
 	}

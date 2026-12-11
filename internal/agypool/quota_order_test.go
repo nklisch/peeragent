@@ -138,8 +138,8 @@ func TestAProbeAndAJobNeverShareAnAccount(t *testing.T) {
 	running["a"] = []RunningJob{{JobID: "j"}}
 	runningMu.Unlock()
 	if err := store.Update(time.Now(), func(_ *Config, st *State) ([]Event, error) {
-		*st = st.clone()
-		account := st.account("a")
+		*st = st.Clone()
+		account := st.Account("a")
 		account.QuotaProbedAt = time.Time{}
 		st.Accounts["a"] = account
 		return nil, nil

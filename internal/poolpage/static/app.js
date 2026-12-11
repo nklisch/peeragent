@@ -1,20 +1,21 @@
 "use strict";
-// The account pool's page. It polls /api/pool every 5 seconds while the tab
-// is visible (every second while a sign-in is in flight) and ticks its
-// countdowns every second in between. Every write carries the CSRF value the
-// page was served with.
+// The account pools' page (Codex + Antigravity). It polls /api/pool every 5
+// seconds while the tab is visible (every second while a sign-in is in flight)
+// and ticks countdowns every second in between. Every write carries the CSRF
+// value the page was served with.
 
 const CSRF = document.querySelector('meta[name="csrf"]').content;
 const POLL_MS = 5000;
 const FAST_MS = 1000;
-const GROUP_NAMES = { "gemini": "Gemini", "non-google": "Opus" };
-const GROUP_TITLES = { "gemini": "Gemini models", "non-google": "Non-Google models" };
+const GROUP_NAMES = { "gemini": "Gemini", "non-google": "Opus", "codex": "Codex" };
+const GROUP_TITLES = { "gemini": "Gemini models", "non-google": "Non-Google models", "codex": "Codex models" };
 
 let view = null;
 let clockOffset = 0; // server time minus this browser's time
 let pollTimer = null;
-let dialog = null; // {kind: "signin", id} | {kind: "remove", name}
+let dialog = null; // {kind: "signin"|"codex-signin"|"codex-add"|"remove"|"codex-reset", ...}
 let note = null;
+let sliderDragging = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,7 +39,6 @@ function now() { return Date.now() + clockOffset; }
 function time(iso) { return iso ? Date.parse(iso) : 0; }
 function groupName(group) { return GROUP_NAMES[group] || group; }
 
-// at is a local clock time: today's as 18:40, this week's as Thu 09:05.
 function at(ms) {
   const d = new Date(ms);
   const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -70,7 +70,6 @@ function ago(ms) {
   return span(past).replace(/ \d+s$/, "") + " ago";
 }
 
-// A live countdown: its text is redrawn every second.
 function live(ms, render) {
   const node = el("span", { class: "live" });
   node._render = () => { node.textContent = render(ms); };
@@ -101,7 +100,7 @@ async function refresh() {
     clockOffset = time(data.now) - Date.now();
     view = data;
     $("stale").hidden = true;
-    render();
+    if (!sliderDragging) render();
   } catch (err) {
     $("stale").hidden = false;
   }
@@ -109,7 +108,10 @@ async function refresh() {
 }
 
 function signInFlight() {
-  return view && view.sign_ins.some((s) => s.phase !== "done" && s.phase !== "failed");
+  if (!view) return false;
+  if ((view.sign_ins || []).some((s) => s.phase !== "done" && s.phase !== "failed")) return true;
+  if (view.codex && (view.codex.sign_ins || []).some((s) => s.phase !== "done" && s.phase !== "failed")) return true;
+  return false;
 }
 
 function schedule() {
@@ -153,23 +155,33 @@ async function act(path, body, busy) {
 
 function render() {
   renderNote();
-  renderStrip();
-  renderCards();
-  renderEvents();
+  const hasCodex = Boolean(view && view.codex);
+  $("codex-section").hidden = !hasCodex;
+  $("add-codex").hidden = !hasCodex;
+  if (hasCodex) {
+    renderStrip($("codex-strip"), view.codex);
+    renderCards($("codex-cards"), view.codex, "codex");
+    renderEvents($("codex-events"), view.codex.events || []);
+  }
+  renderStrip($("strip"), view);
+  renderCards($("cards"), view, "agy");
+  renderEvents($("events"), view.events || []);
   renderDialog();
 }
 
-function runningIn(group) {
+function runningIn(poolView, group) {
   let n = 0;
-  for (const account of view.accounts) n += account.running.filter((j) => j.group === group).length;
+  for (const account of poolView.accounts || []) {
+    n += (account.running || []).filter((j) => j.group === group).length;
+  }
   return n;
 }
 
-function renderStrip() {
-  const tiles = view.groups.map((g) => {
+function renderStrip(container, poolView) {
+  const tiles = (poolView.groups || []).map((g) => {
     const waiting = g.waiting || 0;
     const total = g.ready + g.spent + waiting + g.cooling + g.needs_sign_in;
-    const running = runningIn(g.group);
+    const running = runningIn(poolView, g.group);
     const parts = [];
     if (total === 0) {
       parts.push("no account takes these jobs");
@@ -190,7 +202,7 @@ function renderStrip() {
     }
     if (g.active) {
       parts.push(" · on ", el("b", {}, g.active));
-      const active = view.accounts.find((a) => a.name === g.active);
+      const active = (poolView.accounts || []).find((a) => a.name === g.active);
       const ag = (active && active.groups.find((x) => x.group === g.group)) || {};
       const q = ag.state === "ready" && ag.quota;
       if (q && !q.stale && q.lowest) parts.push(" (" + Math.floor(q.lowest.fraction * 100) + "% left)");
@@ -207,15 +219,15 @@ function renderStrip() {
       }
     }
     return el("div", { class: "tile" },
-      el("div", { class: "m" }, GROUP_TITLES[g.group] || g.label, " ", el("span", { class: "models" }, g.models.map(shortModel).join(", "))),
+      el("div", { class: "m" }, GROUP_TITLES[g.group] || g.label, " ", el("span", { class: "models" }, (g.models || []).map(shortModel).join(", "))),
       el("div", { class: "v" }, parts),
       prime.length ? el("div", { class: "v" }, prime) : null);
   });
-  $("strip").replaceChildren(...tiles);
+  container.replaceChildren(...tiles);
 }
 
 function shortModel(id) {
-  const m = /^(?:gemini-\d+-|claude-)(\w+)/.exec(id);
+  const m = /^(?:gemini-\d+-|claude-|gpt-[0-9.]+-)(\w+)/.exec(id);
   return m ? m[1][0].toUpperCase() + m[1].slice(1) : id;
 }
 
@@ -265,9 +277,9 @@ function primeLine(g) {
   return null;
 }
 
-function groupRow(account, g) {
+function groupRow(poolView, provider, account, g) {
   const [word, tone] = STATE_WORDS[g.state] || [g.state, "warn"];
-  const running = account.running.filter((j) => j.group === g.group).length;
+  const running = (account.running || []).filter((j) => j.group === g.group).length;
   const when = [];
   let why = "";
   if (g.state === "spent" && g.held_until) {
@@ -283,8 +295,7 @@ function groupRow(account, g) {
   } else if (g.next_reset && !(g.quota && !g.quota.stale)) {
     when.push("last told reset " + at(time(g.next_reset)));
   }
-  // The token count is a guide for a group agy has not reported.
-  const spend = g.quota ? null : ((view.spend || {})[account.name] || []).find((x) => x.group === g.group);
+  const spend = provider === "agy" && !g.quota ? ((poolView.spend || {})[account.name] || []).find((x) => x.group === g.group) : null;
   return el("div", { class: "row" },
     el("span", { class: "model" }, groupName(g.group)),
     el("span", { class: "pill " + tone }, word),
@@ -293,41 +304,43 @@ function groupRow(account, g) {
     why ? el("span", { class: "why" }, why) : null,
     slotLine(g),
     primeLine(g),
-    quotaLine(account, g),
+    quotaLine(poolView, provider, account, g),
     spend ? spendLine(g.group, spend) : null);
 }
 
-// quotaLine is what agy last reported of the group: the share left with a
-// bar, the window's reset, and how old the reading is.
-function quotaLine(account, g) {
-  if (!view.quota_readable) {
-    return el("span", { class: "quota none", title: view.quota_note || "" }, "Quota is not read on this host.");
+function quotaLine(poolView, provider, account, g) {
+  const toolName = provider === "codex" ? "codex" : "agy";
+  if (!poolView.quota_readable) {
+    return el("span", { class: "quota none", title: poolView.quota_note || "" }, "Quota is not read on this host.");
   }
   const q = g.quota;
   if (!q) {
-    const probing = account.running.length === 0 && account.enabled && account.sign_in === "signed_in";
-    return el("span", { class: "quota none" }, probing && account.quota_probe_due ? "Quota not read yet: asking agy…" : "Quota not read yet.");
+    const probing = (account.running || []).length === 0 && account.enabled && account.sign_in === "signed_in";
+    return el("span", { class: "quota none" }, probing && account.quota_probe_due ? "Usage not read yet: asking " + toolName + "…" : "Usage not read yet.");
   }
-  const source = q.source === "job" ? "from a running job's agy" : "from an agy started to ask";
-  const rows = (q.windows || []).map((w) => windowRow(w));
+  const source = q.source === "job" ? "from a job's " + toolName : "from " + toolName + " probe";
+  const rows = (q.windows || []).map((w) => windowRow(poolView, account, w));
   if (rows.length === 0) rows.push(el("span", { class: "quota none" }, "Every limit has refilled since it was read."));
-  return el("span", { class: "quota" + (q.stale ? " stale-q" : ""), title: "Reported by agy " + source + (q.stale ? "; too old to move jobs, it only orders them" : "") },
+  return el("span", { class: "quota" + (q.stale ? " stale-q" : ""), title: "Reported by " + toolName + " " + source + (q.stale ? "; too old to move jobs, it only orders them" : "") },
     rows,
     el("span", { class: "age" }, live(time(q.read_at), (ms) => "read " + ago(ms))));
 }
 
 const WINDOW_NAMES = { weekly: "Weekly", "5h": "5-hour", daily: "Daily" };
 
-// windowRow is one limit: "Weekly 30% left · resets Wed 21:22 (in 6d 2h)".
-function windowRow(w) {
+function windowRow(poolView, account, w) {
   const left = Math.max(0, Math.min(1, w.fraction));
   const pct = Math.floor(left * 100);
-  const tone = left <= 0 || left < view.quota_low ? "bad" : left < 0.3 ? "warn" : "ok";
+  const t = account.thresholds || { stop_5h: 90, reserve_5h: 0, stop_weekly: 100, reserve_weekly: 0 };
+  const stopPct = w.window === "weekly" ? t.stop_weekly : t.stop_5h;
+  const reservePct = w.window === "weekly" ? t.reserve_weekly : t.reserve_5h;
+  const usedPct = 100 - pct;
+  const tone = left <= 0 || pct <= reservePct || (stopPct < 100 && usedPct >= stopPct) ? "bad"
+    : left < 0.3 ? "warn" : "ok";
   const text = [(WINDOW_NAMES[w.window] || w.window) + " " + pct + "% left"];
   if (left < 1 && w.reset_at) {
     text.push(" · resets " + at(time(w.reset_at)) + " (", live(time(w.reset_at), countdown), ")");
   } else {
-    // A full limit's reset is only the read time plus its length.
     text.push(" · not started: begins at first use");
   }
   return el("span", { class: "win" },
@@ -335,7 +348,6 @@ function windowRow(w) {
     el("span", { class: "qt" }, text));
 }
 
-// tokens is a count in plain words: 950, 12.5 k, 1.2 M.
 function tokens(n) {
   if (n < 1000) return String(n);
   if (n < 1e6) return (n / 1e3).toFixed(n < 1e4 ? 1 : 0) + " k";
@@ -357,35 +369,146 @@ function spendLine(group, s) {
   return el("span", { class: "spend", title: "Read from this account's own conversations on this machine" }, parts);
 }
 
-function card(account) {
+function hasFiveHourWindow(provider, account) {
+  if (provider === "agy") return true;
+  const t = account.thresholds || {};
+  if ((t.stop_5h !== undefined && t.stop_5h !== 90) || (t.reserve_5h !== undefined && t.reserve_5h !== 0)) return true;
+  let sawQuota = false;
+  for (const g of account.groups || []) {
+    if (g.quota && (g.quota.windows || []).length > 0) {
+      sawQuota = true;
+      if (g.quota.windows.some((w) => w.window !== "weekly")) return true;
+    }
+  }
+  return !sawQuota;
+}
+
+function thresholdSlider(label, title, value, onSave) {
+  const valNode = el("span", { class: "thresh-val" }, value + "%");
+  const input = el("input", {
+    type: "range",
+    min: "0",
+    max: "100",
+    step: "1",
+    value: String(value),
+    "aria-label": label,
+    onpointerdown: () => { sliderDragging = true; },
+    onpointerup: () => { sliderDragging = false; },
+    onblur: () => { sliderDragging = false; },
+    oninput: (e) => {
+      sliderDragging = true;
+      valNode.textContent = e.target.value + "%";
+    },
+    onchange: (e) => {
+      sliderDragging = false;
+      const v = Number(e.target.value);
+      valNode.textContent = v + "%";
+      onSave(v, e.target);
+    },
+  });
+  return el("label", { class: "thresh-ctl", title },
+    el("span", { class: "thresh-head" }, label, valNode),
+    input);
+}
+
+function thresholdControls(provider, account) {
+  const t = account.thresholds || { stop_5h: 90, reserve_5h: 0, stop_weekly: 100, reserve_weekly: 0 };
+  const base = provider === "codex"
+    ? `/api/codex/accounts/${encodeURIComponent(account.name)}/thresholds`
+    : `/api/accounts/${encodeURIComponent(account.name)}/thresholds`;
+  const save = (patch, inputEl) => act(base, patch, inputEl);
+  const windows = [];
+  if (hasFiveHourWindow(provider, account)) {
+    windows.push(el("div", { class: "thresh-win" },
+      el("span", { class: "thresh-title" }, "5-hour thresholds"),
+      el("div", { class: "thresh-grid" },
+        thresholdSlider("Stop at", "Usage % at which the pool hands new jobs on to another account", t.stop_5h, (v, el) => save({ stop_5h: v }, el)),
+        thresholdSlider("Reserve", "Share % kept back untouched until this window resets", t.reserve_5h, (v, el) => save({ reserve_5h: v }, el)))));
+  }
+  windows.push(el("div", { class: "thresh-win" },
+    el("span", { class: "thresh-title" }, "Weekly thresholds"),
+    el("div", { class: "thresh-grid" },
+      thresholdSlider("Stop at", "Usage % at which the pool hands new jobs on to another account (100% drains the week)", t.stop_weekly, (v, el) => save({ stop_weekly: v }, el)),
+      thresholdSlider("Reserve", "Share % kept back untouched until the weekly window resets", t.reserve_weekly, (v, el) => save({ reserve_weekly: v }, el)))));
+  return el("div", { class: "thresholds" }, windows);
+}
+
+function codexResetOptionsBlock(account) {
+  const ro = account.reset_options;
+  if (!ro) return null;
+  const parts = [];
+  if (ro.available_resets > 0) {
+    let soonest = 0;
+    for (const c of ro.reset_credits || []) {
+      const exp = time(c.expires_at);
+      if (exp && (!soonest || exp < soonest)) soonest = exp;
+    }
+    const countText = ro.available_resets + (ro.available_resets === 1 ? " free usage reset on offer" : " free usage resets on offer");
+    const info = [countText];
+    if (soonest) info.push(" · ", el("span", { class: "reset-exp" }, "expires " + at(soonest) + " (", live(soonest, countdown), ")"));
+    parts.push(el("div", { class: "reset-bar" },
+      el("span", { class: "reset-info" }, info),
+      el("button", {
+        class: "pri sm",
+        type: "button",
+        title: "Claim one OpenAI-granted reset credit for " + account.name + " (only on your click)",
+        onclick: () => openCodexReset(account),
+      }, "Claim reset")));
+  }
+  if (ro.credits && (ro.credits.unlimited || (ro.credits.has_credits && ro.credits.balance))) {
+    const bal = ro.credits.unlimited ? "unlimited" : trimBalance(ro.credits.balance) + " available";
+    parts.push(el("div", { class: "banked" }, "Credits: " + bal));
+  }
+  return parts.length ? parts : null;
+}
+
+function trimBalance(raw) {
+  const s = String(raw || "").trim();
+  const dot = s.indexOf(".");
+  return dot >= 0 && s.length > dot + 3 ? s.slice(0, dot + 3) : s;
+}
+
+function card(poolView, provider, account) {
   const needsSignIn = account.sign_in !== "signed_in";
   const who = account.sign_in === "needs_verification" ? "Google asks to verify it"
     : account.sign_in === "needs_sign_in" ? "needs sign-in" : "signed in";
   const name = account.name;
-  const busy = view.sign_ins.some((s) => s.account === name && !s.adding && s.phase !== "done" && s.phase !== "failed");
+  const signIns = poolView.sign_ins || [];
+  const busy = signIns.some((s) => s.account === name && !s.adding && s.phase !== "done" && s.phase !== "failed");
+  const apiPrefix = provider === "codex" ? "/api/codex/accounts/" : "/api/accounts/";
+  const plan = account.reset_options && account.reset_options.plan_type;
   return el("article", { class: "card" + (account.enabled ? "" : " off") },
     el("div", { class: "top" },
       el("span", { class: "name" }, name),
+      plan ? el("span", { class: "plan" }, plan) : null,
       el("span", { class: "who" + (needsSignIn ? " bad" : "") }, who),
       account.automatic ? null : el("span", { class: "who", title: "Only jobs that name it with --account run on it" }, "manual"),
       el("span", { class: "prio" }, "priority " + account.priority)),
-    el("div", { class: "rows" }, account.groups.map((g) => groupRow(account, g))),
-    account.banked_resets ? el("div", { class: "banked", title: "peeragent never claims one" }, account.banked_resets + (account.banked_resets === 1 ? " banked reset" : " banked resets") + " you can claim in the desktop app") : null,
-    account.running.length ? el("div", { class: "jobs" }, account.running.map((j) =>
+    el("div", { class: "rows" }, (account.groups || []).map((g) => groupRow(poolView, provider, account, g))),
+    provider === "agy" && account.banked_resets
+      ? el("div", { class: "banked", title: "peeragent never claims one" }, account.banked_resets + (account.banked_resets === 1 ? " banked reset" : " banked resets") + " you can claim in the desktop app") : null,
+    provider === "codex" ? codexResetOptionsBlock(account) : null,
+    thresholdControls(provider, account),
+    (account.running || []).length ? el("div", { class: "jobs" }, account.running.map((j) =>
       el("span", { class: "job", title: j.cwd }, j.job_id + " " + shortModel(j.model || "") + " · " + folderName(j.cwd)))) : null,
     el("div", { class: "foot" },
       el("span", {}, account.last_used_at ? "last used " : "never used", account.last_used_at ? live(time(account.last_used_at), ago) : null),
       el("span", { class: "sp" }),
       account.sign_in === "needs_verification" && account.verification_url
         ? el("button", { class: "link", type: "button", onclick: () => window.open(account.verification_url, "_blank", "noopener") }, "Verify") : null,
-      el("button", { class: needsSignIn ? "pri" : "link", type: "button", disabled: busy, onclick: () => startSignIn(name) }, busy ? "Signing in…" : "Sign in again"),
+      el("button", {
+        class: needsSignIn ? "pri" : "link",
+        type: "button",
+        disabled: busy,
+        onclick: () => provider === "codex" ? startCodexSignIn(name, "") : startSignIn(name),
+      }, busy ? "Signing in…" : "Sign in again"),
       el("label", { class: "switch", title: account.enabled ? "Jobs can take this account" : "Jobs skip this account" },
-        el("input", { type: "checkbox", checked: account.enabled, onchange: (e) => act(`/api/accounts/${encodeURIComponent(name)}/${e.target.checked ? "enable" : "disable"}`, {}, e.target) }),
+        el("input", { type: "checkbox", checked: account.enabled, onchange: (e) => act(`${apiPrefix}${encodeURIComponent(name)}/${e.target.checked ? "enable" : "disable"}`, {}, e.target) }),
         "on"),
-      el("button", { class: "link", type: "button", title: "Take sooner (lower priority number)", "aria-label": "Take sooner", onclick: (e) => act(`/api/accounts/${encodeURIComponent(name)}/priority`, { priority: account.priority - 1 }, e.target) }, "↑"),
-      el("button", { class: "link", type: "button", title: "Take later (higher priority number)", "aria-label": "Take later", onclick: (e) => act(`/api/accounts/${encodeURIComponent(name)}/priority`, { priority: account.priority + 1 }, e.target) }, "↓"),
-      el("button", { class: "link", type: "button", title: "Open a session on it without spending quota", onclick: (e) => { say("Testing " + name + "…", false); act(`/api/accounts/${encodeURIComponent(name)}/test`, {}, e.target); } }, "Test"),
-      el("button", { class: "link danger", type: "button", onclick: () => openRemove(name) }, "Remove")));
+      el("button", { class: "link", type: "button", title: "Take sooner (lower priority number)", "aria-label": "Take sooner", onclick: (e) => act(`${apiPrefix}${encodeURIComponent(name)}/priority`, { priority: account.priority - 1 }, e.target) }, "↑"),
+      el("button", { class: "link", type: "button", title: "Take later (higher priority number)", "aria-label": "Take later", onclick: (e) => act(`${apiPrefix}${encodeURIComponent(name)}/priority`, { priority: account.priority + 1 }, e.target) }, "↓"),
+      el("button", { class: "link", type: "button", title: "Check sign-in and usage without spending quota", onclick: (e) => { say("Testing " + name + "…", false); act(`${apiPrefix}${encodeURIComponent(name)}/test`, {}, e.target); } }, "Test"),
+      el("button", { class: "link danger", type: "button", onclick: () => openRemove(provider, account) }, "Remove")));
 }
 
 function folderName(path) {
@@ -393,20 +516,26 @@ function folderName(path) {
   return parts[parts.length - 1] || path;
 }
 
-// Bars take their width from data-w: the page's security policy allows no
-// inline styles in markup, so the width is set as a property.
 function sizeBars() {
   for (const fill of document.querySelectorAll(".bar .fill")) fill.style.width = fill.dataset.w + "%";
 }
 
-function renderCards() {
-  if (view.accounts.length === 0) {
-    $("cards").replaceChildren(el("div", { class: "empty" },
-      "No accounts yet: Gemini jobs run on Antigravity's own sign-in. ",
-      el("button", { class: "link", type: "button", onclick: () => startSignIn("") }, "Add an account")));
+function renderCards(container, poolView, provider) {
+  const accounts = poolView.accounts || [];
+  if (accounts.length === 0) {
+    const emptyText = provider === "codex"
+      ? "No Codex accounts yet: Codex jobs run on codex's own sign-in. "
+      : "No accounts yet: Gemini jobs run on Antigravity's own sign-in. ";
+    container.replaceChildren(el("div", { class: "empty" },
+      emptyText,
+      el("button", {
+        class: "link",
+        type: "button",
+        onclick: () => provider === "codex" ? openCodexAdd() : startSignIn(""),
+      }, "Add an account")));
     return;
   }
-  $("cards").replaceChildren(...view.accounts.map(card));
+  container.replaceChildren(...accounts.map((a) => card(poolView, provider, a)));
   sizeBars();
 }
 
@@ -416,7 +545,7 @@ function eventLine(e) {
   const job = e.job ? " (job " + e.job + ")" : "";
   const until = e.until ? at(time(e.until)) : "";
   switch (e.kind) {
-    case "added": return [who(e.account), " added"];
+    case "added": return [who(e.account), " added", e.text ? ": " + e.text : ""];
     case "signed_in": return [who(e.account), " signed in"];
     case "sign_in_failed": return [who(e.account), " sign-in did not finish: ", e.text || ""];
     case "tested": return [who(e.account), " tested", e.text ? ": " + e.text : ""];
@@ -431,17 +560,19 @@ function eventLine(e) {
     case "unknown_model": return ["agy reports quota for ", e.model || "a model", ", which fits neither quota group; left out"];
     case "primed": return [who(e.account), " ", g, " weekly window primed"];
     case "prime_failed": return [who(e.account), " ", g, " priming failed", e.text ? ": " + e.text : ""];
+    case "reset": return [who(e.account), " ", e.text || "usage reset claimed"];
+    case "thresholds": return [e.text || [who(e.account), " thresholds updated"]];
     case "enabled": case "disabled": case "priority": return [e.text || [who(e.account), " " + e.kind]];
   }
   return [e.kind, e.account ? [" ", who(e.account)] : "", e.text ? ": " + e.text : ""];
 }
 
-function renderEvents() {
-  if (view.events.length === 0) {
-    $("events").replaceChildren(el("div", { class: "ev" }, "Nothing yet."));
+function renderEvents(container, events) {
+  if (!events || events.length === 0) {
+    container.replaceChildren(el("div", { class: "ev" }, "Nothing yet."));
     return;
   }
-  $("events").replaceChildren(...view.events.map((e) => el("div", { class: "ev" }, at(time(e.at)) + " · ", eventLine(e))));
+  container.replaceChildren(...events.map((e) => el("div", { class: "ev" }, at(time(e.at)) + " · ", eventLine(e))));
 }
 
 // ---- dialogs ----
@@ -458,8 +589,30 @@ async function startSignIn(account) {
   refresh();
 }
 
-function openRemove(name) {
-  dialog = { kind: "remove", name };
+function openCodexAdd() {
+  dialog = { kind: "codex-add" };
+  renderDialog();
+}
+
+async function startCodexSignIn(account, name) {
+  try {
+    const started = await api("/api/codex/sign-in", { account, name });
+    dialog = { kind: "codex-signin", id: started.id };
+    if (view && view.codex) view.codex.sign_ins.push(started);
+    renderDialog();
+  } catch (err) {
+    say(err.message, true);
+  }
+  refresh();
+}
+
+function openRemove(provider, account) {
+  dialog = { kind: "remove", provider, name: account.name, externalHome: Boolean(account.external_home) };
+  renderDialog();
+}
+
+function openCodexReset(account) {
+  dialog = { kind: "codex-reset", account };
   renderDialog();
 }
 
@@ -473,7 +626,10 @@ function renderDialog() {
   box.hidden = !dialog;
   if (!dialog) return;
   if (dialog.kind === "remove") return renderRemove();
-  const s = view && view.sign_ins.find((x) => x.id === dialog.id);
+  if (dialog.kind === "codex-add") return renderCodexAdd();
+  if (dialog.kind === "codex-signin") return renderCodexSignIn();
+  if (dialog.kind === "codex-reset") return renderCodexReset();
+  const s = view && (view.sign_ins || []).find((x) => x.id === dialog.id);
   if (!s) return;
   if (dialog.renderedPhase === s.phase && dialog.renderedLink === s.link) return;
   dialog.renderedPhase = s.phase;
@@ -492,7 +648,7 @@ function renderDialog() {
     body.push(el("ol", {},
       el("li", {}, "Open Google's sign-in page. ",
         el("button", { class: "link", type: "button", onclick: () => window.open(s.link, "_blank", "noopener") }, "Open it"),
-        el("button", { class: "link", type: "button", onclick: (e) => copyLink(s.link, linkBox, e.target) }, "Copy link")),
+        el("button", { class: "link", type: "button", onclick: (e) => copyText(s.link, linkBox, e.target) }, "Copy link")),
       el("li", {}, s.adding ? "Sign in with the Google account you want to add." : "Sign in with " + s.account + "'s Google account."),
       el("li", {}, "Google then lands on a page with a code. Paste the code here, or the whole address from that page's address bar:")));
     body.push(linkBox, code);
@@ -514,13 +670,95 @@ function renderDialog() {
   $("dlg-acts").replaceChildren(...acts);
 }
 
-async function copyLink(link, box, button) {
+function renderCodexAdd() {
+  if (dialog.rendered) return;
+  dialog.rendered = true;
+  $("dlg-title").textContent = "Add a Codex account";
+  const nameInput = el("input", { placeholder: "Pool name (optional — defaults to email prefix)", autocomplete: "off", spellcheck: "false", "aria-label": "Pool name" });
+  const go = el("button", { class: "pri", type: "button", onclick: () => {
+    go.disabled = true;
+    startCodexSignIn("", nameInput.value.trim());
+  } }, "Start sign-in");
+  nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
+  $("dlg-body").replaceChildren(
+    el("p", {}, "Creates an isolated Codex home and runs ", el("b", {}, "codex login --device-auth"), ". Or run ", el("b", {}, "peeragent codex-pool add NAME"), " in a terminal."),
+    nameInput);
+  $("dlg-acts").replaceChildren(el("button", { type: "button", onclick: closeDialog }, "Cancel"), go);
+  setTimeout(() => nameInput.focus(), 0);
+}
+
+function renderCodexSignIn() {
+  const s = view && view.codex && (view.codex.sign_ins || []).find((x) => x.id === dialog.id);
+  if (!s) return;
+  if (dialog.renderedPhase === s.phase && dialog.renderedLink === s.link && dialog.renderedCode === s.user_code) return;
+  dialog.renderedPhase = s.phase;
+  dialog.renderedLink = s.link;
+  dialog.renderedCode = s.user_code;
+  $("dlg-title").textContent = s.adding ? "Add a Codex account" : "Sign " + s.account + " in again";
+  const body = [];
+  const acts = [];
+  if (s.phase === "starting") {
+    body.push(el("p", { class: "status" }, "Starting Codex device sign-in…"));
+    acts.push(el("button", { type: "button", onclick: () => cancelCodexSignIn(s.id) }, "Cancel"));
+  } else if (s.phase === "waiting_for_login") {
+    const steps = [];
+    if (s.link) {
+      const linkBox = el("input", { readonly: true, value: s.link, "aria-label": "Codex sign-in link" });
+      steps.push(el("li", {}, "Open OpenAI's sign-in page. ",
+        el("button", { class: "link", type: "button", onclick: () => window.open(s.link, "_blank", "noopener") }, "Open it"),
+        el("button", { class: "link", type: "button", onclick: (e) => copyText(s.link, linkBox, e.target) }, "Copy link")));
+      body.push(el("ol", {}, ...steps), linkBox);
+    }
+    if (s.user_code) {
+      body.push(el("p", {}, "Enter this one-time code in your browser:"),
+        el("div", { class: "code-box" },
+          s.user_code,
+          el("button", { class: "link sm", type: "button", onclick: (e) => copyText(s.user_code, null, e.target) }, "Copy")));
+    }
+    body.push(el("p", { class: "status" }, "Waiting for you to finish signing in…"));
+    acts.push(el("button", { type: "button", onclick: () => cancelCodexSignIn(s.id) }, "Cancel"));
+  } else {
+    body.push(el("p", { class: "status " + (s.works ? "ok" : "bad") }, s.message || (s.phase === "done" ? "Done." : "Sign-in did not finish.")));
+    acts.push(el("button", { class: "pri", type: "button", onclick: closeDialog }, "Close"));
+  }
+  $("dlg-body").replaceChildren(...body);
+  $("dlg-acts").replaceChildren(...acts);
+}
+
+function renderCodexReset() {
+  if (dialog.rendered) return;
+  dialog.rendered = true;
+  const account = dialog.account;
+  const ro = account.reset_options || {};
+  const count = ro.available_resets || 0;
+  let soonest = 0;
+  for (const c of ro.reset_credits || []) {
+    const exp = time(c.expires_at);
+    if (exp && (!soonest || exp < soonest)) soonest = exp;
+  }
+  $("dlg-title").textContent = "Claim usage reset for " + account.name;
+  const claim = el("button", { class: "pri", type: "button", onclick: async () => {
+    claim.disabled = true;
+    await act(`/api/codex/accounts/${encodeURIComponent(account.name)}/reset`, {});
+    closeDialog();
+  } }, "Claim reset");
+  const details = [
+    el("p", {}, "This claims ", el("b", {}, "1 free Codex reset credit"), " (", count, " available", soonest ? ", earliest expires " + at(soonest) : "", ") on ", el("b", {}, account.name), " through Codex CLI to reset its eligible rate-limit windows now."),
+    el("p", { class: "status" }, "Cost: 1 granted reset credit. peeragent never claims usage resets automatically."),
+  ];
+  $("dlg-body").replaceChildren(...details);
+  $("dlg-acts").replaceChildren(el("button", { type: "button", onclick: closeDialog }, "Cancel"), claim);
+}
+
+async function copyText(text, box, button) {
   try {
-    await navigator.clipboard.writeText(link);
+    await navigator.clipboard.writeText(text);
     button.textContent = "Copied";
   } catch (_) {
-    box.select();
-    button.textContent = "Selected: press Ctrl+C";
+    if (box) {
+      box.select();
+      button.textContent = "Selected: press Ctrl+C";
+    }
   }
 }
 
@@ -551,29 +789,38 @@ async function cancelSignIn(id) {
   refresh();
 }
 
+async function cancelCodexSignIn(id) {
+  try { await api(`/api/codex/sign-in/${id}/cancel`, {}); } catch (_) { /* gone already */ }
+  closeDialog();
+  refresh();
+}
+
 function renderRemove() {
   if (dialog.rendered) return;
   dialog.rendered = true;
   const name = dialog.name;
+  const apiPrefix = dialog.provider === "codex" ? "/api/codex/accounts/" : "/api/accounts/";
   $("dlg-title").textContent = "Remove " + name;
   const typed = el("input", { placeholder: name, autocomplete: "off", spellcheck: "false", "aria-label": "Type the account's name" });
   const remove = el("button", { class: "pri", type: "button", disabled: true, onclick: async () => {
     remove.disabled = true;
-    await act(`/api/accounts/${encodeURIComponent(name)}/remove`, { confirm: typed.value });
+    await act(`${apiPrefix}${encodeURIComponent(name)}/remove`, { confirm: typed.value });
     closeDialog();
   } }, "Remove");
   typed.addEventListener("input", () => { remove.disabled = typed.value !== name; });
-  $("dlg-body").replaceChildren(
-    el("p", {}, "This deletes ", el("b", {}, name), "'s folder with its sign-in and every conversation in it. Jobs running on it must finish first."),
-    el("p", {}, "Type its name to remove it:"), typed);
+  const detail = dialog.externalHome
+    ? el("p", {}, "This removes ", el("b", {}, name), " from the pool without deleting its existing Codex folder. Jobs running on it must finish first.")
+    : el("p", {}, "This deletes ", el("b", {}, name), "'s folder with its sign-in and every conversation in it. Jobs running on it must finish first.");
+  $("dlg-body").replaceChildren(detail, el("p", {}, "Type its name to remove it:"), typed);
   $("dlg-acts").replaceChildren(el("button", { type: "button", onclick: closeDialog }, "Cancel"), remove);
   setTimeout(() => typed.focus(), 0);
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && dialog && dialog.kind === "remove") closeDialog();
+  if (e.key === "Escape" && dialog && (dialog.kind === "remove" || dialog.kind === "codex-add" || dialog.kind === "codex-reset")) closeDialog();
 });
 
 $("add").addEventListener("click", () => startSignIn(""));
+$("add-codex").addEventListener("click", () => openCodexAdd());
 setInterval(tick, 1000);
 refresh();

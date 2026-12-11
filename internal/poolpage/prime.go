@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/codexpool"
 )
 
 const defaultPrimeInterval = time.Minute
@@ -15,12 +16,15 @@ const defaultPrimeInterval = time.Minute
 // running, whether or not the web page is open. It checks every quota group on
 // each tick and primes at most one account at a time.
 type primer struct {
-	store    agypool.Store
-	now      func() time.Time
-	probe    func(ctx context.Context, account string, groups []string) (bool, error)
-	run      func(ctx context.Context, account, group string) error
-	logf     func(format string, args ...any)
-	interval time.Duration
+	store      agypool.Store
+	codexStore *codexpool.Store
+	now        func() time.Time
+	probe      func(ctx context.Context, account string, groups []string) (bool, error)
+	run        func(ctx context.Context, account, group string) error
+	codexProbe func(ctx context.Context, account string, groups []string) (bool, error)
+	codexRun   func(ctx context.Context, account, group string) error
+	logf       func(format string, args ...any)
+	interval   time.Duration
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -37,18 +41,23 @@ func newPrimer(opts Options) *primer {
 		logf = log.Printf
 	}
 	return &primer{
-		store:    opts.Store,
-		now:      opts.Now,
-		probe:    opts.PrimeProbe,
-		run:      opts.Prime,
-		logf:     logf,
-		interval: interval,
+		store:      opts.Store,
+		codexStore: opts.CodexStore,
+		now:        opts.Now,
+		probe:      opts.PrimeProbe,
+		run:        opts.Prime,
+		codexProbe: opts.CodexPrimeProbe,
+		codexRun:   opts.CodexPrime,
+		logf:       logf,
+		interval:   interval,
 	}
 }
 
 // start runs the priming loop until ctx ends or stop is called.
 func (p *primer) start(ctx context.Context) {
-	if p.run == nil || !agypool.QuotaReadable() {
+	agyActive := p.run != nil && agypool.QuotaReadable()
+	codexActive := p.codexStore != nil && p.codexRun != nil && codexpool.QuotaReadable()
+	if !agyActive && !codexActive {
 		return
 	}
 	p.mu.Lock()
@@ -88,16 +97,33 @@ func (p *primer) stop() {
 
 // tick checks each quota group once and runs any due priming job.
 func (p *primer) tick(ctx context.Context) {
-	for _, group := range agypool.Groups {
-		if ctx.Err() != nil {
-			return
+	if p.run != nil && agypool.QuotaReadable() {
+		for _, group := range agypool.Groups {
+			if ctx.Err() != nil {
+				return
+			}
+			account, _, err := p.store.PrimeNext(ctx, group, p.now, p.probe, p.run)
+			if err != nil && ctx.Err() == nil {
+				if account != "" {
+					p.logf("agy-pool prime (%s, %s): %v", group, account, err)
+				} else {
+					p.logf("agy-pool prime (%s): %v", group, err)
+				}
+			}
 		}
-		account, _, err := p.store.PrimeNext(ctx, group, p.now, p.probe, p.run)
-		if err != nil && ctx.Err() == nil {
-			if account != "" {
-				p.logf("agy-pool prime (%s, %s): %v", group, account, err)
-			} else {
-				p.logf("agy-pool prime (%s): %v", group, err)
+	}
+	if p.codexStore != nil && p.codexRun != nil && codexpool.QuotaReadable() {
+		for _, group := range codexpool.Groups {
+			if ctx.Err() != nil {
+				return
+			}
+			account, _, err := p.codexStore.PrimeNext(ctx, group, p.now, p.codexProbe, p.codexRun)
+			if err != nil && ctx.Err() == nil {
+				if account != "" {
+					p.logf("codex-pool prime (%s, %s): %v", group, account, err)
+				} else {
+					p.logf("codex-pool prime (%s): %v", group, err)
+				}
 			}
 		}
 	}

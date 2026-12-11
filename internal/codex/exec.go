@@ -25,21 +25,28 @@ type Options struct {
 	Effort          string
 	Model           string
 	Resume          string
+	Env             []string
+	EnvRemoved      []string
 }
 
 var lookPath = exec.LookPath
 
 func Exec(ctx context.Context, opts Options) (Result, error) {
 	state := streamState{}
-	return execWithRunner(ctx, executil.OSRunner{KeepTerminalEnv: opts.KeepTerminalEnv, ObserveStdout: func(line string) (executil.CompletionObservation, error) {
-		progress, changed := state.consume(line)
-		if changed {
-			if err := executil.ReportProgress(ctx, progress); err != nil {
-				return executil.CompletionUnchanged, err
+	return execWithRunner(ctx, executil.OSRunner{
+		KeepTerminalEnv: opts.KeepTerminalEnv,
+		Env:             opts.Env,
+		EnvRemoved:      opts.EnvRemoved,
+		ObserveStdout: func(line string) (executil.CompletionObservation, error) {
+			progress, changed := state.consume(line)
+			if changed {
+				if err := executil.ReportProgress(ctx, progress); err != nil {
+					return executil.CompletionUnchanged, err
+				}
 			}
-		}
-		return state.observation, nil
-	}}, opts, &state)
+			return state.observation, nil
+		},
+	}, opts, &state)
 }
 
 func ExecWithRunner(ctx context.Context, run executil.Runner, opts Options) (Result, error) {

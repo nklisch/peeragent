@@ -32,8 +32,16 @@ func RunWithPrivateState(run func() int) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	// Nor may a test's Gemini job see, or change, the user's account pool.
+	// Nor may a test's Gemini or Codex job see, or change, the user's account pool.
 	if err := os.Setenv("PEERAGENT_AGY_POOL_DIR", filepath.Join(root, "agy-pool")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := os.Setenv("PEERAGENT_CODEX_POOL_DIR", filepath.Join(root, "codex-pool")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := os.Setenv("CODEX_HOME", filepath.Join(root, "codex-home")); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

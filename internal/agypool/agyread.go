@@ -218,8 +218,8 @@ func (p JobPort) readJob(ctx context.Context, account string, pid int, ending bo
 			return nil, nil
 		}
 		if ending {
-			*st = st.clone()
-			state := st.account(account)
+			*st = st.Clone()
+			state := st.Account(account)
 			state.QuotaAskedAt = now
 			st.Accounts[account] = state
 			return nil, nil
@@ -250,13 +250,7 @@ func (s Store) ProbeQuota(ctx context.Context, name string) (bool, error) {
 
 // releaseProbe clears a probe's reservation it will not use.
 func (s Store) releaseProbe(name string) error {
-	return s.Update(s.now(), func(cfg *Config, st *State) ([]Event, error) {
-		*st = st.clone()
-		account := st.account(name)
-		account.QuotaProbing = time.Time{}
-		st.Accounts[name] = account
-		return nil, nil
-	})
+	return s.base().ReleaseProbe(name)
 }
 
 // ProbeQuotaFor is ProbeQuota for a job that needs only groups read.
@@ -276,7 +270,7 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 	now := s.now()
 	var reserved time.Time
 	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
-		account, ok := cfg.find(name)
+		account, ok := cfg.Find(name)
 		if !ok || !account.Enabled || !probeDue(*st, name, groups, now) {
 			return nil, nil
 		}
@@ -327,8 +321,8 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 		if !cfg.Has(name) {
 			return nil, nil
 		}
-		*st = st.clone()
-		account := st.account(name)
+		*st = st.Clone()
+		account := st.Account(name)
 		account.QuotaProbing = time.Time{}
 		st.Accounts[name] = account
 		if outcome.Kind == gemini.KindSignIn || outcome.Kind == gemini.KindVerification {

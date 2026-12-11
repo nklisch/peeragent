@@ -1,0 +1,481 @@
+package accountpool
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Where a quota reading came from.
+const (
+	QuotaFromJob   = "job"
+	QuotaFromProbe = "probe"
+)
+
+// Quota is one quota group's reading on one account: each of the group's
+// limits (weekly, 5-hour, etc.), as the provider reported it.
+type Quota struct {
+	Windows []Window  `json:"windows"`
+	ReadAt  time.Time `json:"read_at"`
+	Source  string    `json:"source"`
+}
+
+// Window is one limit of a quota group.
+type Window struct {
+	ID       string    `json:"id"`
+	Window   string    `json:"window"`
+	Fraction float64   `json:"fraction"`
+	Amount   *int64    `json:"amount,omitempty"`
+	ResetAt  time.Time `json:"reset_at,omitzero"`
+}
+
+// ResetOptions holds provider-reported usage reset credits and balance credits.
+type ResetOptions struct {
+	AvailableResets int           `json:"available_resets,omitempty"`
+	ResetCredits    []ResetCredit `json:"reset_credits,omitempty"`
+	Credits         *CreditsInfo  `json:"credits,omitempty"`
+	PlanType        string        `json:"plan_type,omitempty"`
+}
+
+// ResetCredit is one earned/free rate-limit reset credit reported by Codex.
+type ResetCredit struct {
+	ID          string    `json:"id"`
+	Title       string    `json:"title,omitempty"`
+	Description string    `json:"description,omitempty"`
+	Status      string    `json:"status,omitempty"`
+	GrantedAt   time.Time `json:"granted_at,omitzero"`
+	ExpiresAt   time.Time `json:"expires_at,omitzero"`
+}
+
+// CreditsInfo is the account's credit balance reported by Codex.
+type CreditsInfo struct {
+	HasCredits bool   `json:"has_credits"`
+	Unlimited  bool   `json:"unlimited,omitempty"`
+	Balance    string `json:"balance,omitempty"`
+}
+
+// Clone returns a deep copy of ResetOptions.
+func (r *ResetOptions) Clone() *ResetOptions {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	cp.ResetCredits = slices.Clone(r.ResetCredits)
+	if r.Credits != nil {
+		c := *r.Credits
+		cp.Credits = &c
+	}
+	return &cp
+}
+
+// Live are the windows a reading still says something about at now: those
+// whose reset has not passed. A window that has reset is full again.
+func (q Quota) Live(now time.Time) []Window {
+	var out []Window
+	for _, w := range q.Windows {
+		if w.ResetAt.IsZero() || now.Before(w.ResetAt) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// Lowest is the live window with the least left: the one that binds.
+func (q Quota) Lowest(now time.Time) (Window, bool) {
+	var low Window
+	found := false
+	for _, w := range q.Live(now) {
+		if !found || w.Fraction < low.Fraction {
+			low, found = w, true
+		}
+	}
+	return low, found
+}
+
+// GroupQuota is one quota group as one reading saw it.
+type GroupQuota struct {
+	Windows []Window
+}
+
+// Readings are one provider quota reading across groups.
+type Readings struct {
+	Groups       map[string]GroupQuota
+	Unknown      []string
+	Banked       int
+	ResetOptions *ResetOptions
+	At           time.Time
+}
+
+// ApplyQuota keeps a reading of account name, stamped with when it was read
+// (readings.At, else now).
+func ApplyQuota(spec *Spec, st State, name string, readings Readings, source string, now time.Time) State {
+	at := readings.At
+	if at.IsZero() {
+		at = now
+	}
+	at = at.UTC()
+	st = st.Clone()
+	account := st.Account(name)
+	newest := false
+	for _, group := range spec.Groups {
+		reading, ok := readings.Groups[group]
+		if !ok {
+			continue
+		}
+		state := account.Groups[group]
+		if state.NewestRead.After(at) || state.Quota != nil && state.Quota.ReadAt.After(at) {
+			continue
+		}
+		newest = true
+		state.NewestRead = at
+		q := &Quota{Windows: slices.Clone(reading.Windows), ReadAt: at, Source: source}
+		state.Quota = q
+		if low, ok := q.Lowest(at); ok && low.Fraction < 1 && low.ResetAt.After(at) {
+			state.Resets = AddReset(state.Resets, Reset{At: low.ResetAt, Told: at})
+		}
+		if state.Prime != nil && (state.Prime.Failures > 0 || state.Prime.Error != "") {
+			for _, w := range q.Live(at) {
+				if w.Window == "weekly" && w.Fraction < 1 && w.ResetAt.After(at) {
+					state.Prime.Failures, state.Prime.FailedAt, state.Prime.Error = 0, time.Time{}, ""
+					if state.Prime.Empty() {
+						state.Prime = nil
+					}
+					break
+				}
+			}
+		}
+		account.Groups[group] = state
+	}
+	if newest {
+		account.BankedResets = readings.Banked
+		if readings.ResetOptions != nil {
+			account.ResetOptions = readings.ResetOptions.Clone()
+		}
+	} else if readings.ResetOptions != nil && account.ResetOptions == nil {
+		account.ResetOptions = readings.ResetOptions.Clone()
+	}
+	st.Accounts[name] = account
+	return st
+}
+
+// Reading is the group's reading while it counts: fresh, with a window that
+// has not reset since, and on a host that reads quota.
+func (a AccountState) Reading(spec *Spec, group string, now time.Time) (Quota, bool) {
+	q := a.Groups[group].Quota
+	if q == nil || !spec.quotaReadable() || now.Sub(q.ReadAt) > spec.limits().Fresh || len(q.Live(now)) == 0 {
+		return Quota{}, false
+	}
+	return *q, true
+}
+
+// DryUntil is when a group a fresh reading found empty has room again: the
+// latest reset among its empty windows; zero when none is empty.
+func (a AccountState) DryUntil(spec *Spec, group string, now time.Time) time.Time {
+	return a.DryUntilFor(spec, Account{}, group, now, false)
+}
+
+// DryUntilFor is when a group a fresh reading found empty or (when
+// includeReserve is true) at/below the account's reserve threshold has room
+// again.
+func (a AccountState) DryUntilFor(spec *Spec, account Account, group string, now time.Time, includeReserve bool) time.Time {
+	q, ok := a.Reading(spec, group, now)
+	if !ok {
+		return time.Time{}
+	}
+	res := ResolveThresholds(spec, account)
+	var until time.Time
+	for _, w := range q.Live(now) {
+		floor := 0.0
+		if includeReserve {
+			floor = reserveFor(res, w)
+		}
+		if (floor == 0 && w.Fraction <= 0) || (floor > 0 && w.Fraction <= floor+1e-9) {
+			if w.ResetAt.After(until) {
+				until = w.ResetAt
+			}
+		}
+	}
+	return until
+}
+
+func reserveFor(res ResolvedThresholds, w Window) float64 {
+	if w.Window == "weekly" {
+		return float64(res.ReserveWeekly) / 100.0
+	}
+	return float64(res.Reserve5h) / 100.0
+}
+
+// Low says a fresh reading found one of the group's live limits below its
+// threshold.
+func (a AccountState) Low(spec *Spec, group string, now time.Time) bool {
+	_, ok := a.LowWindow(spec, group, now)
+	return ok
+}
+
+// LowForAccount says a fresh reading found one of the group's live limits at
+// or past account's stop threshold.
+func (a AccountState) LowForAccount(spec *Spec, account Account, group string, now time.Time) bool {
+	_, ok := a.LowWindowFor(spec, account, group, now)
+	return ok
+}
+
+// LowWindow is the live limit of a fresh reading below its threshold, the
+// emptiest where several are.
+func (a AccountState) LowWindow(spec *Spec, group string, now time.Time) (Window, bool) {
+	return a.LowWindowFor(spec, Account{}, group, now)
+}
+
+// LowWindowFor is the live limit of a fresh reading at or past account's stop
+// threshold, the emptiest where several are.
+func (a AccountState) LowWindowFor(spec *Spec, account Account, group string, now time.Time) (Window, bool) {
+	q, ok := a.Reading(spec, group, now)
+	if !ok {
+		return Window{}, false
+	}
+	res := ResolveThresholds(spec, account)
+	var found Window
+	seen := false
+	for _, w := range q.Live(now) {
+		low := stopFloorFor(spec, account, res, w)
+		if low <= 0 {
+			continue
+		}
+		hit := w.Fraction < low
+		if account.Thresholds != nil {
+			hit = w.Fraction <= low+1e-9
+		}
+		if hit && (!seen || w.Fraction < found.Fraction) {
+			found, seen = w, true
+		}
+	}
+	return found, seen
+}
+
+func stopFloorFor(spec *Spec, account Account, res ResolvedThresholds, w Window) float64 {
+	if w.Window == "weekly" {
+		if account.Thresholds != nil && account.Thresholds.StopWeekly != nil {
+			return float64(100-res.StopWeekly) / 100.0
+		}
+		return spec.limits().LowWeekly
+	}
+	if account.Thresholds != nil && account.Thresholds.Stop5h != nil {
+		return float64(100-res.Stop5h) / 100.0
+	}
+	return spec.limits().Low
+}
+
+// NotStarted is what a full limit says in place of its reset.
+const NotStarted = "not started: begins at first use"
+
+// WindowName is a window's length for people: Weekly, 5-hour, Daily.
+func WindowName(window string) string {
+	switch window {
+	case "weekly":
+		return "Weekly"
+	case "5h":
+		return "5-hour"
+	case "daily":
+		return "Daily"
+	}
+	return window
+}
+
+// HoldUntil is when the group takes jobs again: the later of a stop's hold
+// and an empty fresh reading's reset; zero when neither holds it.
+func (a AccountState) HoldUntil(spec *Spec, group string, now time.Time) time.Time {
+	return a.HoldUntilFor(spec, Account{}, group, now, false)
+}
+
+// HoldUntilFor is when the group takes jobs again, optionally counting the
+// account's reserve thresholds.
+func (a AccountState) HoldUntilFor(spec *Spec, account Account, group string, now time.Time, includeReserve bool) time.Time {
+	var until time.Time
+	if held := a.Groups[group].HeldUntil; now.Before(held) {
+		until = held
+	}
+	if dry := a.DryUntilFor(spec, account, group, now, includeReserve); dry.After(until) {
+		until = dry
+	}
+	return until
+}
+
+// HoldReason is what holds the group, in words.
+func (a AccountState) HoldReason(spec *Spec, group string, now time.Time) string {
+	return a.HoldReasonFor(spec, Account{}, group, now, false)
+}
+
+// HoldReasonFor is what holds the group, in words, including reserve holds.
+func (a AccountState) HoldReasonFor(spec *Spec, account Account, group string, now time.Time, includeReserve bool) string {
+	state := a.Groups[group]
+	if now.Before(state.HeldUntil) && state.Stop != "" {
+		return state.Stop
+	}
+	if !a.DryUntilFor(spec, account, group, now, includeReserve).IsZero() {
+		q, _ := a.Reading(spec, group, now)
+		res := ResolveThresholds(spec, account)
+		var spent []string
+		var reserved []string
+		for _, w := range q.Live(now) {
+			if w.Fraction <= 0 {
+				spent = append(spent, strings.ToLower(WindowName(w.Window)))
+				continue
+			}
+			if includeReserve {
+				floor := reserveFor(res, w)
+				if floor > 0 && w.Fraction <= floor+1e-9 {
+					pct := res.Reserve5h
+					if w.Window == "weekly" {
+						pct = res.ReserveWeekly
+					}
+					reserved = append(reserved, fmt.Sprintf("%s limit reached its %d%% reserve", strings.ToLower(WindowName(w.Window)), pct))
+				}
+			}
+		}
+		if len(spent) > 0 {
+			return spec.sourceName() + " reports the " + strings.Join(spent, " and ") + " limit used up"
+		}
+		if len(reserved) > 0 {
+			return strings.Join(reserved, "; ")
+		}
+	}
+	return state.Stop
+}
+
+// LacksReading says some of groups has no reading that counts.
+func (a AccountState) LacksReading(spec *Spec, groups []string, now time.Time) bool {
+	for _, group := range groups {
+		if _, ok := a.Reading(spec, group, now); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// Probing is when the probe in flight on the account ends at the latest;
+// zero when none is.
+func (a AccountState) Probing(now time.Time) time.Time {
+	if now.Before(a.QuotaProbing) {
+		return a.QuotaProbing
+	}
+	return time.Time{}
+}
+
+// Available says the account can run jobs for group at now.
+func (a AccountState) Available(spec *Spec, group string, now time.Time) bool {
+	return !a.SignInBlocked() && !a.Cooling(now) && !a.Held(spec, group, now)
+}
+
+// AvailableFor says the account can run jobs for group at now, optionally
+// respecting its configured reserve thresholds.
+func (a AccountState) AvailableFor(spec *Spec, account Account, group string, now time.Time, includeReserve bool) bool {
+	return !a.SignInBlocked() && !a.Cooling(now) && !a.HeldFor(spec, account, group, now, includeReserve)
+}
+
+// WeeklyReset is when the group's weekly limit on the account refills, from
+// the latest reading of it, stale or not.
+func (a AccountState) WeeklyReset(spec *Spec, group string, now time.Time) (time.Time, bool) {
+	q := a.Groups[group].Quota
+	if q == nil || !spec.quotaReadable() {
+		return time.Time{}, false
+	}
+	for _, w := range q.Live(now) {
+		if w.Window == "weekly" && w.Fraction < 1 && w.ResetAt.After(now) {
+			return w.ResetAt, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// ClaimJobRead takes the turn to ask a running job for quota, at most once per
+// JobEvery per account across every job.
+func ClaimJobRead(spec *Spec, st State, name string, now time.Time) (State, bool) {
+	account := st.Account(name)
+	if !account.QuotaAskedAt.IsZero() && now.Sub(account.QuotaAskedAt) < spec.limits().JobEvery {
+		return st, false
+	}
+	st = st.Clone()
+	account = st.Account(name)
+	account.QuotaAskedAt = now
+	st.Accounts[name] = account
+	return st, true
+}
+
+// ProbeDue says an idle account may be probed for its quota.
+func ProbeDue(spec *Spec, st State, name string, groups []string, now time.Time) bool {
+	account := st.Account(name)
+	if account.SignInBlocked() || !account.LacksReading(spec, groups, now) || !account.Probing(now).IsZero() {
+		return false
+	}
+	return account.QuotaProbedAt.IsZero() || now.Sub(account.QuotaProbedAt) >= spec.limits().ProbeEvery
+}
+
+// ClaimProbe takes the turn to probe an idle account, under pool.lock.
+func ClaimProbe(spec *Spec, st State, name string, groups []string, now time.Time) (State, bool) {
+	if !ProbeDue(spec, st, name, groups, now) {
+		return st, false
+	}
+	st = st.Clone()
+	account := st.Account(name)
+	account.QuotaProbedAt = now
+	account.QuotaProbing = now.Add(spec.limits().Probing)
+	st.Accounts[name] = account
+	return st, true
+}
+
+// UnknownModelEvents are the events that log models fitting no quota group,
+// each once: labels already in the log are left out.
+func UnknownModelEvents(spec *Spec, prior []Event, labels []string, account string, now time.Time) []Event {
+	logged := map[string]bool{}
+	for _, event := range prior {
+		if event.Kind == EventUnknownModel {
+			logged[event.Model] = true
+		}
+	}
+	var events []Event
+	for _, label := range labels {
+		if !logged[label] {
+			logged[label] = true
+			events = append(events, Event{At: now, Kind: EventUnknownModel, Account: account, Model: label,
+				Text: fmt.Sprintf("%s reports quota for %q, which fits neither quota group; it is left out", spec.sourceName(), label)})
+		}
+	}
+	return events
+}
+
+// QuotaLine is the account's quota in one line, as a test reports it.
+func QuotaLine(spec *Spec, st State, name string, now time.Time) string {
+	account := st.Account(name)
+	var parts []string
+	for _, group := range spec.Groups {
+		q, ok := account.Reading(spec, group, now)
+		if !ok {
+			continue
+		}
+		var limits []string
+		for _, w := range q.Live(now) {
+			limit := fmt.Sprintf("%s %d%%", strings.ToLower(WindowName(w.Window)), int(w.Fraction*100))
+			if w.Fraction >= 1 {
+				limit += " (" + NotStarted + ")"
+			}
+			limits = append(limits, limit)
+		}
+		line := spec.groupShort(group) + ": " + strings.Join(limits, ", ")
+		if back := account.HoldUntil(spec, group, now); !back.IsZero() {
+			line += " (back " + clock(back, now) + ")"
+		}
+		parts = append(parts, line+".")
+	}
+	return strings.Join(parts, " ")
+}
+
+func clock(at, now time.Time) string {
+	local, today := at.Local(), now.Local()
+	if local.YearDay() == today.YearDay() && local.Year() == today.Year() {
+		return local.Format("15:04")
+	}
+	if at.Sub(now) < 6*24*time.Hour {
+		return local.Format("Mon 15:04")
+	}
+	return local.Format("Jan 2 15:04")
+}

@@ -1,0 +1,114 @@
+package poolpage
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/codexpool"
+)
+
+func TestPoolPageShowsCodexAccountsAndThresholdsAndManualReset(t *testing.T) {
+	root := t.TempDir()
+	agyStore := agypool.Store{Root: filepath.Join(root, "agy-pool")}
+	codexStore := codexpool.Store{Root: filepath.Join(root, "codex-pool")}
+	now := time.Now().UTC()
+
+	if err := agyStore.Update(now, func(cfg *agypool.Config, _ *agypool.State) ([]agypool.Event, error) {
+		cfg.Accounts = []agypool.Account{{Name: "agy-one", Priority: 0, Enabled: true, Automatic: true}}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := codexStore.Update(now, func(cfg *codexpool.Config, st *codexpool.State) ([]codexpool.Event, error) {
+		cfg.Accounts = []codexpool.Account{
+			{Name: "default", Priority: 0, Enabled: true, Automatic: true, Email: "secret@example.com"},
+			{Name: "work", Priority: 1, Enabled: true, Automatic: true},
+		}
+		*st = codexpool.ApplyQuota(*st, "default", codexpool.Readings{
+			Groups: map[string]codexpool.GroupQuota{
+				codexpool.QuotaGroupCodex: {Windows: []codexpool.Window{
+					{ID: "codex-weekly", Window: "weekly", Fraction: 0.75, ResetAt: now.Add(4 * 24 * time.Hour)},
+					{ID: "codex-5h", Window: "5h", Fraction: 0.60, ResetAt: now.Add(3 * time.Hour)},
+				}},
+			},
+			ResetOptions: &codexpool.ResetOptions{
+				AvailableResets: 1,
+				PlanType:        "pro",
+				ResetCredits:    []codexpool.ResetCredit{{ID: "rc-1", Title: "Full reset", ExpiresAt: now.Add(24 * time.Hour)}},
+			},
+			At: now,
+		}, codexpool.QuotaFromProbe, now)
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := New(Options{Store: agyStore, CodexStore: &codexStore}, testPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, body string, csrf bool) (int, string) {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://127.0.0.1:4319"+path, strings.NewReader(body))
+		if csrf {
+			req.Header.Set(csrfHeader, srv.csrf)
+		}
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		return w.Code, w.Body.String()
+	}
+
+	// GET /api/pool returns both Antigravity and Codex, and never leaks email.
+	code, body := do("GET", "/api/pool", "", false)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/pool: %d %s", code, body)
+	}
+	if strings.Contains(body, "secret@example.com") {
+		t.Fatalf("pool response leaked email: %s", body)
+	}
+	var pv PoolView
+	if err := json.Unmarshal([]byte(body), &pv); err != nil {
+		t.Fatal(err)
+	}
+	if pv.Codex == nil || len(pv.Codex.Accounts) != 2 {
+		t.Fatalf("expected 2 codex accounts in /api/pool, got %+v", pv.Codex)
+	}
+	if pv.Codex.Accounts[0].ResetOptions == nil || pv.Codex.Accounts[0].ResetOptions.AvailableResets != 1 {
+		t.Fatalf("expected reset options in /api/pool, got %+v", pv.Codex.Accounts[0].ResetOptions)
+	}
+
+	// Threshold sliders save immediately for BOTH Antigravity and Codex.
+	if code, body := do("POST", "/api/accounts/agy-one/thresholds", `{"stop_5h":80,"reserve_weekly":15}`, false); code != http.StatusForbidden {
+		t.Fatalf("expected 403 without CSRF, got %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/accounts/agy-one/thresholds", `{"stop_5h":80,"reserve_weekly":15}`, true); code != http.StatusOK {
+		t.Fatalf("agy thresholds: %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/codex/accounts/default/thresholds", `{"stop_weekly":85,"reserve_5h":10}`, true); code != http.StatusOK {
+		t.Fatalf("codex thresholds: %d %s", code, body)
+	}
+
+	// Verify thresholds persisted in pool.json and show up in GET /api/pool.
+	_, body = do("GET", "/api/pool", "", false)
+	if err := json.Unmarshal([]byte(body), &pv); err != nil {
+		t.Fatal(err)
+	}
+	if pv.Accounts[0].Thresholds.Stop5h != 80 || pv.Accounts[0].Thresholds.ReserveWeekly != 15 {
+		t.Fatalf("agy thresholds not reflected: %+v", pv.Accounts[0].Thresholds)
+	}
+	if pv.Codex.Accounts[0].Thresholds.StopWeekly != 85 || pv.Codex.Accounts[0].Thresholds.Reserve5h != 10 {
+		t.Fatalf("codex thresholds not reflected: %+v", pv.Codex.Accounts[0].Thresholds)
+	}
+
+	// T3 feed includes Codex accounts alongside Antigravity.
+	code, t3Body := do("GET", "/t3/quota.json", "", false)
+	if code != http.StatusOK || !strings.Contains(t3Body, "Codex · default") {
+		t.Fatalf("GET /t3/quota.json: %d %s", code, t3Body)
+	}
+}

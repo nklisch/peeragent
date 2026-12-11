@@ -105,6 +105,8 @@ supported.
 Codex effort defaults to `xhigh` for Luna and Terra, and `high` for Sol and Astra. Explicit `--effort` overrides the default; resumes
 retain the previous job's effort unless overridden.
 
+Codex accounts can rotate through `peeragent codex-pool` (your existing `~/.codex` sign-in is auto-adopted as `default`). Add an account in one line with `peeragent codex-pool add NAME` (creates an isolated `CODEX_HOME` and starts `codex login`); `peeragent codex-pool status` shows each account's state (`ready`, `spent`, `waiting`, `needs sign-in`), 5-hour and weekly usage with reset times, and any granted reset credits (claimable from the local accounts page at `http://127.0.0.1:4319/`, never automatically). A Codex job that hits a usage limit continues on the next enabled account automatically (`metadata.account` carries its pool name only); `--account NAME` pins a job to one account.
+
 ### Claude
 
 Claude supports `fable`, `sonnet`, `opus`, and `haiku`. Claude defaults to
@@ -300,8 +302,7 @@ Do not claim success unless the wrapper reports `success`.
   only for intentional overlap).
 - `--async`, `--retry-capacity <N>`, `--capacity-backoff <duration>` — async
   execution and Codex capacity recovery.
-- `--account <name>` — Gemini only: run on that Antigravity pool account and
-  no other.
+- `--account <name>` — Gemini or Codex: run on that pool account and no other.
 - `--cwd <path>`, `--prompt-file <path>`, `--profile <name>`, `--full-access`,
   `--keep-terminal-env`, `--no-preamble`, `--worktree` (reserved),
   `--json` / `--text`.

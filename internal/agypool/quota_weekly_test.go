@@ -120,7 +120,7 @@ func TestAnEmptyWeekHoldsUntilItsReset(t *testing.T) {
 	}
 	// Both limits empty: held until the later reset.
 	st := readAs(State{}, "a", limits(0, t0.Add(2*day), 0, t0.Add(3*time.Hour)), t0)
-	if until := st.account("a").holdUntil(gemini.QuotaGroupGemini, t0.Add(time.Minute)); !until.Equal(t0.Add(2 * day)) {
+	if until := st.Account("a").HoldUntil(Spec, gemini.QuotaGroupGemini, t0.Add(time.Minute)); !until.Equal(t0.Add(2 * day)) {
 		t.Fatalf("held until %v", until)
 	}
 }

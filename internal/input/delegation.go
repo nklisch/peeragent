@@ -81,11 +81,15 @@ func NormalizeDelegation(raw Delegation, getwd func() (string, error)) (Delegati
 	raw.Profile = strings.TrimSpace(raw.Profile)
 	raw.Account = strings.TrimSpace(raw.Account)
 	if raw.Account != "" {
-		if raw.Agent != "gemini" {
-			return Delegation{}, errors.New("--account selects an Antigravity pool account and needs --agent gemini; --profile is Codex's")
+		if raw.Agent != "gemini" && raw.Agent != "codex" {
+			return Delegation{}, errors.New("--account selects a Gemini or Codex pool account and needs --agent gemini or --agent codex")
 		}
 		if !validAccountName(raw.Account) {
-			return Delegation{}, fmt.Errorf("--account %q is not an account name; `peeragent agy-pool status` lists them", raw.Account)
+			poolCmd := "agy-pool"
+			if raw.Agent == "codex" {
+				poolCmd = "codex-pool"
+			}
+			return Delegation{}, fmt.Errorf("--account %q is not an account name; `peeragent %s status` lists them", raw.Account, poolCmd)
 		}
 	}
 	return raw, nil

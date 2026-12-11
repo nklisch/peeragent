@@ -103,7 +103,7 @@ func TestPinnedJobTakesHeldAccountAndShiftsSlot(t *testing.T) {
 	// slot shifts from t0+84h to a's end + spacing = t0 + 168h + 84h = t0 + 252h.
 	stAfter := readAs(st, "b", limits(0.95, now.Add(WeekLength), 0.9, now.Add(5*time.Hour)), now)
 	plan := PlanGroup(two(), stAfter, gemini.QuotaGroupGemini, now.Add(time.Minute))
-	bSlot, ok := plan.slotFor("b")
+	bSlot, ok := plan.SlotFor("b")
 	if !ok || !bSlot.WeekStarted.Equal(now) || !bSlot.HeldUntil.IsZero() {
 		t.Fatalf("after pinned start, b slot = %+v (ok=%v)", bSlot, ok)
 	}
@@ -534,9 +534,9 @@ func TestFailedPrimeDoesNotStartNextAccountInLockstep(t *testing.T) {
 			}
 			// Mark a exhausted at t0+2m so a won't be picked itself, then advance 11m past failureGuard.
 			if err := store.Update(now, func(_ *Config, st *State) ([]Event, error) {
-				acc := st.account("a")
+				acc := st.Account("a")
 				gs := acc.Groups[gemini.QuotaGroupGemini]
-				gs.Prime.Failures = maxPrimeAttempts()
+				gs.Prime.Failures = len(primeLimits.retryDelays) + 1
 				acc.Groups[gemini.QuotaGroupGemini] = gs
 				st.Accounts["a"] = acc
 				return nil, nil
@@ -638,7 +638,7 @@ func TestPlanRecomputesWhenAccountAddedOrDisabled(t *testing.T) {
 	if plan2.Accounts != 2 || plan2.Spacing != 84*time.Hour {
 		t.Fatalf("2 accounts: %+v", plan2)
 	}
-	if b2, _ := plan2.slotFor("b"); !b2.HeldUntil.Equal(t0.Add(84 * time.Hour)) {
+	if b2, _ := plan2.SlotFor("b"); !b2.HeldUntil.Equal(t0.Add(84 * time.Hour)) {
 		t.Fatalf("2 accounts b slot = %+v, want held until +84h", b2)
 	}
 
@@ -648,7 +648,7 @@ func TestPlanRecomputesWhenAccountAddedOrDisabled(t *testing.T) {
 	if plan3.Accounts != 3 || plan3.Spacing != 56*time.Hour {
 		t.Fatalf("3 accounts: %+v", plan3)
 	}
-	if b3, _ := plan3.slotFor("b"); !b3.HeldUntil.IsZero() || !b3.DueNow {
+	if b3, _ := plan3.SlotFor("b"); !b3.HeldUntil.IsZero() || !b3.DueNow {
 		t.Fatalf("3 accounts b slot = %+v, want unheld and due now", b3)
 	}
 
@@ -660,7 +660,7 @@ func TestPlanRecomputesWhenAccountAddedOrDisabled(t *testing.T) {
 	if planBack.Accounts != 2 || planBack.Spacing != 84*time.Hour {
 		t.Fatalf("after disable: %+v", planBack)
 	}
-	if bBack, _ := planBack.slotFor("b"); !bBack.HeldUntil.Equal(t0.Add(84 * time.Hour)) {
+	if bBack, _ := planBack.SlotFor("b"); !bBack.HeldUntil.Equal(t0.Add(84 * time.Hour)) {
 		t.Fatalf("after disable b slot = %+v, want held until +84h", bBack)
 	}
 }

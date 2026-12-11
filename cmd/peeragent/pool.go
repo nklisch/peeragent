@@ -14,14 +14,22 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/codexpool"
 	"github.com/nklisch/peeragent/internal/gemini"
 	"github.com/nklisch/peeragent/internal/input"
 )
 
-// runPoolCommand runs `peeragent agy-pool ...`: the Antigravity accounts that
-// Gemini jobs rotate across.
+// runPoolCommand runs `peeragent agy-pool ...` or `peeragent codex-pool ...`.
 func runPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
+	if pool.Provider == "codex" {
+		return runCodexPoolCommand(ctx, pool)
+	}
+	return runAgyPoolCommand(ctx, pool)
+}
+
+func runAgyPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
 	store, err := agypool.Open()
 	if err != nil {
 		return err
@@ -61,6 +69,57 @@ func runPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
 	return fmt.Errorf("unknown agy-pool command %q", pool.Command)
 }
 
+func runCodexPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
+	store, err := codexpool.Open()
+	if err != nil {
+		return err
+	}
+	out := os.Stdout
+	switch pool.Command {
+	case "help":
+		fmt.Fprintln(out, input.CodexPoolUsage)
+		return nil
+	case "status":
+		return renderPoolStatus(out, codexpool.Spec, store.Root, func(now time.Time) (accountpool.Status, error) {
+			return store.Snapshot(now)
+		}, pool.JSON)
+	case "plan":
+		_, _ = store.EnsureAdopted()
+		return renderPoolPlan(out, codexpool.Spec, store.Root, store.LoadReadOnly, pool.JSON, pool.Compare)
+	case "add":
+		return codexPoolAdd(ctx, out, store, pool)
+	case "login":
+		return codexPoolSignIn(ctx, out, store, pool.Name, pool.NoBrowser || pool.DeviceAuth)
+	case "test":
+		outcome, err := store.Test(ctx, pool.Name)
+		if err != nil {
+			return err
+		}
+		return reportCodexProbe(out, store, pool.Name, outcome)
+	case "enable", "disable":
+		said, err := store.SetEnabled(pool.Name, pool.Command == "enable")
+		return say(out, said, err)
+	case "priority":
+		said, err := store.SetPriority(pool.Name, pool.Priority)
+		return say(out, said, err)
+	case "remove":
+		return codexPoolRemove(out, store, pool.Name, pool.Yes)
+	case "serve":
+		agyStore, err := agypool.Open()
+		if err != nil {
+			return err
+		}
+		return poolServe(ctx, out, agyStore, pool)
+	case "install-service":
+		agyStore, err := agypool.Open()
+		if err != nil {
+			return err
+		}
+		return poolInstallService(out, agyStore, pool)
+	}
+	return fmt.Errorf("unknown codex-pool command %q", pool.Command)
+}
+
 func say(out io.Writer, said string, err error) error {
 	if err == nil {
 		fmt.Fprintln(out, said+".")
@@ -72,9 +131,6 @@ func say(out io.Writer, said string, err error) error {
 // Google refuses a code.
 const signInTries = 3
 
-// terminalSignIn relays a sign-in through the terminal: Google's link
-// printed (and opened when a desktop is there), the code pasted on standard
-// input. who says whose Google account to sign in with.
 func terminalSignIn(out io.Writer, who string, noBrowser bool) agypool.SignInIO {
 	return agypool.SignInIO{
 		Code:   os.Stdin,
@@ -91,8 +147,6 @@ func terminalSignIn(out io.Writer, who string, noBrowser bool) agypool.SignInIO 
 	}
 }
 
-// withRetries runs a sign-in, and again with a fresh link when Google
-// refuses the code, up to signInTries links in all.
 func withRetries[T any](out io.Writer, signIn func() (T, error)) (T, error) {
 	for try := 1; ; try++ {
 		result, err := signIn()
@@ -103,8 +157,6 @@ func withRetries[T any](out io.Writer, signIn func() (T, error)) (T, error) {
 	}
 }
 
-// poolAdd signs a new account in, then names it: by NAME when one is given,
-// else by the email agy says it signed in as.
 func poolAdd(ctx context.Context, out io.Writer, store agypool.Store, pool *input.PoolRequest) error {
 	who := "the Google account to add"
 	if pool.Name != "" {
@@ -131,11 +183,10 @@ func poolAdd(ctx context.Context, out io.Writer, store agypool.Store, pool *inpu
 	if pool.Name == "" && !res.FromEmail {
 		fmt.Fprintf(out, "agy did not say which Google account this is, so it is named %s. Give a name with `peeragent agy-pool add NAME` next time.\n", res.Name)
 	}
-	printGroups(out, store, res.Name)
+	printGroups(out, agypool.Spec, func(now time.Time) (accountpool.Status, error) { return store.Snapshot(now) }, res.Name)
 	return nil
 }
 
-// poolSignIn signs an account of the pool in again and tests it.
 func poolSignIn(ctx context.Context, out io.Writer, store agypool.Store, name string, noBrowser bool) error {
 	fmt.Fprintf(out, "Signing %s in again.\n", name)
 	res, err := withRetries(out, func() (agypool.SignInResult, error) {
@@ -152,13 +203,66 @@ func poolSignIn(ctx context.Context, out io.Writer, store agypool.Store, name st
 		return problem
 	}
 	fmt.Fprintf(out, "\n%s: signed in and working.\n", name)
-	printGroups(out, store, name)
+	printGroups(out, agypool.Spec, func(now time.Time) (accountpool.Status, error) { return store.Snapshot(now) }, name)
 	return nil
 }
 
-// printGroups prints an account's quota groups as status shows them.
-func printGroups(out io.Writer, store agypool.Store, name string) {
-	status, err := store.Snapshot(time.Now().UTC())
+func codexPoolAdd(ctx context.Context, out io.Writer, store codexpool.Store, pool *input.PoolRequest) error {
+	if pool.Name != "" {
+		fmt.Fprintf(out, "Adding Codex account %s.\n", pool.Name)
+	} else {
+		fmt.Fprintln(out, "Adding a Codex account.")
+	}
+	res, err := store.Add(ctx, codexpool.SignInIO{
+		Stdin:      os.Stdin,
+		Output:     out,
+		DeviceAuth: pool.NoBrowser || pool.DeviceAuth,
+	}, codexpool.AddOptions{
+		Name: pool.Name, Priority: pool.Priority, PrioritySet: pool.PrioritySet, Manual: pool.Manual,
+	})
+	if err != nil {
+		return err
+	}
+	if res.Existing != "" {
+		fmt.Fprintf(out, "\nThat Codex account is already in the pool as %s; nothing changed.\n", res.Existing)
+		return nil
+	}
+	if problem := codexpool.ProbeError(res.Name, res.Outcome); problem != nil {
+		fmt.Fprintf(out, "\nAdded %s, but the check after its sign-in did not pass.\n", res.Name)
+		return problem
+	}
+	fmt.Fprintf(out, "\nAdded %s: signed in and working.\n", res.Name)
+	if pool.Name == "" && !res.FromEmail {
+		fmt.Fprintf(out, "codex did not report an email address, so it is named %s. Give a name with `peeragent codex-pool add NAME` next time.\n", res.Name)
+	}
+	printGroups(out, codexpool.Spec, func(now time.Time) (accountpool.Status, error) { return store.Snapshot(now) }, res.Name)
+	return nil
+}
+
+func codexPoolSignIn(ctx context.Context, out io.Writer, store codexpool.Store, name string, deviceAuth bool) error {
+	fmt.Fprintf(out, "Signing Codex account %s in again.\n", name)
+	res, err := store.SignIn(ctx, name, codexpool.SignInIO{
+		Stdin:      os.Stdin,
+		Output:     out,
+		DeviceAuth: deviceAuth,
+	})
+	if err != nil {
+		return err
+	}
+	if res.Twin != "" {
+		fmt.Fprintf(out, "\nNote: %s is now the same Codex account as %s.\n", name, res.Twin)
+	}
+	if problem := codexpool.ProbeError(name, res.Outcome); problem != nil {
+		fmt.Fprintf(out, "\n%s is signed in, but the check after it did not pass.\n", name)
+		return problem
+	}
+	fmt.Fprintf(out, "\n%s: signed in and working.\n", name)
+	printGroups(out, codexpool.Spec, func(now time.Time) (accountpool.Status, error) { return store.Snapshot(now) }, name)
+	return nil
+}
+
+func printGroups(out io.Writer, spec *accountpool.Spec, snapshot func(time.Time) (accountpool.Status, error), name string) {
+	status, err := snapshot(time.Now().UTC())
 	if err != nil {
 		return
 	}
@@ -166,10 +270,13 @@ func printGroups(out io.Writer, store agypool.Store, name string) {
 	for _, account := range status.Accounts {
 		if account.Name == name {
 			for _, group := range account.Groups {
-				fmt.Fprintf(table, "  %s\t%s\n", capitalized(agypool.GroupLabel(group.Group)), groupState(account, group, status.Now))
+				fmt.Fprintf(table, "  %s\t%s\n", capitalized(spec.GroupLabel(group.Group)), groupState(account, group, status.Now))
 				for _, line := range quotaLines(group, status) {
 					fmt.Fprintf(table, "  \t%s\n", line)
 				}
+			}
+			for _, line := range codexpool.FormatResetSummary(account.ResetOptions, status.Now) {
+				fmt.Fprintf(table, "  \t%s\n", line)
 			}
 		}
 	}
@@ -178,6 +285,14 @@ func printGroups(out io.Writer, store agypool.Store, name string) {
 
 func reportProbe(out io.Writer, store agypool.Store, name string, outcome gemini.Outcome) error {
 	if err := agypool.ProbeError(name, outcome); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, store.TestedLine(name))
+	return nil
+}
+
+func reportCodexProbe(out io.Writer, store codexpool.Store, name string, outcome codexpool.Outcome) error {
+	if err := codexpool.ProbeError(name, outcome); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, store.TestedLine(name))
@@ -195,8 +310,42 @@ func poolRemove(out io.Writer, store agypool.Store, name string, yes bool) error
 	return nil
 }
 
+func codexPoolRemove(out io.Writer, store codexpool.Store, name string, yes bool) error {
+	_, _ = store.EnsureAdopted()
+	cfg, _, err := store.Load()
+	if err != nil {
+		return err
+	}
+	acc, ok := cfg.Find(name)
+	if !ok {
+		return fmt.Errorf("the account pool has no account named %s", name)
+	}
+	if !yes {
+		if acc.Home != "" {
+			return fmt.Errorf("removing %s takes it out of the pool without deleting its existing folder (%s); run `peeragent codex-pool remove %s --yes` to go ahead", name, acc.Home, name)
+		}
+		return fmt.Errorf("removing %s deletes its folder (%s) with its sign-in and every conversation in it; run `peeragent codex-pool remove %s --yes` to go ahead", name, store.ManagedAccountDir(name), name)
+	}
+	externalHome, err := store.Remove(name)
+	if err != nil {
+		return err
+	}
+	if externalHome {
+		fmt.Fprintf(out, "Removed %s from the pool (kept existing folder %s).\n", name, acc.Home)
+		return nil
+	}
+	fmt.Fprintf(out, "Removed %s and deleted its folder.\n", name)
+	return nil
+}
+
 func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
-	status, err := store.Snapshot(time.Now().UTC())
+	return renderPoolStatus(out, agypool.Spec, store.Root, func(now time.Time) (accountpool.Status, error) {
+		return store.Snapshot(now)
+	}, asJSON)
+}
+
+func renderPoolStatus(out io.Writer, spec *accountpool.Spec, root string, snapshot func(time.Time) (accountpool.Status, error), asJSON bool) error {
+	status, err := snapshot(time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -205,12 +354,16 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(status)
 	}
-	defer pageAddress(out)
+	defer pageAddress(out, spec.CommandName)
 	if len(status.Accounts) == 0 {
-		fmt.Fprintf(out, "The account pool (%s) has no accounts: Gemini jobs run on agy's own sign-in.\nAdd one with `peeragent agy-pool add`.\n", store.Root)
+		if spec.Provider == "codex" {
+			fmt.Fprintf(out, "The Codex account pool (%s) has no accounts: Codex jobs run on codex's own sign-in.\nAdd one with `peeragent codex-pool add NAME`.\n", root)
+		} else {
+			fmt.Fprintf(out, "The account pool (%s) has no accounts: Gemini jobs run on agy's own sign-in.\nAdd one with `peeragent agy-pool add`.\n", root)
+		}
 		return nil
 	}
-	fmt.Fprintf(out, "Account pool: %s\n\n", store.Root)
+	fmt.Fprintf(out, "Account pool: %s\n\n", root)
 	for _, group := range status.Groups {
 		line := fmt.Sprintf("%s: %d ready, %d spent", capitalized(group.Label), group.Ready, group.Spent)
 		if group.Waiting > 0 {
@@ -239,6 +392,9 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, account := range status.Accounts {
 		flags := []string{fmt.Sprintf("priority %d", account.Priority)}
+		if account.ResetOptions != nil && account.ResetOptions.PlanType != "" {
+			flags = append(flags, "plan "+account.ResetOptions.PlanType)
+		}
 		if !account.Enabled {
 			flags = append(flags, "disabled")
 		}
@@ -247,13 +403,13 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 		}
 		switch account.SignIn {
 		case "needs_sign_in":
-			flags = append(flags, "needs sign-in: peeragent agy-pool login "+account.Name)
+			flags = append(flags, "needs sign-in: peeragent "+spec.CommandName+" login "+account.Name)
 		case "needs_verification":
 			step := "Google asks to verify it"
 			if account.VerificationURL != "" {
 				step += " at " + account.VerificationURL
 			}
-			flags = append(flags, step+", then peeragent agy-pool login "+account.Name)
+			flags = append(flags, step+", then peeragent "+spec.CommandName+" login "+account.Name)
 		default:
 			flags = append(flags, "signed in")
 		}
@@ -262,7 +418,7 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 		}
 		fmt.Fprintf(table, "%s\t%s\n", account.Name, strings.Join(flags, ", "))
 		for _, group := range account.Groups {
-			fmt.Fprintf(table, "  %s\t%s\n", capitalized(agypool.GroupLabel(group.Group)), groupState(account, group, status.Now))
+			fmt.Fprintf(table, "  %s\t%s\n", capitalized(spec.GroupLabel(group.Group)), groupState(account, group, status.Now))
 			if slot := slotLine(group, status.Now); slot != "" {
 				fmt.Fprintf(table, "  \t%s\n", slot)
 			}
@@ -276,6 +432,9 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 		if account.BankedResets > 0 {
 			fmt.Fprintf(table, "  \t%d banked reset(s) you can claim in the desktop app\n", account.BankedResets)
 		}
+		for _, line := range codexpool.FormatResetSummary(account.ResetOptions, status.Now) {
+			fmt.Fprintf(table, "  \t%s\n", line)
+		}
 		for _, job := range account.Running {
 			fmt.Fprintf(table, "  running\t%s %s (%s)\n", job.JobID, job.Model, job.CWD)
 		}
@@ -285,8 +444,7 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 	return err
 }
 
-// pageAddress says where the accounts page is, or how to start it.
-func pageAddress(out io.Writer) {
+func pageAddress(out io.Writer, cmdName string) {
 	address := fmt.Sprintf("http://127.0.0.1:%d/", input.DefaultPagePort)
 	client := http.Client{Timeout: 500 * time.Millisecond}
 	if response, err := client.Get(address); err == nil {
@@ -294,7 +452,7 @@ func pageAddress(out io.Writer) {
 		fmt.Fprintf(out, "Accounts page: %s\n", address)
 		return
 	}
-	fmt.Fprintf(out, "Accounts page: not running; start it with `peeragent agy-pool serve`, or keep it running with `peeragent agy-pool install-service`.\n")
+	fmt.Fprintf(out, "Accounts page: not running; start it with `peeragent %s serve`, or keep it running with `peeragent %s install-service`.\n", cmdName, cmdName)
 }
 
 func capitalized(text string) string {
@@ -304,7 +462,6 @@ func capitalized(text string) string {
 	return strings.ToUpper(text[:1]) + text[1:]
 }
 
-// when is a time in local time with how far off it is.
 func when(at, now time.Time) string {
 	local := at.Local().Format("2006-01-02 15:04")
 	d := at.Sub(now).Round(time.Minute)
@@ -350,19 +507,17 @@ func openBrowser(link string) error {
 	return nil
 }
 
-// quotaLines are agy's reading of a group's limits: "Weekly 30% left,
-// resets 2026-12-09 04:22 (in 6d 6h)", one a limit, and how old the reading is.
-func quotaLines(group agypool.AccountGroupStatus, status agypool.Status) []string {
+func quotaLines(group accountpool.AccountGroupStatus, status accountpool.Status) []string {
 	q := group.Quota
 	if !status.QuotaReadable || q == nil {
 		return nil
 	}
 	var lines []string
 	for _, w := range q.Windows {
-		line := fmt.Sprintf("%s %d%% left", agypool.WindowName(w.Window), int(w.Fraction*100))
+		line := fmt.Sprintf("%s %d%% left", accountpool.WindowName(w.Window), int(w.Fraction*100))
 		switch {
 		case w.Fraction >= 1 || w.ResetAt.IsZero():
-			line += ", " + agypool.NotStarted
+			line += ", " + accountpool.NotStarted
 		default:
 			line += ", resets " + when(w.ResetAt, status.Now)
 		}
@@ -378,8 +533,7 @@ func quotaLines(group agypool.AccountGroupStatus, status agypool.Status) []strin
 	return append(lines, read)
 }
 
-// groupState is one quota group of an account as status shows it.
-func groupState(account agypool.AccountStatus, group agypool.AccountGroupStatus, now time.Time) string {
+func groupState(account accountpool.AccountStatus, group accountpool.AccountGroupStatus, now time.Time) string {
 	state := group.State
 	switch group.State {
 	case "spent":
@@ -406,13 +560,11 @@ func groupState(account agypool.AccountStatus, group agypool.AccountGroupStatus,
 	return state
 }
 
-func slotLine(group agypool.AccountGroupStatus, now time.Time) string {
+func slotLine(group accountpool.AccountGroupStatus, now time.Time) string {
 	if group.Slot.IsZero() || group.State == "disabled" {
 		return ""
 	}
 	if group.State == "waiting" {
-		// The state line already names the hold; show the projected slot only
-		// when it lies further ahead (behind an earlier unstarted account).
 		if group.Slot.After(group.SlotHoldUntil) {
 			return "Projected weekly slot: " + when(group.Slot, now)
 		}
@@ -424,7 +576,7 @@ func slotLine(group agypool.AccountGroupStatus, now time.Time) string {
 	return "Next weekly slot: " + when(group.Slot, now)
 }
 
-func primeLine(group agypool.AccountGroupStatus, now time.Time) string {
+func primeLine(group accountpool.AccountGroupStatus, now time.Time) string {
 	p := group.Priming
 	if p == nil {
 		return ""
@@ -444,25 +596,27 @@ func primeLine(group agypool.AccountGroupStatus, now time.Time) string {
 }
 
 type planOutput struct {
-	Root    string             `json:"root"`
-	Now     time.Time          `json:"now"`
-	Groups  []agypool.SlotPlan `json:"groups"`
-	MinHold []agypool.SlotPlan `json:"min_hold,omitempty"`
+	Root    string                 `json:"root"`
+	Now     time.Time              `json:"now"`
+	Groups  []accountpool.SlotPlan `json:"groups"`
+	MinHold []accountpool.SlotPlan `json:"min_hold,omitempty"`
 }
 
-// poolPlan prints each quota group's staggered weekly slots and holds strictly
-// read-only from pool.json, state.json and quota.json without priming anything.
 func poolPlan(out io.Writer, store agypool.Store, asJSON, compare bool) error {
-	cfg, st, err := store.LoadReadOnly()
+	return renderPoolPlan(out, agypool.Spec, store.Root, store.LoadReadOnly, asJSON, compare)
+}
+
+func renderPoolPlan(out io.Writer, spec *accountpool.Spec, root string, load func() (accountpool.Config, accountpool.State, error), asJSON, compare bool) error {
+	cfg, st, err := load()
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	report := planOutput{Root: store.Root, Now: now}
-	for _, group := range agypool.Groups {
-		report.Groups = append(report.Groups, agypool.PlanGroup(cfg, st, group, now))
+	report := planOutput{Root: root, Now: now}
+	for _, group := range spec.Groups {
+		report.Groups = append(report.Groups, accountpool.PlanGroup(spec, cfg, st, group, now))
 		if compare {
-			report.MinHold = append(report.MinHold, agypool.PlanGroupMinHold(cfg, st, group, now))
+			report.MinHold = append(report.MinHold, accountpool.PlanGroupMinHold(spec, cfg, st, group, now))
 		}
 	}
 	if asJSON {
@@ -471,10 +625,10 @@ func poolPlan(out io.Writer, store agypool.Store, asJSON, compare bool) error {
 		return encoder.Encode(report)
 	}
 	if len(cfg.Accounts) == 0 {
-		fmt.Fprintf(out, "The account pool (%s) has no accounts.\n", store.Root)
+		fmt.Fprintf(out, "The account pool (%s) has no accounts.\n", root)
 		return nil
 	}
-	fmt.Fprintf(out, "Stagger plan (read-only) for %s at %s\n", store.Root, now.Format(time.RFC3339))
+	fmt.Fprintf(out, "Stagger plan (read-only) for %s at %s\n", root, now.Format(time.RFC3339))
 	for i, plan := range report.Groups {
 		fmt.Fprintln(out)
 		printSlotPlan(out, plan, "simulated rule", now)
@@ -486,7 +640,7 @@ func poolPlan(out io.Writer, store agypool.Store, asJSON, compare bool) error {
 	return nil
 }
 
-func printSlotPlan(out io.Writer, plan agypool.SlotPlan, label string, now time.Time) {
+func printSlotPlan(out io.Writer, plan accountpool.SlotPlan, label string, now time.Time) {
 	fmt.Fprintf(out, "%s (%s; %d enabled accounts, spacing %s):\n", capitalized(plan.Label), label, plan.Accounts, shortDuration(plan.Spacing))
 	if len(plan.Slots) == 0 {
 		fmt.Fprintln(out, "  no enabled automatic accounts")

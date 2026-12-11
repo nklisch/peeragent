@@ -30,7 +30,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/codexpool"
 )
 
 //go:embed static
@@ -45,18 +47,23 @@ const eventsShown = 40
 // Options configure a Server.
 type Options struct {
 	Store agypool.Store
-	// OpenLink opens Google's sign-in link in the designer's browser; nil
-	// leaves it to the page's Open button.
+	// CodexStore is the optional Codex account pool shown beside Antigravity.
+	CodexStore *codexpool.Store
+	// OpenLink opens a sign-in link in the designer's browser; nil leaves it
+	// to the page's Open button.
 	OpenLink func(link string) error
-	// Probe reads an idle account's quota (agypool.Store.ProbeQuota); nil
-	// reads none. The page asks for it while it is open.
+	// Probe reads an idle Antigravity account's quota (agypool.Store.ProbeQuota).
 	Probe func(ctx context.Context, account string) (bool, error)
-	// PrimeProbe probes one group before a priming job runs
-	// (agypool.Store.ProbeQuotaFor); nil skips the pre-prime probe.
+	// PrimeProbe probes one Antigravity group before a priming job runs.
 	PrimeProbe func(ctx context.Context, account string, groups []string) (bool, error)
-	// Prime runs one priming job for an account and quota group at its stagger
-	// slot; nil disables priming.
+	// Prime runs one Antigravity priming job at its stagger slot.
 	Prime func(ctx context.Context, account, group string) error
+	// CodexProbe reads an idle Codex account's usage (codexpool.Store.ProbeQuota).
+	CodexProbe func(ctx context.Context, account string) (bool, error)
+	// CodexPrimeProbe probes Codex before a priming job runs.
+	CodexPrimeProbe func(ctx context.Context, account string, groups []string) (bool, error)
+	// CodexPrime runs one Codex priming job at its stagger slot.
+	CodexPrime func(ctx context.Context, account, group string) error
 	// PrimeInterval is how often the server checks for due priming slots;
 	// zero defaults to one minute.
 	PrimeInterval time.Duration
@@ -69,14 +76,16 @@ type Options struct {
 
 // Server is the page's HTTP handler.
 type Server struct {
-	opts    Options
-	csrf    string
-	port    int
-	signIns *relay
-	spend   *agypool.SpendReader
-	mux     *http.ServeMux
-	probes  *prober
-	primer  *primer
+	opts         Options
+	csrf         string
+	port         int
+	signIns      *relay
+	codexSignIns *codexRelay
+	spend        *agypool.SpendReader
+	mux          *http.ServeMux
+	probes       *prober
+	codexProbes  *prober
+	primer       *primer
 }
 
 // New makes the handler for a server listening on port.
@@ -85,7 +94,17 @@ func New(opts Options, port int) (*Server, error) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, csrf: hex.EncodeToString(raw[:]), port: port, signIns: newRelay(opts.Store, opts.OpenLink), spend: agypool.NewSpendReader(), probes: newProber(opts.Probe), primer: newPrimer(opts)}
+	s := &Server{
+		opts:         opts,
+		csrf:         hex.EncodeToString(raw[:]),
+		port:         port,
+		signIns:      newRelay(opts.Store, opts.OpenLink),
+		codexSignIns: newCodexRelay(opts.CodexStore, opts.OpenLink),
+		spend:        agypool.NewSpendReader(),
+		probes:       newProber(opts.Probe),
+		codexProbes:  newProber(opts.CodexProbe),
+		primer:       newPrimer(opts),
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.page)
 	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
@@ -96,6 +115,9 @@ func New(opts Options, port int) (*Server, error) {
 	mux.HandleFunc("POST /api/sign-in", s.write(s.startSignIn))
 	mux.HandleFunc("POST /api/sign-in/{id}/code", s.write(s.signInCode))
 	mux.HandleFunc("POST /api/sign-in/{id}/cancel", s.write(s.cancelSignIn))
+	mux.HandleFunc("POST /api/codex/accounts/{name}/{action}", s.write(s.codexAccount))
+	mux.HandleFunc("POST /api/codex/sign-in", s.write(s.startCodexSignIn))
+	mux.HandleFunc("POST /api/codex/sign-in/{id}/cancel", s.write(s.cancelCodexSignIn))
 	s.mux = mux
 	return s, nil
 }
@@ -120,14 +142,18 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	go func() { done <- server.Serve(listener) }()
 	s.probes.start(ctx)
 	defer s.probes.stop()
+	s.codexProbes.start(ctx)
+	defer s.codexProbes.stop()
 	s.primer.start(ctx)
 	defer s.primer.stop()
 	select {
 	case err := <-done:
 		s.signIns.stopAll()
+		s.codexSignIns.stopAll()
 		return err
 	case <-ctx.Done():
 		s.signIns.stopAll()
+		s.codexSignIns.stopAll()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(shutdown)
@@ -187,20 +213,29 @@ func (s *Server) asset(path, contentType string) http.HandlerFunc {
 	}
 }
 
+// CodexPoolView is the Codex account pool section shown beside Antigravity.
+type CodexPoolView struct {
+	codexpool.Status
+	Events  []codexpool.Event `json:"events"`
+	SignIns []CodexSignInView `json:"sign_ins"`
+}
+
 // PoolView is what the page polls: the pool's status, recent events newest
-// first, the sign-ins in flight, and each account's token spend per quota
-// group read from its own conversation stores.
+// first, the sign-ins in flight, each account's token spend per quota group,
+// and the Codex pool when configured.
 type PoolView struct {
 	agypool.Status
 	Events  []agypool.Event                 `json:"events"`
 	SignIns []SignInView                    `json:"sign_ins"`
 	Spend   map[string][]agypool.GroupSpend `json:"spend"`
 	// SpendProblems names accounts some of whose stores could not be read.
-	SpendProblems []string `json:"spend_problems,omitempty"`
+	SpendProblems []string       `json:"spend_problems,omitempty"`
+	Codex         *CodexPoolView `json:"codex,omitempty"`
 }
 
 func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
-	status, err := s.opts.Store.Snapshot(s.now())
+	now := s.now()
+	status, err := s.opts.Store.Snapshot(now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -227,6 +262,24 @@ func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
 		}
 		view.Spend[account.Name] = agypool.AccountSpend(records, st.Accounts[account.Name], status.Now)
 	}
+	if s.opts.CodexStore != nil {
+		if codexStatus, err := s.opts.CodexStore.Snapshot(now); err == nil {
+			codexEvents, _ := s.opts.CodexStore.Events()
+			if len(codexEvents) > eventsShown {
+				codexEvents = codexEvents[len(codexEvents)-eventsShown:]
+			}
+			slices.Reverse(codexEvents)
+			if codexEvents == nil {
+				codexEvents = []codexpool.Event{}
+			}
+			s.codexProbes.idle(codexStatus)
+			view.Codex = &CodexPoolView{
+				Status:  codexStatus,
+				Events:  codexEvents,
+				SignIns: s.codexSignIns.views(),
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, view)
 }
 
@@ -248,12 +301,26 @@ func (s *Server) write(next http.HandlerFunc) http.HandlerFunc {
 }
 
 type accountRequest struct {
-	Priority *int   `json:"priority"`
-	Confirm  string `json:"confirm"`
+	Priority      *int   `json:"priority"`
+	Confirm       string `json:"confirm"`
+	CreditID      string `json:"credit_id"`
+	Stop5h        *int   `json:"stop_5h"`
+	Reserve5h     *int   `json:"reserve_5h"`
+	StopWeekly    *int   `json:"stop_weekly"`
+	ReserveWeekly *int   `json:"reserve_weekly"`
 }
 
-// account runs one account command: enable, disable, priority, test or
-// remove, each through the code `agy-pool` runs.
+func (r accountRequest) thresholds() accountpool.Thresholds {
+	return accountpool.Thresholds{
+		Stop5h:        r.Stop5h,
+		Reserve5h:     r.Reserve5h,
+		StopWeekly:    r.StopWeekly,
+		ReserveWeekly: r.ReserveWeekly,
+	}
+}
+
+// account runs one Antigravity account command: enable, disable, priority,
+// thresholds, test or remove.
 func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 	name, action := r.PathValue("name"), r.PathValue("action")
 	var req accountRequest
@@ -273,6 +340,8 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		said, err = store.SetPriority(name, *req.Priority)
+	case "thresholds":
+		said, err = store.SetThresholds(name, req.thresholds())
 	case "test":
 		outcome, testErr := store.Test(r.Context(), name)
 		err = testErr
@@ -299,6 +368,92 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"message": said})
+}
+
+// codexAccount runs one Codex account action: enable, disable, priority,
+// thresholds, test, reset (explicit user-confirmed reset credit claim), or remove.
+func (s *Server) codexAccount(w http.ResponseWriter, r *http.Request) {
+	if s.opts.CodexStore == nil {
+		writeError(w, http.StatusNotFound, errors.New("Codex account pool is not enabled on this server"))
+		return
+	}
+	name, action := r.PathValue("name"), r.PathValue("action")
+	var req accountRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	store := *s.opts.CodexStore
+	var said string
+	var err error
+	switch action {
+	case "enable", "disable":
+		said, err = store.SetEnabled(name, action == "enable")
+	case "priority":
+		if req.Priority == nil {
+			writeError(w, http.StatusBadRequest, errors.New("priority needs a whole number"))
+			return
+		}
+		said, err = store.SetPriority(name, *req.Priority)
+	case "thresholds":
+		said, err = store.SetThresholds(name, req.thresholds())
+	case "test":
+		outcome, testErr := store.Test(r.Context(), name)
+		err = testErr
+		if err == nil {
+			if problem := codexpool.ProbeError(name, outcome); problem != nil {
+				said = problem.Error()
+			} else {
+				said = store.TestedLine(name)
+			}
+		}
+	case "reset":
+		said, err = store.ClaimReset(r.Context(), name, req.CreditID)
+	case "remove":
+		if req.Confirm != name {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("type %s to remove it", name))
+			return
+		}
+		var external bool
+		external, err = store.Remove(name)
+		if external {
+			said = "Removed " + name + " from the pool (kept its existing Codex folder)"
+		} else {
+			said = "Removed " + name + " and deleted its folder"
+		}
+	default:
+		writeError(w, http.StatusNotFound, fmt.Errorf("no account action %q", action))
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": said})
+}
+
+type codexSignInRequest struct {
+	Account string `json:"account"`
+	Name    string `json:"name"`
+}
+
+func (s *Server) startCodexSignIn(w http.ResponseWriter, r *http.Request) {
+	var req codexSignInRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := s.codexSignIns.start(strings.TrimSpace(req.Account), strings.TrimSpace(req.Name))
+	if err != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) cancelCodexSignIn(w http.ResponseWriter, r *http.Request) {
+	s.codexSignIns.cancel(r.PathValue("id"))
+	writeJSON(w, http.StatusOK, map[string]string{"message": "Sign-in cancelled"})
 }
 
 type signInRequest struct {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/accountpool"
 )
 
 // prober reads idle accounts' quota while the page is open: each poll asks
@@ -43,8 +43,8 @@ func (p *prober) stop() {
 }
 
 // idle starts a probe for each enabled, signed-in account with no job
-// running that is due one (agypool.AccountStatus.QuotaProbeDue).
-func (p *prober) idle(status agypool.Status) {
+// running that is due one (accountpool.AccountStatus.QuotaProbeDue).
+func (p *prober) idle(status accountpool.Status) {
 	if p.probe == nil || !status.QuotaReadable {
 		return
 	}

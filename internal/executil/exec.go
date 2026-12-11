@@ -54,6 +54,8 @@ type Runner interface {
 
 type OSRunner struct {
 	KeepTerminalEnv bool
+	Env             []string
+	EnvRemoved      []string
 	// ObserveStdout receives complete lines, without a scanner size limit.
 	// Pending starts/restarts grace; Active cancels it; Unchanged preserves it.
 	ObserveStdout   func(string) (CompletionObservation, error)
@@ -68,7 +70,7 @@ func (r OSRunner) Run(ctx context.Context, name string, args []string, cwd strin
 		return Result{ExitCode: 1}, fmt.Errorf("run %s: %w", name, err)
 	}
 	cmd.Dir = cwd
-	cmd.Env = jobEnvironment(ctx, targetEnvironment(cmd.Environ(), r.KeepTerminalEnv))
+	cmd.Env = applyEnvOverrides(jobEnvironment(ctx, targetEnvironment(cmd.Environ(), r.KeepTerminalEnv)), r.Env, r.EnvRemoved)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

@@ -50,7 +50,7 @@ func TestStoreUpdatesUnderTheLockLoseNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range names {
-		if !st.Accounts[name].held(gemini.QuotaGroupGemini, t0) {
+		if !st.Accounts[name].Held(Spec, gemini.QuotaGroupGemini, t0) {
 			t.Fatalf("%s lost its hold: %+v", name, st.Accounts[name])
 		}
 	}
@@ -82,7 +82,7 @@ func TestEventsKeepTheLastFiveHundred(t *testing.T) {
 		}
 	}
 	events, err := store.Events()
-	if err != nil || len(events) != eventsKept || events[0].Text != "100" || events[len(events)-1].Text != "599" {
+	if err != nil || len(events) != 500 || events[0].Text != "100" || events[len(events)-1].Text != "599" {
 		t.Fatalf("%d events from %q: %v", len(events), events[0].Text, err)
 	}
 }

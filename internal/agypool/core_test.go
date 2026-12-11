@@ -67,8 +67,8 @@ func TestEveryJobOfAGroupTakesItsActiveAccount(t *testing.T) {
 
 // withResets gives an account Gemini resets.
 func withResets(st State, account string, resets ...Reset) State {
-	st = st.clone()
-	state := st.account(account)
+	st = st.Clone()
+	state := st.Account(account)
 	group := state.Groups[gemini.QuotaGroupGemini]
 	group.Resets = resets
 	state.Groups[gemini.QuotaGroupGemini] = group

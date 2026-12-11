@@ -75,6 +75,9 @@ Usage:
   peeragent agy-pool add|login|test|status|plan|enable|disable|priority|remove ...
                                   Antigravity accounts Gemini jobs rotate across
                                   (peeragent agy-pool for its usage).
+  peeragent codex-pool add|login|test|status|plan|enable|disable|priority|remove ...
+                                  Codex accounts Codex jobs rotate across
+                                  (peeragent codex-pool for its usage).
 
 Flags:
   --agent <codex|claude|gemini|zai>
@@ -95,8 +98,8 @@ Flags:
                                   zai default high, accepts medium+;
                                   claude default xhigh, accepts high|xhigh).
   --profile <name>                Codex profile override.
-  --account <name>                Gemini only: run on this account of the
-                                  Antigravity account pool and no other.
+  --account <name>                Gemini or Codex: run on this account of the
+                                  account pool and no other.
   --resume <agent-session>        Resume with the last job's model, effort and access
                                   (--full-access or --sandbox) unless overridden;
                                   use its recorded directory unless --cwd is set.
@@ -142,6 +145,7 @@ Wait-any ties use argument order and keep --wait exits (terminal outcomes exit 0
 or 5 when the job ended with messages to it unread).
 PEERAGENT_STATE_DIR overrides the user cache directory used for the lookup index.
 PEERAGENT_AGY_POOL_DIR overrides where the Antigravity account pool lives.
+PEERAGENT_CODEX_POOL_DIR overrides where the Codex account pool lives.
 Job metadata survives removed worktrees for 30 days (at most 10,000 entries).
 Indexed-only output is marked; --resume can reuse its model/effort with --cwd
 pointing at an existing replacement worktree. Single-quote tell messages to
@@ -175,7 +179,7 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 			runErr = err
 		}
 	}()
-	if err != nil && len(args) > 0 && args[0] == "agy-pool" {
+	if err != nil && len(args) > 0 && (args[0] == "agy-pool" || args[0] == "codex-pool") {
 		fmt.Fprintln(os.Stderr, err)
 		return &usageError{}
 	}

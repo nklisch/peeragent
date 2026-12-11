@@ -61,7 +61,7 @@ func (targetExecutor) Execute(ctx context.Context, delegation input.Delegation) 
 			Resume:          delegation.Resume,
 		})
 	case agent.CodexID:
-		return codex.Exec(ctx, codex.Options{
+		return execCodex(ctx, delegation, codex.Options{
 			CWD:             delegation.CWD,
 			Prompt:          agentPrompt,
 			FullAccess:      delegation.FullAccess,
@@ -88,8 +88,8 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 		status = result.StatusFailed
 		summary = fmt.Sprintf("%s exited with non-zero status %d", agentDisplayName(delegation), execResult.ExitCode)
 		// agy's exit status says nothing of a turn that failed; the runner's
-		// verdict does.
-		if delegation.Agent == string(agent.GeminiID) && execResult.FailureMessage != "" {
+		// verdict does. Pool refusals also carry their own message.
+		if (delegation.Agent == string(agent.GeminiID) || execResult.UsageScope != "") && execResult.FailureMessage != "" {
 			summary = execResult.FailureMessage
 		}
 	}

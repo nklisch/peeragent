@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/codexpool"
 	"github.com/nklisch/peeragent/internal/gemini"
 )
 
@@ -116,5 +117,48 @@ func (s *Server) t3(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	s.probes.idle(status)
-	writeJSON(w, http.StatusOK, T3Feed(cfg, status))
+	feed := T3Feed(cfg, status)
+	if s.opts.CodexStore != nil {
+		if codexCfg, _, err := s.opts.CodexStore.Load(); err == nil {
+			if codexStatus, err := s.opts.CodexStore.Snapshot(s.now()); err == nil {
+				s.codexProbes.idle(codexStatus)
+				feed.Accounts = append(feed.Accounts, t3CodexAccounts(codexCfg, codexStatus)...)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, feed)
+}
+
+func t3CodexAccounts(cfg codexpool.Config, status codexpool.Status) []T3Account {
+	instances := map[string]string{}
+	for _, account := range cfg.Accounts {
+		instances[account.Name] = account.T3Instance
+	}
+	var out []T3Account
+	for _, account := range status.Accounts {
+		entry := T3Account{ID: "codex-" + account.Name, Label: "Codex · " + account.Name, ProviderInstanceID: instances[account.Name], Windows: []T3Window{}}
+		for _, group := range account.Groups {
+			empty := false
+			if q := group.Quota; q != nil && !q.Stale {
+				for _, w := range q.Windows {
+					window := T3Window{
+						ID:          "codex-" + w.Window,
+						Kind:        t3Kind(w.Window),
+						Label:       "Codex " + strings.ToLower(codexpool.WindowName(w.Window)),
+						UsedPercent: math.Round((1-w.Fraction)*1000) / 10,
+					}
+					if w.Fraction < 1 {
+						window.ResetsAt = iso(w.ResetAt)
+					}
+					empty = empty || w.Fraction <= 0
+					entry.Windows = append(entry.Windows, window)
+				}
+			}
+			if group.State == "spent" && !empty {
+				entry.Windows = append(entry.Windows, T3Window{ID: "codex-spent", Kind: "other", Label: "Codex spent", UsedPercent: 100, ResetsAt: iso(group.HeldUntil)})
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
 }

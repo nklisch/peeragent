@@ -4,23 +4,42 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf" content="{{CSRF}}">
-<title>Antigravity accounts</title>
+<title>peeragent accounts</title>
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
 </head>
 <body>
 <header>
-  <h1>Antigravity accounts</h1><span class="host">peeragent agy-pool · {{HOST}}</span>
+  <h1>Accounts</h1><span class="host">peeragent · {{HOST}}</span>
   <span class="sp"></span>
   <span id="stale" class="stale" hidden>cannot reach the server</span>
-  <button id="add" class="pri" type="button">Add account</button>
+  <button id="add-codex" class="pri" type="button" hidden>Add Codex account</button>
+  <button id="add" class="pri" type="button">Add Antigravity account</button>
 </header>
 <main>
   <div id="note" class="note" hidden></div>
-  <section id="strip" class="strip" aria-label="Quota groups"></section>
-  <p class="order">Order: the account whose weekly limit resets soonest goes first; a 5-hour limit only steps around it. Weekly windows stagger evenly across enabled accounts and start with a tiny priming job at each slot.</p>
-  <section id="cards" class="cards" aria-label="Accounts"></section>
-  <section class="events"><h2>Recent</h2><div id="events"></div></section>
+
+  <section id="codex-section" class="pool-section" hidden>
+    <div class="section-head">
+      <h2>Codex</h2>
+      <span class="section-sub">peeragent codex-pool</span>
+    </div>
+    <section id="codex-strip" class="strip" aria-label="Codex quota"></section>
+    <p class="order">Order: the account whose weekly limit resets soonest goes first; a 5-hour limit only steps around it. Stop and reserve sliders save at once and apply on the next job. Granted OpenAI usage resets appear beside the account and are claimed only when you press Claim reset.</p>
+    <section id="codex-cards" class="cards" aria-label="Codex accounts"></section>
+    <section class="events"><h3>Recent Codex events</h3><div id="codex-events"></div></section>
+  </section>
+
+  <section id="agy-section" class="pool-section">
+    <div class="section-head">
+      <h2>Antigravity</h2>
+      <span class="section-sub">peeragent agy-pool</span>
+    </div>
+    <section id="strip" class="strip" aria-label="Quota groups"></section>
+    <p class="order">Order: the account whose weekly limit resets soonest goes first; a 5-hour limit only steps around it. Weekly windows stagger evenly across enabled accounts and start with a tiny priming job at each slot. Stop and reserve sliders save at once and apply on the next job.</p>
+    <section id="cards" class="cards" aria-label="Accounts"></section>
+    <section class="events"><h3>Recent Antigravity events</h3><div id="events"></div></section>
+  </section>
 </main>
 <div id="dialog" class="modal" hidden>
   <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
