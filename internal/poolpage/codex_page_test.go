@@ -1,6 +1,7 @@
 package poolpage
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -295,4 +296,77 @@ func TestPlanResetAndRefreshOnPage(t *testing.T) {
 	if a.ResetOptions.AvailableResets != 1 || a.Groups[0].State != "ready" {
 		t.Fatal("claim did not refresh cached account")
 	}
+}
+
+func TestScheduledResetOnServerRestartWithoutBrowser(t *testing.T) {
+	fakecodex.Install(t)
+	t.Setenv("FAKE_CODEX_EMAIL", "blue@example.invalid")
+	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
+	s := codexpool.Store{Root: t.TempDir()}
+	if _, err := s.Add(t.Context(), codexpool.SignInIO{}, codexpool.AddOptions{Name: "blue"}); err != nil {
+		t.Fatal(err)
+	}
+	newServer := func() *Server {
+		store := codexpool.Store{Root: s.Root}
+		page, err := New(Options{Store: agypool.Store{Root: t.TempDir()}, CodexStore: &store}, testPort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	page := newServer()
+	path := "/api/codex/accounts/blue/schedule-reset"
+	for _, body := range []string{
+		`{"credit_id":"rc_2","scheduled":true}`,
+		`{"credit_id":"rc_2","scheduled":true,"confirm":"rc_1"}`,
+		`{"credit_id":"rc_2","scheduled":true,"confirm":"rc_2","at":"2099-01-01T00:00:00Z"}`,
+	} {
+		if code, _ := page.testDo(t, "POST", path, body); code == 200 {
+			t.Fatal("accepted invalid schedule")
+		}
+	}
+	if code, _ := page.testDo(t, "POST", path, `{"credit_id":"rc_2","scheduled":true,"confirm":"rc_2"}`); code != 200 {
+		t.Fatal(code)
+	}
+	now := time.Now().UTC()
+	if err := s.Update(now, func(cfg *codexpool.Config, _ *codexpool.State) ([]codexpool.Event, error) {
+		m := cfg.Accounts[0].ScheduledResets
+		p := m["rc_2"]
+		if p.ExpiresAt.Sub(p.At) != 15*time.Minute {
+			t.Fatal("default retry margin")
+		}
+		p.At = now.Add(-time.Minute)
+		m["rc_2"] = p
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	listener, err := Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := newServer()
+	done := make(chan error, 1)
+	go func() { done <- restarted.Serve(ctx, listener) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		status, err := s.Snapshot(time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(status.ResetEvents) == 1 {
+			text := status.ResetEvents[0].Text
+			if !strings.Contains(text, "rc_2 before expiry (late)") || len(status.Accounts[0].ScheduledResets) > 0 {
+				t.Fatal("missing late claim")
+			}
+			return
+		}
+	}
+	t.Fatal("missed schedule was not redeemed on startup")
 }

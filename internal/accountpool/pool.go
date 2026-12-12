@@ -84,12 +84,22 @@ func ResolveThresholds(spec *Spec, account Account) ResolvedThresholds {
 	return ResolvedThresholds{Stop5h: limit(t.Stop5h, defaults.Low), StopWeekly: limit(t.StopWeekly, defaults.LowWeekly)}
 }
 
+// ResetSchedule records consent for one specific credit, including its
+// deadline even when a failed usage read leaves no current offers.
+type ResetSchedule struct {
+	At        time.Time `json:"at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	RetryAt   time.Time `json:"retry_at,omitzero"`
+	Failure   string    `json:"failure,omitempty"`
+}
+
 // Account is one account in pool.json.
 type Account struct {
-	PlannedResets map[string]bool `json:"planned_resets,omitempty"`
-	Name          string          `json:"name"`
-	Priority      int             `json:"priority"`
-	Enabled       bool            `json:"enabled"`
+	ScheduledResets map[string]ResetSchedule `json:"scheduled_resets,omitempty"`
+	PlannedResets   map[string]bool          `json:"planned_resets,omitempty"`
+	Name            string                   `json:"name"`
+	Priority        int                      `json:"priority"`
+	Enabled         bool                     `json:"enabled"`
 	// Automatic accounts are chosen for unpinned jobs; a manual one only by
 	// --account.
 	Automatic  bool   `json:"automatic"`

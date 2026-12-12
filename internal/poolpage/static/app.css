@@ -293,8 +293,6 @@ button.pri,a.button.pri{color:var(--card)}
 .account:not([open])::details-content{content-visibility:visible;visibility:hidden;block-size:0;overflow:clip}
 .read-age{display:flex;gap:4px;align-items:center;flex-wrap:wrap;flex-basis:100%;font-size:11px}
 .offer button.plan-reset{min-height:22px;padding:0 4px;font-size:12px;color:var(--acc)}
-.credit-choice{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 0;border-top:1px solid var(--line);cursor:pointer}
-.credit-choice input{accent-color:var(--acc);width:18px;height:18px}
 .reset-dialog strong{overflow-wrap:anywhere}
 
 /* Spend order follows the selected model family. */
@@ -308,3 +306,16 @@ button.pri,a.button.pri{color:var(--card)}
 .account:first-child .identity:has(+ .ok) .rank{background:var(--acc);color:var(--card);border-color:transparent}
 .identity .why{flex-basis:100%;line-height:1.35}
 #agy-section .balance .point{flex-basis:145px}
+.plan-dialog{width:min(460px,94vw)}
+.credit-choice{min-width:0;margin:16px 0 0;padding:9px 0 0;border:0;border-top:1px solid var(--line)}
+.credit-choice legend{padding:0 8px 0 0;font-weight:600}
+.credit-choice label{display:flex;align-items:center;gap:7px;min-height:30px}
+.credit-choice input[type=checkbox]{accent-color:var(--acc);margin:0;width:16px;height:16px}
+.schedule-editor{margin-top:8px;background:var(--tint);padding:12px;border-radius:8px}
+.schedule-editor label{align-items:start;flex-direction:column}
+.schedule-editor input{width:100%;max-width:100%;min-width:0;font:inherit;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);color-scheme:light dark}
+.schedule-editor .reset-actions{margin-top:10px}
+.schedule-status,.schedule-preview,.credit-choice .bad{font-size:13px;overflow-wrap:anywhere}
+.schedule-preview{margin-top:8px}
+.schedule-status{color:var(--acc);font-weight:550}
+.scheduled{font-size:12px}

@@ -489,6 +489,19 @@ even when another account has room. It reads usage again and orders accounts
 using their new reset times. The page and pool status explain when a planned
 credit puts an account first and record automatic claims.
 
+For a credit with a known expiry, check **Use before expiry** and choose
+**Confirm reset**. This also marks it for use at the account’s limit. If
+the credit remains unused, the page service claims it 15 minutes before
+expiry, or immediately if already inside that margin. You can choose a
+custom local time instead. This runs even with the browser closed or the
+account disabled. Clear **Use before expiry** to keep only the limit
+trigger. Clear **Use at the account’s limit** to cancel both.
+
+The page service retries failed scheduled claims every 30 seconds, more
+often near expiry. On startup it catches up on overdue, unexpired credits.
+Activity and `codex-pool status` record late claims, failures and missed
+expiries. A credit cannot be redeemed after its expiry.
+
 **Refresh** reads usage immediately. While the page is visible it checks
 spent accounts and accounts with reset offers every few seconds. Codex can
 renew its own sign-in without a prompt. A failed read shows when it failed

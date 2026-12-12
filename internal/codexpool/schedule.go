@@ -1,0 +1,157 @@
+package codexpool
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/accountpool"
+)
+
+// ScheduleReset also authorizes the normal at-limit claim. Cancelling only
+// the time leaves that mark intact. Removing the mark cancels both.
+func (s Store) ScheduleReset(name, id string, enabled bool, at time.Time) error {
+	if id == "" {
+		return errors.New("choose a reset credit")
+	}
+	return s.withResets(func() error {
+		now := s.now()
+		return s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+			for i := range cfg.Accounts {
+				a := &cfg.Accounts[i]
+				if a.Name != name {
+					continue
+				}
+				if !enabled {
+					delete(a.ScheduledResets, id)
+					return nil, nil
+				}
+				for _, credit := range st.Account(name).AvailableCredits(now) {
+					if credit.ID != id {
+						continue
+					}
+					if credit.ExpiresAt.IsZero() {
+						return nil, errors.New("credit has no known expiry")
+					}
+					if at.IsZero() {
+						at = credit.ExpiresAt.Add(-15 * time.Minute)
+						if at.Before(now) {
+							at = now
+						}
+					} else if !at.After(now) || !at.Before(credit.ExpiresAt) {
+						return nil, errors.New("choose a future time before expiry")
+					}
+					if a.PlannedResets == nil {
+						a.PlannedResets = map[string]bool{}
+					}
+					if a.ScheduledResets == nil {
+						a.ScheduledResets = map[string]accountpool.ResetSchedule{}
+					}
+					a.PlannedResets[id] = true
+					a.ScheduledResets[id] = accountpool.ResetSchedule{At: at.UTC(), ExpiresAt: credit.ExpiresAt.UTC()}
+					return nil, nil
+				}
+				return nil, errors.New("reset credit unavailable or expired")
+			}
+			return nil, errors.New("account not found")
+		})
+	})
+}
+
+func due(plan accountpool.ResetSchedule, now time.Time) bool {
+	return !now.Before(plan.At) && (!now.Before(plan.RetryAt) || !now.Before(plan.ExpiresAt))
+}
+
+// RunDueResets runs independently of browser polling and routing eligibility.
+// The exact credit ID is the only authority to spend, even during a read outage.
+func (s Store) RunDueResets(ctx context.Context, started time.Time) error {
+	cfg, _, err := s.Load()
+	if err != nil {
+		return err
+	}
+	type pending struct {
+		name, id string
+		expiry   time.Time
+	}
+	var work []pending
+	now := s.now()
+	for _, a := range cfg.Accounts {
+		for id, plan := range a.ScheduledResets {
+			if due(plan, now) {
+				work = append(work, pending{a.Name, id, plan.ExpiresAt})
+			}
+		}
+	}
+	slices.SortFunc(work, func(a, b pending) int { return a.expiry.Compare(b.expiry) })
+	var errs []error
+	for _, w := range work {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := s.withResets(func() error {
+			// Another process could have claimed, changed or unmarked it.
+			cfg, _, err := s.Load()
+			if err != nil {
+				return err
+			}
+			a, _ := cfg.Find(w.name)
+			plan, ok := a.ScheduledResets[w.id]
+			now := s.now()
+			if !ok || !a.PlannedResets[w.id] || !due(plan, now) {
+				return nil
+			}
+			if now.Before(plan.ExpiresAt) {
+				late := started.After(plan.At) || now.Sub(plan.At) > 5*time.Second
+				_, err = s.consume(ctx, w.name, w.id, claimReason{scheduled: true, late: late})
+				if err == nil || ctx.Err() != nil {
+					return ctx.Err()
+				}
+			}
+			return s.scheduleFailure(w.name, w.id, plan, err)
+		})
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s Store) scheduleFailure(name, id string, plan accountpool.ResetSchedule, cause error) error {
+	now := s.now()
+	return s.Update(now, func(cfg *Config, _ *State) ([]Event, error) {
+		for i := range cfg.Accounts {
+			a := &cfg.Accounts[i]
+			// A successful claim removes the schedule before the usage reread.
+			if a.Name != name || a.ScheduledResets[id] != plan {
+				continue
+			}
+			message := fmt.Sprintf("scheduled reset failed for credit %s before expiry", id)
+			if cause == nil || !now.Before(plan.ExpiresAt) || errors.Is(cause, errRedeemed) {
+				if errors.Is(cause, errRedeemed) {
+					message += " (already redeemed)"
+				} else {
+					message += " (expired)"
+				}
+				delete(a.ScheduledResets, id)
+				delete(a.PlannedResets, id)
+			} else {
+				previous := plan.Failure
+				// Never include provider diagnostics or local paths in events.
+				plan.Failure = "Codex did not confirm the reset"
+				plan.RetryAt = now.Add(30 * time.Second)
+				if !plan.RetryAt.Before(plan.ExpiresAt) {
+					plan.RetryAt = now.Add(2 * time.Second)
+				}
+				a.ScheduledResets[id] = plan
+				if previous == plan.Failure {
+					return nil, nil
+				}
+				message += " — " + plan.Failure
+			}
+			return []Event{{At: now, Kind: EventReset, Account: name, Group: QuotaGroupCodex, Text: message}}, nil
+		}
+		return nil, nil
+	})
+}

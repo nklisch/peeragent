@@ -531,7 +531,14 @@ func renderPoolStatus(out io.Writer, spec *accountpool.Spec, root string, snapsh
 			fmt.Fprintf(table, "  \tUsage read failed %s ago\n", status.Now.Sub(account.UsageFailedAt).Round(time.Second))
 		}
 		for id := range account.PlannedResets {
-			fmt.Fprintf(table, "  \tPlanned reset credit %s\n", id)
+			if plan, ok := account.ScheduledResets[id]; ok {
+				fmt.Fprintf(table, "  \tPlanned reset credit %s at limit or %s before expiry (%s)\n", id, plan.At.Local().Format(time.RFC3339), plan.ExpiresAt.Local().Format(time.RFC3339))
+				if plan.Failure != "" {
+					fmt.Fprintf(table, "  \tScheduled reset failed: %s. Retrying %s\n", plan.Failure, plan.RetryAt.Local().Format(time.RFC3339))
+				}
+			} else {
+				fmt.Fprintf(table, "  \tPlanned reset credit %s\n", id)
+			}
 		}
 		for _, job := range account.Running {
 			fmt.Fprintf(table, "  running\t%s %s (%s)\n", job.JobID, job.Model, job.CWD)

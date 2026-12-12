@@ -217,6 +217,10 @@ func appServer() {
 				},
 			})
 		case "account/rateLimitResetCredit/consume":
+			if exists("fake-reset-failed") {
+				_ = enc.Encode(map[string]any{"id": *req.ID, "error": map[string]any{"code": -1, "message": "temporarily unavailable"}})
+				continue
+			}
 			id, _ := req.Params["creditId"].(string)
 			if id == "" {
 				id = "rc_1"

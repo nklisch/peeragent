@@ -162,6 +162,7 @@ func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInRes
 			if cfg.Accounts[i].Name == name && probed.Email != "" {
 				if cfg.Accounts[i].Email != probed.Email {
 					cfg.Accounts[i].PlannedResets = nil
+					cfg.Accounts[i].ScheduledResets = nil
 				}
 				cfg.Accounts[i].Email = probed.Email
 			}
@@ -419,11 +420,12 @@ func (s Store) readUsage(ctx context.Context, name, dir, source string, reserved
 				if probed.Email != "" {
 					if acc.Email != "" && acc.Email != probed.Email {
 						acc.PlannedResets = nil
+						acc.ScheduledResets = nil
 					}
 					acc.Email = probed.Email
 				}
 				for id := range acc.PlannedResets {
-					if !slices.ContainsFunc(st.Account(name).AvailableCredits(now), func(c ResetCredit) bool { return c.ID == id }) {
+					if _, scheduled := acc.ScheduledResets[id]; !scheduled && !slices.ContainsFunc(st.Account(name).AvailableCredits(now), func(c ResetCredit) bool { return c.ID == id }) {
 						delete(acc.PlannedResets, id)
 					}
 				}

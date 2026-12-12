@@ -32,6 +32,7 @@ func (s Store) PlanReset(name, id string, planned bool) error {
 				}
 				if !planned {
 					delete(a.PlannedResets, id)
+					delete(a.ScheduledResets, id)
 					return nil, nil
 				}
 				for _, c := range st.Account(name).AvailableCredits(now) {
@@ -50,22 +51,30 @@ func (s Store) PlanReset(name, id string, planned bool) error {
 	})
 }
 
+var errRedeemed = errors.New("reset already redeemed")
+
 // ClaimReset is the explicit page action. An empty ID lets Codex select a credit.
 func (s Store) ClaimReset(ctx context.Context, name, id string) (string, error) {
 	var line string
 	err := s.withResets(func() error {
 		var err error
-		line, err = s.consume(ctx, name, id, nil)
+		line, err = s.consume(ctx, name, id, claimReason{})
 		return err
 	})
 	return line, err
 }
 
-func (s Store) consume(ctx context.Context, name, id string, ask *accountpool.Ask) (string, error) {
+type claimReason struct {
+	job       *accountpool.Ask
+	scheduled bool
+	late      bool
+}
+
+func (s Store) consume(ctx context.Context, name, id string, reason claimReason) (string, error) {
 	if err := s.base().Require(name); err != nil {
 		return "", err
 	}
-	if ask != nil && strings.TrimSpace(id) == "" {
+	if (reason.job != nil || reason.scheduled) && strings.TrimSpace(id) == "" {
 		return "", errors.New("automatic reset needs a specific credit")
 	}
 	if err := ctx.Err(); err != nil {
@@ -89,7 +98,12 @@ func (s Store) consume(ctx context.Context, name, id string, ask *accountpool.As
 		now := s.now()
 		err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 			e := Event{At: now, Kind: EventReset, Account: name, Group: QuotaGroupCodex, Text: "claimed a Codex usage reset credit"}
-			if ask != nil {
+			if reason.scheduled {
+				e.Text = fmt.Sprintf("automatically used credit %s before expiry", id)
+				if reason.late {
+					e.Text += " (late)"
+				}
+			} else if ask := reason.job; ask != nil {
 				e.Job, e.Model = ask.Job, ask.Model
 				job := "job " + ask.Job
 				if ask.Job == "" {
@@ -103,6 +117,7 @@ func (s Store) consume(ctx context.Context, name, id string, ask *accountpool.As
 			for i := range cfg.Accounts {
 				if cfg.Accounts[i].Name == name {
 					delete(cfg.Accounts[i].PlannedResets, id)
+					delete(cfg.Accounts[i].ScheduledResets, id)
 					a := st.Account(name)
 					g := a.Groups[QuotaGroupCodex]
 					g.HeldUntil, g.Stop, g.Model = time.Time{}, "", ""
@@ -124,7 +139,38 @@ func (s Store) consume(ctx context.Context, name, id string, ask *accountpool.As
 	if err := s.refreshOnly(ctx, name); err != nil {
 		return "", fmt.Errorf("%s. %w", line, err)
 	}
-	if res.Outcome == "noCredit" {
+	if res.Outcome == "reset" && id == "" {
+		// The manual button lets Codex choose. Only the fresh offer list
+		// identifies which scheduled credit, if any, it consumed.
+		now := s.now()
+		err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+			state := st.Account(name)
+			if !state.UsageFailedAt.IsZero() {
+				return nil, nil
+			}
+			available := state.AvailableCredits(now)
+			for i := range cfg.Accounts {
+				a := &cfg.Accounts[i]
+				if a.Name != name {
+					continue
+				}
+				for key := range a.ScheduledResets {
+					if !slices.ContainsFunc(available, func(c ResetCredit) bool { return c.ID == key }) {
+						delete(a.ScheduledResets, key)
+						delete(a.PlannedResets, key)
+					}
+				}
+			}
+			return nil, nil
+		})
+		if err != nil {
+			return line, err
+		}
+	}
+	if res.Outcome == "alreadyRedeemed" && reason.scheduled {
+		return "", errRedeemed
+	}
+	if res.Outcome == "noCredit" || reason.scheduled && res.Outcome != "reset" {
 		return "", errors.New(line)
 	}
 	return line, nil
@@ -186,7 +232,7 @@ func (s Store) usePlan(ctx context.Context, name string, ask accountpool.Ask) er
 		if !ok {
 			return nil
 		}
-		_, err = s.consume(ctx, name, c.ID, &ask)
+		_, err = s.consume(ctx, name, c.ID, claimReason{job: &ask})
 		return err
 	})
 }

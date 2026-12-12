@@ -153,6 +153,17 @@ func Listen(port int) (net.Listener, error) {
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	server := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
+	// Redemption must not depend on a browser, a warm page cache or a
+	// successful probe of another provider.
+	if s.opts.CodexStore != nil {
+		worker, cancel := context.WithCancel(ctx)
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			s.runResetSchedule(worker)
+		}()
+		defer func() { cancel(); <-stopped }()
+	}
 	// Warm the page before accepting requests. A standalone handler (without
 	// Serve) loads on demand and owns no background goroutines.
 	if err := s.refresh(); err != nil {
@@ -187,6 +198,26 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 			defer cancel()
 			_ = server.Shutdown(shutdown)
 			return nil
+		}
+	}
+}
+
+func (s *Server) runResetSchedule(ctx context.Context) {
+	started := s.now()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	logger := s.opts.Log
+	if logger == nil {
+		logger = log.Printf
+	}
+	for ctx.Err() == nil {
+		if err := s.opts.CodexStore.RunDueResets(ctx, started); err != nil && ctx.Err() == nil {
+			logger("could not check scheduled Codex resets")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }
@@ -430,12 +461,14 @@ func (s *Server) write(next http.HandlerFunc) http.HandlerFunc {
 }
 
 type accountRequest struct {
-	Priority   *int   `json:"priority"`
-	Confirm    string `json:"confirm"`
-	Planned    *bool  `json:"planned"`
-	CreditID   string `json:"credit_id"`
-	Stop5h     *int   `json:"stop_5h"`
-	StopWeekly *int   `json:"stop_weekly"`
+	Priority   *int       `json:"priority"`
+	Confirm    string     `json:"confirm"`
+	Scheduled  *bool      `json:"scheduled"`
+	At         *time.Time `json:"at"`
+	Planned    *bool      `json:"planned"`
+	CreditID   string     `json:"credit_id"`
+	Stop5h     *int       `json:"stop_5h"`
+	StopWeekly *int       `json:"stop_weekly"`
 }
 
 func (r accountRequest) thresholds() accountpool.Thresholds {
@@ -536,6 +569,20 @@ func (s *Server) codexAccount(w http.ResponseWriter, r *http.Request) {
 	case "refresh":
 		err = store.Refresh(r.Context(), name)
 		said = "Usage refreshed"
+	case "schedule-reset":
+		if req.Scheduled == nil || *req.Scheduled && (req.Confirm != req.CreditID || req.At != nil && req.At.IsZero()) {
+			writeError(w, http.StatusBadRequest, errors.New("confirm the credit and its schedule"))
+			return
+		}
+		var at time.Time
+		if req.At != nil {
+			at = *req.At
+		}
+		err = store.ScheduleReset(name, req.CreditID, *req.Scheduled, at)
+		said = "Reset schedule cancelled"
+		if *req.Scheduled {
+			said = "Reset scheduled before expiry"
+		}
 	case "plan-reset":
 		if req.Planned == nil {
 			writeError(w, http.StatusBadRequest, errors.New("choose whether to plan this credit"))

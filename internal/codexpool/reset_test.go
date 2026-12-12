@@ -318,3 +318,138 @@ func TestRefreshAtConfiguredStopUsesMarkedCredit(t *testing.T) {
 		t.Fatal("missing reset at configured stop", err)
 	}
 }
+
+func TestScheduledReset(t *testing.T) {
+	for _, tc := range []string{"at time", "earlier stop", "cancel time", "unmark", "retry", "expired"} {
+		t.Run(tc, func(t *testing.T) {
+			s := resetPool(t)
+			ctx := t.Context()
+			started := time.Now().UTC()
+			at := started.Add(time.Hour)
+			if err := s.ScheduleReset("primary", "rc_2", true, at); err != nil {
+				t.Fatal(err)
+			}
+			s = Store{Root: s.Root}
+			check := func(want string) {
+				t.Helper()
+				if err := s.RunDueResets(ctx, started); err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(filepath.Join(s.AccountDir("primary"), "fake-reset-consumed"))
+				if want == "" {
+					if !os.IsNotExist(err) {
+						t.Fatal("credit spent unexpectedly")
+					}
+					return
+				}
+				if err != nil || string(data) != "rc_2" {
+					t.Fatal("wrong credit", err)
+				}
+				status, err := s.Snapshot(time.Now())
+				if err != nil || len(status.ResetEvents) != 1 || !strings.Contains(status.ResetEvents[0].Text, want) || len(status.Accounts[0].ScheduledResets) != 0 || len(status.Accounts[0].PlannedResets) != 0 {
+					t.Fatal("unexpected reset history or stale consent", err)
+				}
+			}
+			check("")
+			switch tc {
+			case "earlier stop":
+				marker(t, s, "fake-spent")
+				if err := s.Refresh(ctx, "primary"); err != nil {
+					t.Fatal(err)
+				}
+				check("at the usage limit")
+				return
+			case "cancel time":
+				if err := s.ScheduleReset("primary", "rc_2", false, time.Time{}); err != nil {
+					t.Fatal(err)
+				}
+			case "unmark":
+				if err := s.PlanReset("primary", "rc_2", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Advance the persisted deadline without sleeping through a real window.
+			if err := s.Update(started, func(cfg *Config, _ *State) ([]Event, error) {
+				a := cfg.Accounts[0]
+				p, ok := a.ScheduledResets["rc_2"]
+				if tc == "cancel time" || tc == "unmark" {
+					if ok || a.PlannedResets["rc_2"] != (tc == "cancel time") {
+						t.Fatal("wrong consent after cancelling")
+					}
+					return nil, nil
+				}
+				if !ok || !p.At.Equal(at) {
+					t.Fatal("schedule did not survive reopening")
+				}
+				p.At = time.Now().UTC()
+				if tc == "expired" {
+					p.At = started.Add(-time.Hour)
+					p.ExpiresAt = started
+				}
+				a.ScheduledResets["rc_2"] = p
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			switch tc {
+			case "at time":
+				check("before expiry")
+			case "retry":
+				path := marker(t, s, "fake-reset-failed")
+				check("")
+				status, err := s.Snapshot(time.Now())
+				if err != nil || len(status.ResetEvents) != 1 || !strings.Contains(status.ResetEvents[0].Text, "failed") || status.Accounts[0].ScheduledResets["rc_2"].Failure == "" {
+					t.Fatal("missing failure", err)
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				check("")
+				if err := s.Update(started, func(cfg *Config, _ *State) ([]Event, error) {
+					m := cfg.Accounts[0].ScheduledResets
+					p := m["rc_2"]
+					p.RetryAt = started
+					m["rc_2"] = p
+					return nil, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.RunDueResets(ctx, started); err != nil {
+					t.Fatal(err)
+				}
+				status, err = s.Snapshot(time.Now())
+				if err != nil || len(status.ResetEvents) != 2 || len(status.Accounts[0].ScheduledResets) != 0 || status.Accounts[0].ResetOptions.AvailableResets != 1 {
+					t.Fatal("retry did not spend", err)
+				}
+			case "expired":
+				check("")
+				status, err := s.Snapshot(time.Now())
+				if err != nil || len(status.ResetEvents) != 1 || !strings.Contains(status.ResetEvents[0].Text, "expired") {
+					t.Fatal("missed deadline was silent", err)
+				}
+			default:
+				check("")
+			}
+		})
+	}
+}
+
+func TestManualResetClearsOnlyScheduleCodexUsed(t *testing.T) {
+	s := resetPool(t)
+	for _, id := range []string{"rc_1", "rc_2"} {
+		if err := s.ScheduleReset("primary", id, true, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ClaimReset(t.Context(), "primary", ""); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.Snapshot(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := status.Accounts[0]
+	if len(a.ScheduledResets) != 1 || a.ScheduledResets["rc_2"].At.IsZero() || a.PlannedResets["rc_1"] {
+		t.Fatal("schedule did not follow the manual claim")
+	}
+}

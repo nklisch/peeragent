@@ -631,7 +631,7 @@ function overview(pool, provider, a) {
           act("/api/codex/accounts/" + encodeURIComponent(a.name) + "/refresh", {}, e.target) }, "Refresh")) : null),
     el("span", { class: "pill " + tone }, word),
     el("span", { class: "balance" }, modelStrip(provider, windows, a)),
-    el("span", { class: "extra" }, provider === "codex" && a.reset_options?.available_resets ? resetOffer(a) : extra),
+    el("span", { class: "extra" }, provider === "codex" && (a.reset_options?.available_resets || a.scheduled_resets) ? resetOffer(a) : extra),
     el("span", { class: "reset" }, tight?.reset_at ? [reset + " resets ", resetTime(tight.reset_at)] : "No reset reported"));
 }
 
@@ -696,8 +696,110 @@ function claudeCard(pool, account) {
         account.enabled ? "Disable" : "Enable")));
 }
 
+function localMinute(ms) {
+  return new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function scheduleCountdown(ms) {
+  const seconds = Math.ceil((ms - now()) / 1000);
+  return seconds <= 0 ? "due now" : seconds < 60 ? "in " + seconds + "s" : countdown(ms);
+}
+
+function creditChoice(account, credit, index) {
+  const path = "/api/codex/accounts/" + encodeURIComponent(account.name) + "/";
+  const expiry = time(credit.expires_at);
+  const error = el("div", { class: "bad", role: "alert" });
+  const atLimit = el("input", { type: "checkbox" });
+  const timed = el("input", { type: "checkbox", disabled: !expiry });
+  const status = el("div", { class: "schedule-status" });
+  const custom = el("input", { type: "datetime-local", "aria-label": "Local reset time",
+    max: expiry ? localMinute(expiry - 1) : null });
+  const preview = el("div", { class: "schedule-preview" });
+  const confirm = el("button", { type: "button", class: "pri" }, "Confirm reset");
+  const cancel = el("button", { type: "button" }, "Cancel");
+  const edit = el("button", { type: "button", class: "link" }, "Edit time");
+  const editor = el("div", { class: "schedule-editor", hidden: true },
+    el("label", {}, "Custom local time (optional)", custom), preview,
+    el("div", { class: "reset-actions" }, cancel, confirm));
+  const row = el("fieldset", { class: "credit-choice" },
+    el("legend", {}, "Credit " + (index + 1), expiry ? [" · expires ", resetTime(credit.expires_at)] : " · expiry unknown"),
+    el("label", {}, atLimit, "Use at the account’s limit"),
+    el("label", {}, timed, "Use before expiry"), status, edit, editor, error);
+  let saved, planned;
+  function sync(a) {
+    saved = a.scheduled_resets?.[credit.id];
+    planned = Boolean(a.planned_resets?.[credit.id]);
+    atLimit.checked = planned;
+    if (editor.hidden) timed.checked = Boolean(saved);
+    edit.hidden = !saved || !editor.hidden || credit.missing;
+    timed.disabled = !expiry || (credit.missing && !saved);
+    status.replaceChildren();
+    if (saved) {
+      const ms = time(saved.at);
+      if (saved.failure) {
+        status.append(el("span", { class: "bad" }, "Reset failed. ", saved.failure,
+          " · Retrying ", live(time(saved.retry_at), scheduleCountdown)));
+      } else {
+        status.append("Will be used at " + at(ms) + " if not used before · ", live(ms, scheduleCountdown));
+      }
+    }
+  }
+  async function save(action, body) {
+    row.disabled = true;
+    setText(error, "");
+    try {
+      await api(path + action, { credit_id: credit.id, ...body });
+      editor.hidden = true;
+      await refresh();
+    } catch (err) {
+      setText(error, err.message);
+      atLimit.checked = planned;
+      timed.checked = Boolean(saved) || !editor.hidden;
+    } finally { row.disabled = false; }
+  }
+  function showPreview() {
+    const ms = custom.value ? new Date(custom.value).getTime() : expiry - 15 * 60000;
+    const when = ms <= now() ? "now" : "at " + at(ms);
+    setText(preview, (custom.value ? "" : "Default · 15 minutes before expiry. ") +
+      "Use this credit " + when + " even if the account has room or is disabled. Reaching the limit earlier uses it then.");
+  }
+  function begin() {
+    setText(error, "");
+    editor.hidden = false;
+    edit.hidden = true;
+    custom.value = saved ? localMinute(time(saved.at)) : "";
+    showPreview();
+  }
+  custom.oninput = showPreview;
+  edit.onclick = begin;
+  cancel.onclick = () => {
+    editor.hidden = true;
+    timed.checked = Boolean(saved);
+    edit.hidden = !saved;
+    setText(error, "");
+  };
+  confirm.onclick = () => {
+    const ms = custom.value ? new Date(custom.value).getTime() : null;
+    if (!custom.reportValidity() || (custom.value && !(ms > now() && ms < expiry))) {
+      setText(error, "Choose a future time before expiry.");
+      return;
+    }
+    save("schedule-reset", { scheduled: true, confirm: credit.id, at: custom.value ? new Date(ms).toISOString() : undefined });
+  };
+  timed.onchange = () => {
+    if (timed.checked) begin();
+    else if (saved) save("schedule-reset", { scheduled: false });
+    else cancel.click();
+  };
+  atLimit.onchange = () => save("plan-reset", { planned: atLimit.checked });
+  row._discard = () => { if (!editor.hidden) cancel.click(); };
+  row._sync = sync;
+  sync(account);
+  return row;
+}
+
 function resetOffer(account) {
-  const { available_resets: count, reset_credits: credits } = account.reset_options;
+  const { available_resets: count = 0, reset_credits: credits } = account.reset_options || {};
   const dates = (credits || []).filter(c => !c.status || c.status === "available").map(c => time(c.expires_at)).filter(Boolean).sort((a, b) => a - b);
   const start = el("button", { type: "button", class: "pri claim", "aria-haspopup": "dialog",
     onclick: () => prompt.showModal() }, "Claim reset");
@@ -718,44 +820,35 @@ function resetOffer(account) {
       el("span", {}, dates.map(date => resetTime(new Date(date).toISOString())))] : "Expiry unknown."),
     el("div", { class: "reset-actions" }, cancel, confirm));
   const plans = (credits || []).filter(c => c.id && (!c.status || c.status === "available"));
-  const planned = plans.filter(c => account.planned_resets?.[c.id]).length;
+  // A failed usage read clears the offers. Keep outstanding schedules visible
+  // and cancellable until the server confirms a claim or records expiry.
+  for (const [id, saved] of Object.entries(account.scheduled_resets || {})) {
+    if (!plans.some(c => c.id === id)) plans.push({ id, expires_at: saved.expires_at, missing: true });
+  }
+  const rows = plans.map((credit, i) => creditChoice(account, credit, i));
   const plan = el("button", { type: "button", class: "link plan-reset", "aria-haspopup": "dialog",
-    onclick: () => settings.showModal() }, planned ? planned + " planned" : "Plan reset");
-  const settings = el("dialog", { class: "reset-dialog", "aria-label": "Plan reset" },
+    onclick: () => settings.showModal() }, "Plan reset");
+  const settings = el("dialog", { class: "reset-dialog plan-dialog", "aria-label": "Plan reset" },
     el("strong", {}, "Plan resets for " + account.identity),
-    el("p", {}, "Use a checked credit at this account’s limit, even when another account has room. The earliest expiration goes first and counts toward routing priority."),
-    plans.map((credit, i) => {
-      const checked = Boolean(account.planned_resets?.[credit.id]);
-      const input = el("input", { type: "checkbox", checked, onchange: async e => {
-        const box = e.target;
-        box.disabled = true;
-        try {
-          await api("/api/codex/accounts/" + encodeURIComponent(account.name) + "/plan-reset",
-            { credit_id: credit.id, planned: box.checked });
-          setText(plan, settings.querySelectorAll("input:checked").length ?
-            settings.querySelectorAll("input:checked").length + " planned" : "Plan reset");
-        } catch (err) {
-          box.checked = !box.checked;
-          setText(settings.querySelector(".bad"), err.message);
-        } finally { box.disabled = false; refresh(); }
-      } });
-      return el("label", { class: "credit-choice" }, input, "Credit " + (i + 1),
-        credit.expires_at ? [" · expires ", resetTime(credit.expires_at)] : " · expiry unknown");
-    }),
-    el("div", { class: "bad", role: "alert" }),
+    el("p", {}, "At the limit, the earliest expiring marked credit goes first. Scheduling also marks it for the limit. Clear the limit mark to cancel both."),
+    rows,
     el("div", { class: "reset-actions" }, el("button", { type: "button", onclick: () => settings.close() }, "Done")));
-  const offer = el("span", { class: "offer" }, start, el("small", {}, count + " free"), prompt,
-    plans.length ? [plan, settings] : null);
-  offer._key = account.identity + JSON.stringify(account.reset_options.reset_credits) + count;
-  // Keep an open dialog and its keyboard focus during background reads.
+  settings.onclose = () => rows.forEach(row => row._discard());
+  const scheduled = el("span", { class: "scheduled" });
+  const offer = el("span", { class: "offer" }, count ? [start, el("small", {}, count + " free"), prompt] : null,
+    plans.length ? [plan, settings, scheduled] : null);
+  offer._key = account.identity + JSON.stringify(plans.map(c => [c.id, c.expires_at, c.missing])) + count;
   offer._static = true;
-  offer._syncPlans = account => {
-    if (settings.open) return;
-    const n = plans.filter(c => account.planned_resets?.[c.id]).length;
+  offer._syncPlans = a => {
+    const n = plans.filter(c => a.planned_resets?.[c.id]).length;
     setText(plan, n ? n + " planned" : "Plan reset");
-    settings.querySelectorAll("input").forEach((input, i) => {
-      input.checked = Boolean(account.planned_resets?.[plans[i].id]);
-    });
+    const schedules = Object.values(a.scheduled_resets || {});
+    const failed = schedules.some(p => p.failure);
+    scheduled.hidden = !schedules.length;
+    scheduled.classList.toggle("bad", failed);
+    setText(scheduled, failed ? "Reset failed · retrying" : schedules.length ?
+      "By " + at(Math.min(...schedules.map(p => time(p.at)))) : "");
+    for (const row of rows) row._sync(a);
   };
   return offer;
 }

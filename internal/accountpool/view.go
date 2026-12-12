@@ -55,26 +55,27 @@ type NextPrimeStatus struct {
 
 // AccountStatus is one account and its groups.
 type AccountStatus struct {
-	PlannedResets   map[string]bool      `json:"planned_resets,omitempty"`
-	UsageFailedAt   time.Time            `json:"usage_failed_at,omitzero"`
-	Name            string               `json:"name"`
-	Priority        int                  `json:"priority"`
-	Enabled         bool                 `json:"enabled"`
-	Automatic       bool                 `json:"automatic"`
-	ExternalHome    bool                 `json:"external_home,omitempty"`
-	SignIn          string               `json:"sign_in"`
-	SignInSince     time.Time            `json:"sign_in_since,omitzero"`
-	VerificationURL string               `json:"verification_url,omitempty"`
-	CooldownUntil   time.Time            `json:"cooldown_until,omitzero"`
-	CooldownReason  string               `json:"cooldown_reason,omitempty"`
-	LastUsedAt      time.Time            `json:"last_used_at,omitzero"`
-	QuotaProbedAt   time.Time            `json:"quota_probed_at,omitzero"`
-	BankedResets    int                  `json:"banked_resets,omitempty"`
-	ResetOptions    *ResetOptions        `json:"reset_options,omitempty"`
-	Thresholds      ResolvedThresholds   `json:"thresholds"`
-	QuotaProbeDue   bool                 `json:"quota_probe_due,omitempty"`
-	Groups          []AccountGroupStatus `json:"groups"`
-	Running         []RunningJob         `json:"running"`
+	ScheduledResets map[string]ResetSchedule `json:"scheduled_resets,omitempty"`
+	PlannedResets   map[string]bool          `json:"planned_resets,omitempty"`
+	UsageFailedAt   time.Time                `json:"usage_failed_at,omitzero"`
+	Name            string                   `json:"name"`
+	Priority        int                      `json:"priority"`
+	Enabled         bool                     `json:"enabled"`
+	Automatic       bool                     `json:"automatic"`
+	ExternalHome    bool                     `json:"external_home,omitempty"`
+	SignIn          string                   `json:"sign_in"`
+	SignInSince     time.Time                `json:"sign_in_since,omitzero"`
+	VerificationURL string                   `json:"verification_url,omitempty"`
+	CooldownUntil   time.Time                `json:"cooldown_until,omitzero"`
+	CooldownReason  string                   `json:"cooldown_reason,omitempty"`
+	LastUsedAt      time.Time                `json:"last_used_at,omitzero"`
+	QuotaProbedAt   time.Time                `json:"quota_probed_at,omitzero"`
+	BankedResets    int                      `json:"banked_resets,omitempty"`
+	ResetOptions    *ResetOptions            `json:"reset_options,omitempty"`
+	Thresholds      ResolvedThresholds       `json:"thresholds"`
+	QuotaProbeDue   bool                     `json:"quota_probe_due,omitempty"`
+	Groups          []AccountGroupStatus     `json:"groups"`
+	Running         []RunningJob             `json:"running"`
 }
 
 // AccountGroupStatus is one quota group on one account.
@@ -128,21 +129,22 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 	for _, account := range cfg.Accounts {
 		state := st.Account(account.Name)
 		view := AccountStatus{
-			PlannedResets: account.PlannedResets,
-			UsageFailedAt: state.UsageFailedAt,
-			Name:          account.Name,
-			Priority:      account.Priority,
-			Enabled:       account.Enabled,
-			Automatic:     account.Automatic,
-			ExternalHome:  account.Home != "",
-			SignIn:        "signed_in",
-			LastUsedAt:    state.LastUsedAt,
-			QuotaProbedAt: state.QuotaProbedAt,
-			BankedResets:  state.BankedResets,
-			ResetOptions:  state.ResetOptions.Clone(),
-			Thresholds:    ResolveThresholds(spec, account),
-			QuotaProbeDue: readable && ProbeDue(spec, st, account.Name, spec.Groups, now),
-			Running:       running[account.Name],
+			PlannedResets:   account.PlannedResets,
+			ScheduledResets: account.ScheduledResets,
+			UsageFailedAt:   state.UsageFailedAt,
+			Name:            account.Name,
+			Priority:        account.Priority,
+			Enabled:         account.Enabled,
+			Automatic:       account.Automatic,
+			ExternalHome:    account.Home != "",
+			SignIn:          "signed_in",
+			LastUsedAt:      state.LastUsedAt,
+			QuotaProbedAt:   state.QuotaProbedAt,
+			BankedResets:    state.BankedResets,
+			ResetOptions:    state.ResetOptions.Clone(),
+			Thresholds:      ResolveThresholds(spec, account),
+			QuotaProbeDue:   readable && ProbeDue(spec, st, account.Name, spec.Groups, now),
+			Running:         running[account.Name],
 		}
 		if view.Running == nil {
 			view.Running = []RunningJob{}
