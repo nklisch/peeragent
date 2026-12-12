@@ -135,6 +135,9 @@ func appServer() {
 	}
 	reset5h := time.Now().UTC().Add(3 * time.Hour).Unix()
 	reset7d := time.Now().UTC().Add(5 * 24 * time.Hour).Unix()
+	if consumed != "" {
+		reset7d = time.Now().UTC().Add(7 * 24 * time.Hour).Unix()
+	}
 	exp := time.Now().UTC().Add(48 * time.Hour).Unix()
 
 	dec := json.NewDecoder(os.Stdin)

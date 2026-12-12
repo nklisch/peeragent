@@ -78,6 +78,7 @@ type AccountStatus struct {
 
 // AccountGroupStatus is one quota group on one account.
 type AccountGroupStatus struct {
+	FirstByCredit time.Time    `json:"first_by_credit,omitzero"`
 	Group         string       `json:"group"`
 	State         string       `json:"state"`
 	Active        bool         `json:"active,omitempty"`
@@ -218,6 +219,23 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 	}
 	for i, group := range spec.Groups {
 		summary := GroupStatus{Group: group, Label: spec.groupLabel(group), Models: spec.GroupModels[group], Active: st.Active[group]}
+		// Attribute the lead to a credit only if removing that mark changes
+		// the order, using the same tie breakers as placement.
+		_, candidates := AutomaticCandidates(spec, cfg, st, group, nil, now)
+		if len(candidates) > 1 {
+			slices.SortStableFunc(candidates, func(a, b Account) int { return compareNext(spec, st, group, a, b, now) })
+			first := candidates[0]
+			if credit, ok := st.Account(first.Name).PlannedCredit(first, now); ok {
+				first.PlannedResets = nil
+				if compareNext(spec, st, group, first, candidates[1], now) > 0 {
+					for j := range status.Accounts {
+						if status.Accounts[j].Name == first.Name {
+							status.Accounts[j].Groups[i].FirstByCredit = credit.ExpiresAt
+						}
+					}
+				}
+			}
+		}
 		var waiting []Account
 		for j, account := range cfg.Accounts {
 			if !account.Enabled || !account.Automatic {

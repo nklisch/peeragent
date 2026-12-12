@@ -50,6 +50,36 @@ type ResetCredit struct {
 	ExpiresAt   time.Time `json:"expires_at,omitzero"`
 }
 
+// AvailableCredits excludes expired offers even between provider reads.
+func (a AccountState) AvailableCredits(now time.Time) []ResetCredit {
+	var credits []ResetCredit
+	if a.ResetOptions != nil && a.ResetOptions.AvailableResets > 0 {
+		for _, c := range a.ResetOptions.ResetCredits {
+			if c.ID != "" && strings.TrimSpace(c.ID) == c.ID && (c.Status == "" || c.Status == "available") && (c.ExpiresAt.IsZero() || now.Before(c.ExpiresAt)) {
+				credits = append(credits, c)
+			}
+		}
+	}
+	return credits
+}
+
+// PlannedCredit is the earliest expiring eligible mark. An undated credit
+// can be used at the stop but cannot bring a weekly reset forward.
+func (a AccountState) PlannedCredit(account Account, now time.Time) (ResetCredit, bool) {
+	var first ResetCredit
+	if len(account.PlannedResets) > 0 {
+		for _, c := range a.AvailableCredits(now) {
+			if !account.PlannedResets[c.ID] {
+				continue
+			}
+			if first.ID == "" || !c.ExpiresAt.IsZero() && (first.ExpiresAt.IsZero() || c.ExpiresAt.Before(first.ExpiresAt)) {
+				first = c
+			}
+		}
+	}
+	return first, first.ID != ""
+}
+
 // CreditsInfo is the account's credit balance reported by Codex.
 type CreditsInfo struct {
 	HasCredits bool   `json:"has_credits"`

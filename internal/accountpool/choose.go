@@ -102,9 +102,19 @@ func AutomaticCandidates(spec *Spec, cfg Config, st State, group string, tried m
 	return scope, candidates
 }
 
+// Use a planned expiry only for ordering. Slots still use the real week.
+func orderingReset(spec *Spec, st State, group string, a Account, now time.Time) (time.Time, bool) {
+	state := st.Account(a.Name)
+	weekly, known := state.WeeklyReset(spec, group, now)
+	if c, ok := state.PlannedCredit(a, now); ok && !c.ExpiresAt.IsZero() && (!known || c.ExpiresAt.Before(weekly)) {
+		return c.ExpiresAt, true
+	}
+	return weekly, known
+}
+
 func compareNext(spec *Spec, st State, group string, a, b Account, now time.Time) int {
-	ra, knownA := st.Account(a.Name).WeeklyReset(spec, group, now)
-	rb, knownB := st.Account(b.Name).WeeklyReset(spec, group, now)
+	ra, knownA := orderingReset(spec, st, group, a, now)
+	rb, knownB := orderingReset(spec, st, group, b, now)
 	switch {
 	case knownA != knownB:
 		if knownA {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
+	"github.com/nklisch/peeragent/internal/executil"
 )
 
 // SignInIO connects `codex login` to the terminal or pool page.
@@ -197,6 +198,13 @@ func (s Store) Test(ctx context.Context, name string) (Outcome, error) {
 
 // Refresh bypasses the idle reader's interval, even for a running account.
 func (s Store) Refresh(ctx context.Context, name string) error {
+	if err := s.refreshOnly(ctx, name); err != nil {
+		return err
+	}
+	return s.usePlan(ctx, name, accountpool.Ask{})
+}
+
+func (s Store) refreshOnly(ctx context.Context, name string) error {
 	if err := s.base().Require(name); err != nil {
 		return err
 	}
@@ -415,7 +423,7 @@ func (s Store) readUsage(ctx context.Context, name, dir, source string, reserved
 					acc.Email = probed.Email
 				}
 				for id := range acc.PlannedResets {
-					if !slices.ContainsFunc(availableCredits(st.Account(name), now), func(c ResetCredit) bool { return c.ID == id }) {
+					if !slices.ContainsFunc(st.Account(name).AvailableCredits(now), func(c ResetCredit) bool { return c.ID == id }) {
 						delete(acc.PlannedResets, id)
 					}
 				}
@@ -508,7 +516,7 @@ func (p JobPort) base() accountpool.JobPort {
 // Next chooses the account for a Codex attempt.
 func (p JobPort) Next(ctx context.Context, ask accountpool.Ask) (accountpool.AccountTarget, *accountpool.Refusal, error) {
 	port := p.base()
-	port.Recover = p.Store.recoverRefusal
+	port.BeforeChoice = p.Store.beforeChoice
 	return port.Next(ctx, ask)
 }
 
@@ -533,8 +541,10 @@ func (p JobPort) Record(ctx context.Context, account, model string, outcome acco
 		}
 	}
 	err := p.base().Record(ctx, account, model, outcome)
-	if outcome.Kind == accountpool.KindSuccess {
-		p.Store.RefreshAfterJob(ctx, account)
+	if err == nil && outcome.Kind == accountpool.KindSuccess {
+		if p.Store.RefreshAfterJob(ctx, account) != nil {
+			return p.Store.usePlan(ctx, account, accountpool.Ask{Model: model, Job: executil.JobID(ctx)})
+		}
 	}
 	return err
 }

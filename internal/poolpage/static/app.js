@@ -612,6 +612,7 @@ function overview(pool, provider, a) {
   const reset = tight && (WINDOW_NAMES[tight.window] || tight.window);
   return el("summary", { class: "overview" },
     el("span", { class: "identity" }, el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null, roles.length ? el("small", {}, roles.join(" + ")) : null,
+      groups[0]?.first_by_credit ? el("small", { class: "credit-lead" }, "First · planned credit expires ", at(time(groups[0].first_by_credit))) : null,
       provider === "codex" ? el("span", { class: "read-age" }, readingAge(a),
         el("button", { type: "button", class: "link", onclick: e =>
           act("/api/codex/accounts/" + encodeURIComponent(a.name) + "/refresh", {}, e.target) }, "Refresh")) : null),
@@ -709,7 +710,7 @@ function resetOffer(account) {
     onclick: () => settings.showModal() }, planned ? planned + " planned" : "Plan reset");
   const settings = el("dialog", { class: "reset-dialog", "aria-label": "Plan reset" },
     el("strong", {}, "Plan resets for " + account.identity),
-    el("p", {}, "Use a checked credit only if a job hits this account’s limit and no other account has room. The earliest expiration goes first."),
+    el("p", {}, "Use a checked credit at this account’s limit, even when another account has room. The earliest expiration goes first and counts toward routing priority."),
     plans.map((credit, i) => {
       const checked = Boolean(account.planned_resets?.[credit.id]);
       const input = el("input", { type: "checkbox", checked, onchange: async e => {

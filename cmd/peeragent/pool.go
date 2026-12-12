@@ -466,6 +466,9 @@ func renderPoolStatus(out io.Writer, spec *accountpool.Spec, root string, snapsh
 		fmt.Fprintf(table, "%s\t%s\n", account.Name, strings.Join(flags, ", "))
 		for _, group := range account.Groups {
 			fmt.Fprintf(table, "  %s\t%s\n", capitalized(spec.GroupLabel(group.Group)), groupState(account, group, status.Now))
+			if !group.FirstByCredit.IsZero() {
+				fmt.Fprintf(table, "  \tFirst because a planned credit expires %s\n", when(group.FirstByCredit, status.Now))
+			}
 			if slot := slotLine(group, status.Now); slot != "" {
 				fmt.Fprintf(table, "  \t%s\n", slot)
 			}

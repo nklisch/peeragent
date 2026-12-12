@@ -544,7 +544,7 @@ func (s *Server) codexAccount(w http.ResponseWriter, r *http.Request) {
 		err = store.PlanReset(name, req.CreditID, *req.Planned)
 		said = "Automatic reset removed"
 		if *req.Planned {
-			said = "Reset planned for when no account has room"
+			said = "Reset planned for this account’s limit"
 		}
 	case "reset":
 		said, err = store.ClaimReset(r.Context(), name, req.CreditID)

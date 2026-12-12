@@ -15,6 +15,7 @@ import (
 func resetPool(t *testing.T) Store {
 	t.Helper()
 	fakecodex.Install(t)
+	t.Setenv("FAKE_CODEX_EMAIL", "sample@example.invalid")
 	s := Store{Root: t.TempDir()}
 	if _, err := s.Add(context.Background(), SignInIO{}, AddOptions{Name: "primary"}); err != nil {
 		t.Fatal(err)
@@ -31,7 +32,7 @@ func marker(t *testing.T, s Store, file string) string {
 	return path
 }
 
-func TestPlannedCreditOnlyOnRefusal(t *testing.T) {
+func TestPlannedCreditAtAccountStop(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		planned []string
@@ -160,9 +161,6 @@ func TestFreshWeekStartsWhenOnlyStartedAccountIsSpent(t *testing.T) {
 	if err := s.Refresh(ctx, "primary"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PlanReset("primary", "rc_1", true); err != nil {
-		t.Fatal(err)
-	}
 	now = time.Now().UTC()
 	status, err = s.Snapshot(now)
 	if err != nil || status.Groups[0].Waiting != 0 || status.Groups[0].Ready != 1 || !status.Groups[0].FirstBack.IsZero() {
@@ -181,7 +179,7 @@ func TestFreshWeekStartsWhenOnlyStartedAccountIsSpent(t *testing.T) {
 		t.Fatal("did not release fresh account", err, refusal)
 	}
 	if _, err = os.Stat(filepath.Join(s.AccountDir("primary"), "fake-reset-consumed")); !os.IsNotExist(err) {
-		t.Fatal("used credit while another account had room")
+		t.Fatal("used an unmarked credit")
 	}
 }
 
@@ -220,5 +218,76 @@ func TestPageReadsSpentAndOfferedCreditsWithinSeconds(t *testing.T) {
 	last := now.Add(-6 * time.Second)
 	if !PageReadDue(last, nil, true, false, now) || !PageReadDue(last, &ResetOptions{AvailableResets: 1}, false, false, now) || !PageReadDue(last, nil, false, true, now) || PageReadDue(now, nil, true, false, now) {
 		t.Fatal("incorrect refresh interval")
+	}
+}
+
+func TestExpiringCreditLeadsThenHandsOffAtItsOwnStop(t *testing.T) {
+	s := resetPool(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		// The primary week resets in five days. Its credit expires in two.
+		cfg.Accounts = append(cfg.Accounts, Account{Name: "other", Priority: -1, Enabled: true, Automatic: true})
+		*st = ApplyQuota(*st, "other", Readings{Groups: map[string]GroupQuota{"codex": {Windows: []Window{{Window: "weekly", Fraction: .6, ResetAt: now.Add(3 * 24 * time.Hour)}}}}}, QuotaFromProbe, now)
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	port := JobPort{Store: s}
+	next := func(want string) {
+		t.Helper()
+		target, refusal, err := port.Next(ctx, accountpool.Ask{Job: "credit-order", Model: "luna"})
+		if err != nil || refusal != nil || target.Name != want {
+			t.Fatalf("wanted %s, got %s (%v, %v)", want, target.Name, err, refusal)
+		}
+	}
+	next("other")
+	if err := s.PlanReset("primary", "rc_2", true); err != nil {
+		t.Fatal(err)
+	}
+	next("primary")
+	status, err := s.Snapshot(time.Now())
+	if err != nil || status.Accounts[0].Groups[0].FirstByCredit.IsZero() || status.Groups[0].Ready != 2 {
+		t.Fatal("missing credit priority explanation", err)
+	}
+	marker(t, s, "fake-spent")
+	if err := port.Record(ctx, "primary", "luna", Outcome{Kind: accountpool.KindQuota, ResetsAt: now.Add(5 * 24 * time.Hour), ResetFrom: accountpool.ResetFromStop}); err != nil {
+		t.Fatal(err)
+	}
+	next("other")
+	status, err = s.Snapshot(time.Now())
+	if err != nil || len(status.ResetEvents) != 1 || status.ResetEvents[0].Job != "credit-order" || !status.Accounts[0].Groups[0].FirstByCredit.IsZero() {
+		t.Fatalf("reset events %d, lead %t, planned %d, state %s, error %v", len(status.ResetEvents), !status.Accounts[0].Groups[0].FirstByCredit.IsZero(), len(status.Accounts[0].PlannedResets), status.Accounts[0].Groups[0].State, err)
+	}
+	if status.Accounts[0].ResetOptions.AvailableResets != 1 || len(status.Accounts[0].PlannedResets) != 0 {
+		t.Fatal("wrong remaining credits")
+	}
+	for _, w := range status.Accounts[0].Groups[0].Quota.Windows {
+		if w.Window == "weekly" && w.ResetAt.After(now.Add(6*24*time.Hour)) {
+			return
+		}
+	}
+	t.Fatal("reset did not move the weekly date out")
+}
+
+func TestRefreshAtConfiguredStopUsesMarkedCredit(t *testing.T) {
+	s := resetPool(t)
+	ctx := context.Background()
+	if err := s.PlanReset("primary", "rc_1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(time.Now(), func(cfg *Config, st *State) ([]Event, error) {
+		stop := 17
+		cfg.Accounts[0].Thresholds = &Thresholds{StopWeekly: &stop}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Refresh(ctx, "primary"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.Snapshot(time.Now())
+	if err != nil || len(status.ResetEvents) != 1 || !strings.Contains(status.ResetEvents[0].Text, "rc_1") {
+		t.Fatal("missing reset at configured stop", err)
 	}
 }

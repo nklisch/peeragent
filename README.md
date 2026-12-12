@@ -474,11 +474,12 @@ that account on the pool page. Review the credit count and expiration,
 then choose **Confirm reset** to spend one credit.
 
 **Plan reset** lets you check or uncheck individual credits. These choices
-survive restarts. Only a job blocked by a usage limit can trigger a planned
-reset. The pool checks usage again and tries other eligible accounts first,
-including accounts waiting for their ideal weekly start. If none has room,
-it spends the marked credit that expires first and reads usage again before
-retrying. The page activity and pool status identify the credit and job.
+survive restarts. For placement, the earlier of an account’s weekly reset and
+its first planned credit expiration counts as its reset time. The pool uses
+the earliest expiring checked credit when the account reaches its limit,
+even when another account has room. It reads usage again and orders accounts
+using their new reset times. The page and pool status explain when a planned
+credit puts an account first and record automatic claims.
 
 **Refresh** reads usage immediately. While the page is visible it checks
 spent accounts and accounts with reset offers every few seconds. Codex can
