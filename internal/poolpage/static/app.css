@@ -264,3 +264,6 @@ button.pri,a.button.pri{color:var(--card)}
  .thresh-ctl input{flex:1;min-width:80px}
  .thresholds{margin-top:3px}
 }
+
+/* Let the browser lay out closed cards before the first expansion. */
+.account:not([open])::details-content{content-visibility:visible;visibility:hidden;block-size:0;overflow:clip}
