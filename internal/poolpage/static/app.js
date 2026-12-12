@@ -681,27 +681,24 @@ function claudeCard(pool, account) {
 function resetOffer(account) {
   const { available_resets: count, reset_credits: credits } = account.reset_options;
   const dates = (credits || []).filter(c => !c.status || c.status === "available").map(c => time(c.expires_at)).filter(Boolean).sort((a, b) => a - b);
-  const start = el("button", { type: "button", class: "link", onclick: () => {
-    start.hidden = true;
-    prompt.hidden = false;
-    cancel.focus();
-  } }, "Claim reset");
-  const cancel = el("button", { type: "button", class: "link", onclick: () => {
-    prompt.hidden = true;
-    start.hidden = false;
-    start.focus();
-  } }, "Cancel");
+  const start = el("button", { type: "button", class: "pri claim", "aria-haspopup": "dialog",
+    onclick: () => prompt.showModal() }, "Claim reset", el("span", {}, count + " free"));
+  const cancel = el("button", { type: "button", autofocus: true, onclick: () => prompt.close() }, "Cancel");
   const confirm = el("button", { type: "button", class: "pri", onclick: async () => {
     cancel.disabled = true;
     await act("/api/codex/accounts/" + encodeURIComponent(account.name) + "/reset", {}, confirm);
     cancel.disabled = false;
-    cancel.click();
+    prompt.close();
   } }, "Confirm reset");
-  const prompt = el("span", { class: "confirm", hidden: true },
-    "Use 1 of " + count + " free credits to reset eligible Codex limits for " + account.name + "? ",
-    dates.length ? el("span", {}, "Expires ", dates.map((date, i) =>
-      [i ? ", " : "", resetTime(new Date(date).toISOString())])) : "Expiry unknown. ",
-    confirm, cancel);
+  const title = "Reset Codex limits for " + account.name + "?";
+  const prompt = el("dialog", { class: "reset-dialog", "aria-label": title,
+    oncancel: e => { if (confirm.disabled) e.preventDefault(); },
+    onclick: e => e.preventDefault() }, // Keep clicks inside the dialog from toggling the account.
+    el("strong", {}, title),
+    el("p", {}, "Use 1 of " + count + " free " + (count === 1 ? "credit" : "credits") + " to reset eligible Codex limits."),
+    el("div", { class: "expiry" }, dates.length ? ["Expires",
+      el("span", {}, dates.map(date => resetTime(new Date(date).toISOString())))] : "Expiry unknown."),
+    el("div", { class: "reset-actions" }, cancel, confirm));
   const offer = el("span", { class: "offer" }, start, prompt);
   offer._key = JSON.stringify(account.reset_options.reset_credits) + count;
   offer._static = true;
