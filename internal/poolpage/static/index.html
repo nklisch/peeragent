@@ -16,6 +16,7 @@
   <span class="sp"></span>
   <span id="stale" class="stale" hidden>Cannot reach the server</span>
   <details class="help"><summary>How limits work</summary>
+    <p>Accounts follow the order for new automatic work. Antigravity shows each group separately. Its sliders apply to both groups on the same account.</p>
     <p>Bars show the percentage used, followed by the limit. Drag the handle or use the arrow keys to adjust it. A dash means usage is unavailable. Open an account for usage history and controls.</p>
     <p>Limit is the percentage used before automatic jobs move on. For example, 90% leaves 10% unused. Drag a limit, then choose Apply to save it or Cancel to undo it. Running jobs can finish. A job pinned with --account can pass this limit while the provider has room.</p>
     <p>The defaults are 90% for five hours and 98% weekly. Codex and Antigravity prefer the earliest weekly reset and stagger weekly starts. Claude routes apply to the next automatic turn while its gateway is running.</p>
@@ -43,7 +44,13 @@
       <span class="sp"></span>
       <button id="add-claude" type="button" aria-label="Add Claude account">+ Add</button>
     </div>
-    <p id="claude-routes" class="section-sub"></p>
+    <div class="route-picker">
+      <label>Spend order <select id="family">
+        <option value="claude">General</option><option value="opus">Opus</option>
+        <option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="fable">Fable</option>
+      </select></label>
+      <span id="claude-routes" class="section-sub"></span>
+    </div>
     <section id="claude-cards" class="cards" aria-label="Claude accounts"></section>
   </section>
   <section id="agy-section" class="pool-section">
@@ -53,7 +60,7 @@
       <span class="sp"></span>
       <button id="add" type="button" aria-label="Add Antigravity account">+ Add</button>
     </div>
-    <section id="cards" class="cards" aria-label="Antigravity accounts"></section>
+    <div id="cards"></div>
     <details class="events"><summary>Pool activity</summary>
       <section id="strip" class="strip" aria-label="Antigravity quota"></section>
       <div id="events"></div>

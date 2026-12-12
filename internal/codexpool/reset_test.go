@@ -154,7 +154,7 @@ func TestFreshWeekStartsWhenOnlyStartedAccountIsSpent(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, err := s.Snapshot(now)
-	if err != nil || status.Groups[0].Waiting != 1 {
+	if err != nil || status.Groups[0].Waiting != 1 || status.Orders[0].Entries[1].Reason != "waiting for its slot" {
 		t.Fatal("lost stagger while primary has room", err)
 	}
 	marker(t, s, "fake-spent")
@@ -163,7 +163,7 @@ func TestFreshWeekStartsWhenOnlyStartedAccountIsSpent(t *testing.T) {
 	}
 	now = time.Now().UTC()
 	status, err = s.Snapshot(now)
-	if err != nil || status.Groups[0].Waiting != 0 || status.Groups[0].Ready != 1 || !status.Groups[0].FirstBack.Equal(status.Now) {
+	if err != nil || status.Orders[0].Entries[0].Name != "fresh" || status.Groups[0].Waiting != 0 || status.Groups[0].Ready != 1 || !status.Groups[0].FirstBack.Equal(status.Now) {
 		t.Fatal("status still waiting", err)
 	}
 	cfg, st, err := s.Load()
@@ -221,7 +221,7 @@ func TestPageReadsSpentAndOfferedCreditsWithinSeconds(t *testing.T) {
 	}
 }
 
-func TestExpiringCreditLeadsThenHandsOffAtItsOwnStop(t *testing.T) {
+func TestSpendOrderAcrossPlannedReset(t *testing.T) {
 	s := resetPool(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -229,6 +229,8 @@ func TestExpiringCreditLeadsThenHandsOffAtItsOwnStop(t *testing.T) {
 		// The primary week resets in five days. Its credit expires in two.
 		cfg.Accounts = append(cfg.Accounts, Account{Name: "other", Priority: -1, Enabled: true, Automatic: true})
 		*st = ApplyQuota(*st, "other", Readings{Groups: map[string]GroupQuota{"codex": {Windows: []Window{{Window: "weekly", Fraction: .6, ResetAt: now.Add(3 * 24 * time.Hour)}}}}}, QuotaFromProbe, now)
+		cfg.Accounts = append(cfg.Accounts, Account{Name: "third", Enabled: true, Automatic: true})
+		*st = ApplyQuota(*st, "third", Readings{Groups: map[string]GroupQuota{"codex": {Windows: []Window{{Window: "weekly", Fraction: .7, ResetAt: now.Add(4 * 24 * time.Hour)}}}}}, QuotaFromProbe, now)
 		return nil, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -241,13 +243,37 @@ func TestExpiringCreditLeadsThenHandsOffAtItsOwnStop(t *testing.T) {
 			t.Fatalf("wanted %s, got %s (%v, %v)", want, target.Name, err, refusal)
 		}
 	}
+	checkOrder := func(want string) {
+		t.Helper()
+		status, err := s.Snapshot(time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, st, err := s.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tried []string
+		for _, place := range status.Orders[0].Entries {
+			got := Choose(cfg, st, Request{Model: "luna", Tried: tried}, status.Now)
+			if got.Account != place.Name {
+				t.Fatalf("chooser picked %s, plan says %s", got.Account, place.Name)
+			}
+			tried = append(tried, place.Name)
+		}
+		if strings.Join(tried, ",") != want {
+			t.Fatalf("got %v, want %s", tried, want)
+		}
+	}
+	checkOrder("other,third,primary")
 	next("other")
 	if err := s.PlanReset("primary", "rc_2", true); err != nil {
 		t.Fatal(err)
 	}
 	next("primary")
+	checkOrder("primary,other,third")
 	status, err := s.Snapshot(time.Now())
-	if err != nil || status.Accounts[0].Groups[0].FirstByCredit.IsZero() || status.Groups[0].Ready != 2 {
+	if err != nil || status.Accounts[0].Groups[0].FirstByCredit.IsZero() || status.Groups[0].Ready != 3 {
 		t.Fatal("missing credit priority explanation", err)
 	}
 	marker(t, s, "fake-spent")
@@ -255,6 +281,7 @@ func TestExpiringCreditLeadsThenHandsOffAtItsOwnStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	next("other")
+	checkOrder("other,third,primary")
 	status, err = s.Snapshot(time.Now())
 	if err != nil || len(status.ResetEvents) != 1 || status.ResetEvents[0].Job != "credit-order" || !status.Accounts[0].Groups[0].FirstByCredit.IsZero() {
 		t.Fatalf("reset events %d, lead %t, planned %d, state %s, error %v", len(status.ResetEvents), !status.Accounts[0].Groups[0].FirstByCredit.IsZero(), len(status.Accounts[0].PlannedResets), status.Accounts[0].Groups[0].State, err)

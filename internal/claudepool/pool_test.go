@@ -102,6 +102,13 @@ func TestFableSplitAndAffinity(t *testing.T) {
 	if snapshot(cfg, st, now).Routes["fable"] != "c" {
 		t.Fatal("kept disabled account")
 	}
+	v = snapshot(cfg, st, now)
+	for _, family := range []string{"opus", "fable"} {
+		entries := v.spendOrder(family).Entries
+		if len(entries) != 3 || entries[0].Name != v.Routes[family] || entries[2].Name != "b" || entries[2].Reason != "disabled" {
+			t.Fatalf("wrong %s order: %v", family, entries)
+		}
+	}
 	if snapshot(cfg, st, now.Add(time.Hour)).Routes["fable"] != "" {
 		t.Fatal("routed on stale reading")
 	}

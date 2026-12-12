@@ -19,6 +19,7 @@ type RunningJob struct {
 
 // Status is what `<pool> status` shows, and what --json gives callers and the page.
 type Status struct {
+	Orders        []SpendOrder    `json:"orders"`
 	ResetEvents   []Event         `json:"reset_events,omitempty"`
 	Root          string          `json:"root"`
 	Now           time.Time       `json:"now"`
@@ -219,23 +220,7 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 	}
 	for i, group := range spec.Groups {
 		summary := GroupStatus{Group: group, Label: spec.groupLabel(group), Models: spec.GroupModels[group], Active: st.Active[group]}
-		// Attribute the lead to a credit only if removing that mark changes
-		// the order, using the same tie breakers as placement.
-		_, candidates := AutomaticCandidates(spec, cfg, st, group, nil, now)
-		if len(candidates) > 1 {
-			slices.SortStableFunc(candidates, func(a, b Account) int { return compareNext(spec, st, group, a, b, now) })
-			first := candidates[0]
-			if credit, ok := st.Account(first.Name).PlannedCredit(first, now); ok {
-				first.PlannedResets = nil
-				if compareNext(spec, st, group, first, candidates[1], now) > 0 {
-					for j := range status.Accounts {
-						if status.Accounts[j].Name == first.Name {
-							status.Accounts[j].Groups[i].FirstByCredit = credit.ExpiresAt
-						}
-					}
-				}
-			}
-		}
+		status.Orders = append(status.Orders, spendOrder(spec, cfg, st, status.Accounts, i, now))
 		for j, account := range cfg.Accounts {
 			if !account.Enabled || !account.Automatic {
 				continue

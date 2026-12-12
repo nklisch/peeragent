@@ -80,7 +80,6 @@ func Choose(spec *Spec, cfg Config, st State, req Request, now time.Time) Decisi
 			why = fmt.Sprintf("%s had %d%% of its %s limit for %s left", active, int(w.Fraction*100), strings.ToLower(WindowName(w.Window)), spec.groupLabel(group))
 		}
 	}
-	slices.SortStableFunc(candidates, func(a, b Account) int { return compareNext(spec, st, group, a, b, now) })
 	if candidates[0].Name == active {
 		return Decision{Account: active, Reason: ReasonActive}
 	}
@@ -99,6 +98,7 @@ func AutomaticCandidates(spec *Spec, cfg Config, st State, group string, tried m
 			}
 		}
 	}
+	slices.SortStableFunc(candidates, func(a, b Account) int { d, _ := compareNext(spec, st, group, a, b, now); return d })
 	return scope, candidates
 }
 
@@ -112,24 +112,25 @@ func orderingReset(spec *Spec, st State, group string, a Account, now time.Time)
 	return weekly, known
 }
 
-func compareNext(spec *Spec, st State, group string, a, b Account, now time.Time) int {
+// compareNext supplies both the order and the deciding tie breaker.
+func compareNext(spec *Spec, st State, group string, a, b Account, now time.Time) (int, string) {
 	ra, knownA := orderingReset(spec, st, group, a, now)
 	rb, knownB := orderingReset(spec, st, group, b, now)
 	switch {
 	case knownA != knownB:
 		if knownA {
-			return -1
+			return -1, "known reset"
 		}
-		return 1
+		return 1, "known reset"
 	case knownA && !sameReset(ra, rb):
-		return ra.Compare(rb)
+		return ra.Compare(rb), "resets soonest"
 	case a.Priority != b.Priority:
-		return a.Priority - b.Priority
+		return a.Priority - b.Priority, "higher priority"
 	}
 	if c := st.Account(a.Name).LastUsedAt.Compare(st.Account(b.Name).LastUsedAt); c != 0 {
-		return c
+		return c, "least recently used"
 	}
-	return strings.Compare(a.Name, b.Name)
+	return strings.Compare(a.Name, b.Name), "tied by name"
 }
 
 // CeilSecond rounds a time up to the second it is shown in.

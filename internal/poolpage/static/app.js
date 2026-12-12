@@ -247,15 +247,25 @@ function render() {
   if (view.claude) {
     const { gateway, routes, served } = view.claude;
     setText($("claude-mode"), gateway ? "Gateway on · next automatic turn" : "Gateway off · routing preview");
-    setText($("claude-routes"), view.claude.accounts.length
-      ? ["opus", "sonnet", "haiku", "fable"].map(key =>
-        key[0].toUpperCase() + key.slice(1) + " → " + (displayName("claude", routes[key]) || "unavailable") +
-        (gateway && served?.[key] && served[key] !== routes[key] ? " (last served by " + displayName("claude", served[key]) + ")" : "")).join("   ·   ")
-      : "");
-    renderCards($("claude-cards"), view.claude, "claude");
+    const family = $("family").value;
+    const order = view.claude.orders?.find(o => o.group === family);
+    const last = served?.[family];
+    setText($("claude-routes"), gateway && last && last !== routes[family]
+      ? "last served by " + displayName("claude", last) : "");
+    renderCards($("claude-cards"), view.claude, "claude", order);
   }
   renderStrip($("strip"), view, "agy");
-  renderCards($("cards"), view, "agy");
+  const sections = (view.accounts.length ? view.orders : null) || [{ group: "agy" }];
+  const existing = new Map(Array.from($("cards").children, section => [section._key, section]));
+  syncChildren($("cards"), sections.map(order => {
+    const label = order.group === "gemini" ? "Gemini · Neon + Carbon" : groupName(order.group);
+    const section = existing.get(order.group) || el("section", { class: "quota-section" },
+      order.entries ? el("h3", {}, label) : null,
+      el("div", { class: "cards", "aria-label": label + " accounts" }));
+    section._key = order.group;
+    renderCards(section.lastElementChild, view, "agy", order);
+    return section;
+  }));
   renderEvents($("events"), view.events || []);
   renderDialog();
 }
@@ -324,6 +334,7 @@ function shortModel(id) {
 
 const STATE_WORDS = {
   ready: ["ready", "ok"],
+  manual: ["manual", "off-pill"],
   spent: ["spent", "bad"],
   waiting: ["waiting", "warn"],
   cooling: ["cooling", "warn"],
@@ -390,7 +401,7 @@ function groupRow(poolView, provider, account, g) {
   return el("div", { class: "row" },
     el("span", { class: "model" }, groupName(g.group)),
     el("span", { class: "pill " + tone }, word),
-    g.active ? el("span", { class: "active", title: "Every job of this group goes to this account while it has room" }, "active") : null,
+    g.active ? el("span", { class: "active", title: "Most recently selected for this group" }, "last selected") : null,
     el("span", { class: "when" }, when),
     why ? el("span", { class: "why" }, why) : null,
     slotLine(g),
@@ -495,8 +506,12 @@ function thresholdSlider(provider, account, key, value) {
   };
   // Overview, detail and both Antigravity groups share a saved setting.
   function draft(limit) {
-    for (const other of input.closest(".account").querySelectorAll(".thresh-ctl")) {
-      if (other._key === control._key) other._show(limit);
+    const rows = input.closest(".pool-section").querySelectorAll(".account");
+    for (const row of rows) {
+      if (row.dataset.name !== account.name) continue;
+      for (const other of row.querySelectorAll(".thresh-ctl")) {
+        if (other._key === control._key) other._show(limit);
+      }
     }
   }
   control._show(value);
@@ -564,11 +579,10 @@ function modelStrip(provider, windows, account) {
   const points = [];
   const shown = new Set();
   const rank = w => w.window === "5h" ? 0 : w.window === "weekly" ? 1 : 2;
-  if (provider !== "agy") windows.sort((a, b) => rank(a) - rank(b));
+  windows.sort((a, b) => rank(a) - rank(b));
   for (const w of windows) {
-    const group = w.group === "gemini" ? "Neon + Carbon" : groupName(w.group);
     const label = (WINDOW_NAMES[w.window] || w.window).replace(/ week$/, "");
-    points.push(usagePoint(provider, account, w, provider === "agy" ? group + " · " + label : label, w.group === "non-google"));
+    points.push(usagePoint(provider, account, w, label));
     shown.add(w.window === "weekly" || provider === "claude" ? w.window : "5h");
   }
   // A missing reading must not prevent editing the limit.
@@ -596,13 +610,10 @@ function overview(pool, provider, a) {
 
   const sorted = [...windows].sort((x, y) => x.fraction - y.fraction);
   const tight = sorted.find(w => provider !== "agy" || w.group === "gemini") || sorted[0];
-  const state = new Set(groups.map(g => g.state)).size > 1 ? "mixed" : groups[0]?.state;
+  const state = a.place?.state || groups[0]?.state;
   const [word, tone] = STATE_WORDS[state] || [state || "unknown", "warn"];
   const fable = windows.find(w => w.window === "fable");
-  const routes = pool.routes || {};
-  const roles = provider === "claude"
-    ? [routes.claude === a.name && "General", routes.fable === a.name && "Fable"].filter(Boolean)
-    : groups.filter(g => g.active).map(g => groups.length > 1 ? groupName(g.group) : "Active");
+  const place = a.place;
   let extra = "";
   if (provider === "claude") {
     if (!fable) extra = "Fable not reported";
@@ -611,8 +622,10 @@ function overview(pool, provider, a) {
   else if (a.running?.length) extra = a.running.length + " running";
   const reset = tight && (WINDOW_NAMES[tight.window] || tight.window);
   return el("summary", { class: "overview" },
-    el("span", { class: "identity" }, el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null, roles.length ? el("small", {}, roles.join(" + ")) : null,
-      groups[0]?.first_by_credit ? el("small", { class: "credit-lead" }, "First · planned credit expires ", at(time(groups[0].first_by_credit))) : null,
+    el("span", { class: "identity" },
+      place ? el("span", { class: "rank", "aria-label": "Place " + place.rank }, place.rank) : null,
+      el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null,
+      place ? el("small", { class: "why" }, place.reason, place.at ? " " + at(time(place.at)) : "") : null,
       provider === "codex" ? el("span", { class: "read-age" }, readingAge(a),
         el("button", { type: "button", class: "link", onclick: e =>
           act("/api/codex/accounts/" + encodeURIComponent(a.name) + "/refresh", {}, e.target) }, "Refresh")) : null),
@@ -839,7 +852,7 @@ function runningJobs(jobs, expanded) {
   return el("section", { class: "jobs" }, el("h3", {}, "Running jobs"), toggle, el("ul", {}, rows));
 }
 
-function renderCards(container, poolView, provider) {
+function renderCards(container, poolView, provider, order = poolView.orders?.[0]) {
   const accounts = poolView.accounts || [];
   if (accounts.length === 0) {
     if (provider === "claude") {
@@ -859,7 +872,36 @@ function renderCards(container, poolView, provider) {
     return;
   }
   const existing = new Map(Array.from(container.children, row => [row.dataset.name, row]));
-  syncChildren(container, accounts.map(a => accountRow(poolView, provider, a, existing.get(a.name))));
+  const byName = new Map(accounts.map(a => [a.name, a]));
+  const entries = order?.entries || accounts;
+  const moved = entries.some((p, i) => existing.has(p.name) && container.children[i] !== existing.get(p.name));
+  const positions = new Map();
+  if (moved && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    for (const row of existing.values()) positions.set(row, row.getBoundingClientRect().top);
+  }
+  const focus = container.contains(document.activeElement) && document.activeElement;
+  const rows = entries.map((p, i) => {
+    const a = { ...byName.get(p.name) };
+    if (order?.entries) {
+      a.place = { ...p, rank: i + 1 };
+      if (provider !== "claude") {
+        a.groups = a.groups.filter(g => g.group === order.group);
+        a.running = a.running?.filter(job => job.group === order.group);
+      }
+    }
+    return accountRow(poolView, provider, a, existing.get(p.name));
+  });
+  syncChildren(container, rows);
+  if (focus && focus.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });
+  // Measure before and after the keyed move in one frame. Only transform
+  // existing rows, leaving document layout and all controls in place.
+  for (const [row, top] of positions) {
+    if (!row.isConnected) continue;
+    row._move?.cancel();
+    const dy = top - row.getBoundingClientRect().top;
+    if (dy) row._move = row.animate([{ transform: "translateY(" + dy + "px)" }, { transform: "none" }],
+      { duration: 240, easing: "ease-out" });
+  }
 }
 
 function eventLine(e) {
@@ -1164,6 +1206,7 @@ $("add-claude").addEventListener("click", () => {
 });
 $("add").addEventListener("click", () => startSignIn(""));
 $("add-codex").addEventListener("click", () => openCodexAdd());
+$("family").onchange = render;
 const initial = $("initial").content.textContent;
 if (initial) present(JSON.parse(initial));
 setInterval(tick, 1000);

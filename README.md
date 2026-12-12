@@ -475,6 +475,12 @@ grants an account a usage reset credit, a **Claim reset** button appears beside
 that account on the pool page. Review the credit count and expiration,
 then choose **Confirm reset** to spend one credit.
 
+The accounts page and pool status show the spend order for new automatic
+work, with the reason for each position. Antigravity lists its independent
+quota groups separately. Its limit controls apply across both groups on an
+account. Claude keeps one row per account. Select a model family to see
+its order. Pinned jobs and resumed sessions can follow a different route.
+
 **Plan reset** lets you check or uncheck individual credits. These choices
 survive restarts. For placement, the earlier of an account’s weekly reset and
 its first planned credit expiration counts as its reset time. The pool uses

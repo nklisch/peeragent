@@ -3,6 +3,7 @@ package claudepool
 import (
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -20,11 +21,12 @@ type Account struct {
 }
 
 type View struct {
-	FirstBack map[string]time.Time `json:"first_back,omitempty"`
-	Gateway   bool                 `json:"gateway"`
-	Accounts  []Account            `json:"accounts"`
-	Routes    map[string]string    `json:"routes"`
-	Served    map[string]string    `json:"served,omitempty"`
+	Orders    []accountpool.SpendOrder `json:"orders"`
+	FirstBack map[string]time.Time     `json:"first_back,omitempty"`
+	Gateway   bool                     `json:"gateway"`
+	Accounts  []Account                `json:"accounts"`
+	Routes    map[string]string        `json:"routes"`
+	Served    map[string]string        `json:"served,omitempty"`
 }
 
 // blockedUntil returns the last applicable deadline on this account.
@@ -80,6 +82,22 @@ func (a Account) reset(family string) time.Time {
 	return weekly
 }
 
+// When rotating, prefer a subscription that has already spent its Fable
+// week, preserving shared capacity for Fable on the others.
+func preferAccount(a, b Account, family string) (bool, string) {
+	if family != "fable" && a.available("fable", false) != b.available("fable", false) {
+		return !a.available("fable", false), "preserves Fable"
+	}
+	x, y := a.reset(family), b.reset(family)
+	if !x.Equal(y) {
+		return !x.IsZero() && (y.IsZero() || x.Before(y)), "resets soonest"
+	}
+	if a.Priority != b.Priority {
+		return a.Priority < b.Priority, "higher priority"
+	}
+	return false, "tied by position"
+}
+
 // Choose keeps each split model on its account while it has room. Only
 // when choosing afresh does the earliest model week (else week) win.
 func (v View) Choose(family, preferred, pin string) string {
@@ -96,18 +114,7 @@ func (v View) Choose(family, preferred, pin string) string {
 			best = a
 			continue
 		}
-		// On rotation, put other work on a subscription that has already
-		// spent its Fable week, preserving shared capacity for Fable.
-		if family != "fable" && pin == "" {
-			if a.available("fable", false) != best.available("fable", false) {
-				if !a.available("fable", false) {
-					best = a
-				}
-				continue
-			}
-		}
-		x, y := a.reset(family), best.reset(family)
-		if !x.IsZero() && (y.IsZero() || x.Before(y)) || x.Equal(y) && a.Priority < best.Priority {
+		if better, _ := preferAccount(*a, *best, family); better {
 			best = a
 		}
 	}
@@ -220,6 +227,41 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 	return v
 }
 
+// Reuse the gateway's sticky route and failover selection, including its
+// preference for preserving Fable capacity on other subscriptions.
+func (v View) spendOrder(family string) accountpool.SpendOrder {
+	order := accountpool.SpendOrder{Group: family}
+	remaining := v
+	remaining.Accounts = slices.Clone(v.Accounts)
+	for {
+		name := remaining.Choose(family, v.Routes[family], "")
+		if name == "" {
+			break
+		}
+		i := slices.IndexFunc(remaining.Accounts, func(a Account) bool { return a.Name == name })
+		a := remaining.Accounts[i]
+		remaining.Accounts = slices.Delete(remaining.Accounts, i, i+1)
+		reason := "last available"
+		if len(order.Entries) == 0 {
+			reason = "taking work"
+		} else if next := remaining.Choose(family, "", ""); next != "" {
+			for _, b := range remaining.Accounts {
+				if b.Name == next {
+					_, reason = preferAccount(a, b, family)
+					break
+				}
+			}
+		}
+		order.Entries = append(order.Entries, accountpool.Place{Name: name, State: "ready", Reason: reason})
+	}
+	var rest []accountpool.Place
+	for _, a := range remaining.Accounts {
+		rest = append(rest, accountpool.Unavailable(a.AccountStatus, "spent", a.blockedUntil(family, false)))
+	}
+	order.Finish(rest)
+	return order
+}
+
 // Snapshot reports the same next-turn choices the listener uses. A running
 // process owns the listener independently of the page service.
 func (s Store) Snapshot(now time.Time) (View, error) {
@@ -228,6 +270,9 @@ func (s Store) Snapshot(now time.Time) (View, error) {
 		return View{}, err
 	}
 	v := snapshot(cfg, st, now)
+	for _, family := range []string{general, "opus", "sonnet", "haiku", "fable"} {
+		v.Orders = append(v.Orders, v.spendOrder(family))
+	}
 	if data, err := os.ReadFile(s.Path("gateway.pid")); err == nil {
 		pid, _ := strconv.Atoi(string(data))
 		v.Gateway = jobs.ProcessExists(pid)

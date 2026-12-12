@@ -360,3 +360,27 @@ func TestHeldAndSignedOutAsksForASignIn(t *testing.T) {
 		t.Fatalf("refusal %+v", refusal)
 	}
 }
+
+func TestSpendOrdersAreIndependentForEachGroup(t *testing.T) {
+	cfg := three()
+	cfg.Accounts[1].Enabled = false
+	st, _ := Observe(State{}, "a", neon, quota(neon, t0.Add(time.Hour)), "", t0)
+	status := View(cfg, st, nil, t0)
+	if len(status.Orders) != 2 {
+		t.Fatal("missing model group")
+	}
+	for _, order := range status.Orders {
+		model := neon
+		if order.Group == gemini.QuotaGroupNonGoogle {
+			model = opus
+		}
+		first := Choose(cfg, st, Request{Model: model}, t0).Account
+		places := order.Entries
+		if len(places) != 3 || places[0].Name != first || places[2].Name != "b" || places[2].State != "disabled" {
+			t.Fatalf("unexpected %s order %v", order.Group, places)
+		}
+		if order.Group == gemini.QuotaGroupGemini && (places[0].Name != "c" || !places[1].At.Equal(t0.Add(time.Hour))) {
+			t.Fatalf("missing hold %v", places)
+		}
+	}
+}

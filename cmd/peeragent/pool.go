@@ -391,11 +391,49 @@ func poolStatus(out io.Writer, store agypool.Store, asJSON bool) error {
 	}, asJSON)
 }
 
+// Keep a single copy of the detailed account data in the default group's
+// order. Each group has its own complete sequence, including unavailable rows.
+func orderedAccounts[T any](accounts []T, orders []accountpool.SpendOrder, name func(T) string) []T {
+	if len(orders) == 0 {
+		return accounts
+	}
+	byName := make(map[string]T, len(accounts))
+	for _, a := range accounts {
+		byName[name(a)] = a
+	}
+	out := make([]T, 0, len(accounts))
+	for _, place := range orders[0].Entries {
+		out = append(out, byName[place.Name])
+	}
+	return out
+}
+
+func printOrders(out io.Writer, orders []accountpool.SpendOrder) {
+	for _, order := range orders {
+		if len(order.Entries) == 0 {
+			continue
+		}
+		label := capitalized(order.Group)
+		if order.Group == gemini.QuotaGroupNonGoogle {
+			label = "Opus"
+		}
+		fmt.Fprintf(out, "%s spend order\n", label)
+		for i, p := range order.Entries {
+			reason := p.Reason
+			if !p.At.IsZero() {
+				reason += " " + p.At.Local().Format("Jan 2 15:04")
+			}
+			fmt.Fprintf(out, "  %d. %s · %s\n", i+1, p.Name, reason)
+		}
+	}
+}
+
 func renderPoolStatus(out io.Writer, spec *accountpool.Spec, root string, snapshot func(time.Time) (accountpool.Status, error), asJSON bool) error {
 	status, err := snapshot(time.Now().UTC())
 	if err != nil {
 		return err
 	}
+	status.Accounts = orderedAccounts(status.Accounts, status.Orders, func(a accountpool.AccountStatus) string { return a.Name })
 	if asJSON {
 		encoder := json.NewEncoder(out)
 		encoder.SetIndent("", "  ")
@@ -437,6 +475,8 @@ func renderPoolStatus(out io.Writer, spec *accountpool.Spec, root string, snapsh
 		}
 		fmt.Fprintln(out, line)
 	}
+	fmt.Fprintln(out)
+	printOrders(out, status.Orders)
 	fmt.Fprintln(out)
 	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, account := range status.Accounts {
@@ -749,6 +789,7 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 	if err != nil {
 		return err
 	}
+	v.Accounts = orderedAccounts(v.Accounts, v.Orders, func(a claudepool.Account) string { return a.Name })
 	if asJSON {
 		return json.NewEncoder(out).Encode(v)
 	}
@@ -760,6 +801,7 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 	if len(v.Accounts) == 0 {
 		fmt.Fprintln(out, "No accounts configured.")
 	}
+	printOrders(out, v.Orders)
 	for _, a := range v.Accounts {
 		g := a.Groups[0]
 		fmt.Fprintf(out, "%s  %s", a.Name, g.State)
