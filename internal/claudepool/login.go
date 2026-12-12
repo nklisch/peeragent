@@ -1,6 +1,7 @@
 package claudepool
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,20 @@ func (s Store) withLogin(fn func() error) error {
 		}
 		return fn()
 	})
+}
+
+// PageIdentity reads only Claude Code's local display fields. Never put
+// them into gateway routing, events or the shared status.
+func (s Store) PageIdentity(name string) string {
+	raw, err := privateRead(filepath.Join(s.ManagedAccountDir(name), ".claude.json"))
+	var config struct {
+		Account struct{ EmailAddress, DisplayName, Username string } `json:"oauthAccount"`
+	}
+	if err != nil || json.Unmarshal(raw, &config) != nil {
+		return ""
+	}
+	a := config.Account
+	return cmp.Or(a.EmailAddress, a.Username, a.DisplayName)
 }
 
 func identity(dir string) string {

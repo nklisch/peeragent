@@ -228,7 +228,7 @@ func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 	// encoding/json escapes HTML delimiters, including the closing tag.
 	initial := ""
 	if v := s.cached.Load(); v != nil {
-		data, _ := json.Marshal(v)
+		data, _ := json.Marshal(v.forPage())
 		initial = string(data)
 	}
 	page = strings.Replace(page, "{{INITIAL}}", initial, 1)
@@ -260,7 +260,8 @@ type CodexPoolView struct {
 // first, the sign-ins in flight, each account's token spend per quota group,
 // and the Codex pool when configured.
 type PoolView struct {
-	Claude *claudepool.View `json:"claude,omitempty"`
+	identities map[string]string
+	Claude     *claudepool.View `json:"claude,omitempty"`
 	agypool.Status
 	Events  []agypool.Event                 `json:"events"`
 	SignIns []SignInView                    `json:"sign_ins"`
@@ -268,6 +269,15 @@ type PoolView struct {
 	// SpendProblems names accounts some of whose stores could not be read.
 	SpendProblems []string       `json:"spend_problems,omitempty"`
 	Codex         *CodexPoolView `json:"codex,omitempty"`
+}
+
+// Only embed provider identities in the page and its authenticated polls.
+// Neither the regular pool response nor the T3 feed includes this map.
+func (v *PoolView) forPage() any {
+	return struct {
+		*PoolView
+		Identities map[string]string `json:"identities"`
+	}{v, v.identities}
 }
 
 func (s *Server) snapshot() (*PoolView, error) {
@@ -284,14 +294,23 @@ func (s *Server) snapshot() (*PoolView, error) {
 		events = []agypool.Event{}
 	}
 	view := PoolView{Status: status, Events: events, SignIns: s.signIns.views(), Spend: map[string][]agypool.GroupSpend{}}
+	view.identities = make(map[string]string)
+	addIdentities := func(provider string, cfg accountpool.Config) {
+		for _, a := range cfg.Accounts {
+			if a.Email != "" {
+				view.identities[provider+"/"+a.Name] = a.Email
+			}
+		}
+	}
+	cfg, st, err := s.opts.Store.Load()
+	if err != nil {
+		return nil, err
+	}
+	addIdentities("agy", cfg)
 	if previous := s.cached.Load(); previous != nil && now.Sub(s.spendAt) < 30*time.Second {
 		view.Spend, view.SpendProblems = previous.Spend, previous.SpendProblems
 	} else {
 		s.spendAt = now
-		_, st, err := s.opts.Store.Load()
-		if err != nil {
-			return nil, err
-		}
 		for _, account := range status.Accounts {
 			records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), time.Time{})
 			if err != nil {
@@ -302,6 +321,11 @@ func (s *Server) snapshot() (*PoolView, error) {
 	}
 	if s.opts.CodexStore != nil {
 		if codexStatus, err := s.opts.CodexStore.Snapshot(now); err == nil {
+			cfg, _, err := s.opts.CodexStore.Load()
+			if err != nil {
+				return nil, err
+			}
+			addIdentities("codex", cfg)
 			codexEvents, err := s.opts.CodexStore.RecentEvents(eventsShown)
 			if err != nil {
 				return nil, err
@@ -322,6 +346,9 @@ func (s *Server) snapshot() (*PoolView, error) {
 	if store := s.opts.ClaudeStore; store != nil {
 		if cv, e := store.Snapshot(now); e == nil {
 			view.Claude = &cv
+			for _, a := range cv.Accounts {
+				view.identities["claude/"+a.Name] = store.PageIdentity(a.Name)
+			}
 		} else {
 			return nil, e
 		}
@@ -349,7 +376,7 @@ func (s *Server) refresh() error {
 	return err
 }
 
-func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) pool(w http.ResponseWriter, r *http.Request) {
 	v := s.cached.Load()
 	if v == nil {
 		s.refreshMu.Lock()
@@ -372,6 +399,11 @@ func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
 			status.Accounts = append(status.Accounts, a.AccountStatus)
 		}
 		s.claudeProbes.idle(status)
+	}
+	origin := r.Header.Get("Origin")
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get(csrfHeader)), []byte(s.csrf)) == 1 && (origin == "" || origin == "http://"+r.Host) {
+		writeJSON(w, 200, v.forPage())
+		return
 	}
 	writeJSON(w, 200, v)
 }

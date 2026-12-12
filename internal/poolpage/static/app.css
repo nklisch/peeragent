@@ -20,6 +20,7 @@ main{max-width:1100px;margin:0 auto;padding:16px}
 .pool-section{margin-bottom:26px}
 .section-head{display:flex;align-items:baseline;gap:8px;margin-bottom:10px}
 .section-head h2{font-size:15px;margin:0}
+.section-sub,.tile .v{overflow-wrap:anywhere}
 .section-sub{color:var(--mute);font-size:12px}
 .note{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:8px;padding:8px 12px;margin-bottom:12px}
 .note.bad{border-left-color:var(--bad)}
@@ -77,11 +78,7 @@ main{max-width:1100px;margin:0 auto;padding:16px}
 .order{color:var(--mute);font-size:12px;margin:-8px 0 12px}
 .quota.none{color:var(--mute)}
 .quota.stale-q .qt{color:var(--mute)}
-.quota .bar{flex:1 1 120px;max-width:220px;height:6px;border-radius:999px;background:var(--offbg);border:1px solid var(--line);overflow:hidden}
-.quota .fill{display:block;height:100%;width:0;border-radius:999px}
-.quota .fill.ok{background:var(--ok)}
-.quota .fill.warn{background:var(--warn)}
-.quota .fill.bad{background:var(--bad)}
+.quota .point{flex:1 1 170px;max-width:240px}
 .quota .age{color:var(--mute)}
 .banked{font-size:12px;color:var(--mute);margin-top:4px}
 
@@ -142,7 +139,7 @@ progress::-webkit-progress-value{background:var(--acc);border-radius:4px}
  .balance{grid-column:1;flex-wrap:wrap;gap:3px 6px}
  .reset{grid-column:2;max-width:106px}
  .card{padding:12px}
- .quota .bar{flex-basis:100%;max-width:none}
+ .quota .point{flex-basis:100%;max-width:none}
  .foot button{min-height:34px}
  .series span{min-width:0}
 }
@@ -173,7 +170,7 @@ header h1{font-size:28px;letter-spacing:-.045em}
 .overview:hover,.account[open] .overview{border-radius:0}
 .overview:focus-visible{outline:2px solid var(--acc);outline-offset:-3px}
 .overview::after{color:var(--acc)}
-.identity b{letter-spacing:-.015em}
+.identity b{flex-basis:100%;letter-spacing:-.015em}
 .identity small{font-size:12px}
 .overview .pill{display:inline-flex;align-items:center;gap:6px;font-weight:550;padding:3px 9px}
 .overview .pill:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
@@ -184,7 +181,6 @@ progress{height:9px;background:var(--line);border-radius:var(--curve)}
 progress::-webkit-progress-value{background:var(--paint,var(--acc))}
 progress::-moz-progress-bar{background:var(--paint,var(--acc))}
 #codex-section progress{border-radius:2px;mask:repeating-linear-gradient(90deg,#000 0 9%,transparent 9% 10%)}
-.meter i{position:absolute;width:2px;background:var(--ink);top:-2px;bottom:-2px;transform:translateX(-1px);box-shadow:0 0 0 1px var(--card);border-radius:2px}
 .balance strong{min-width:55px}
 .events{margin:6px 0 0 4px}
 .events summary{width:fit-content}
@@ -207,16 +203,17 @@ button.pri,a.button.pri{color:var(--card)}
 
 /* Use one flexible strip so extra model windows need no extra columns. */
 .balance{display:flex;gap:14px;flex-wrap:wrap;min-width:0}
-.point{display:grid;grid-template-columns:1fr auto;gap:5px 6px;align-items:baseline;flex:1 1 76px;max-width:178px;min-width:0;color:var(--ink);font-weight:500}
-.point.missing{display:block;color:var(--mute)}
+.point{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;flex:1 1 132px;font-size:12px;min-width:0;color:var(--ink);font-weight:500}
+.account[open] .balance .point:has(progress){display:none}
 .point .meter{grid-column:1/-1}
 .point progress{width:100%;height:7px}
 .point strong{min-width:0;font:600 12px ui-monospace,monospace;color:var(--acc)}
 .point strong.at-limit{color:var(--bad)}
-.point.secondary{--paint:var(--mute);--acc:var(--mute);color:var(--mute);flex-grow:.65}
+#agy-section .balance .point{flex-basis:180px}
+.point.secondary{--paint:var(--mute);--acc:var(--mute);color:var(--mute)}
 .point.old{--paint:var(--mute);--acc:var(--mute)}
 @media(min-width:981px){
- .overview{grid-template-columns:minmax(120px,1fr) 106px minmax(350px,3fr) 96px 161px 9px}
+ .overview{grid-template-columns:minmax(156px,1.4fr) 86px minmax(350px,3fr) 70px 153px 9px}
  .reset{font-size:12px}
 }
 @media(max-width:980px){
@@ -225,12 +222,14 @@ button.pri,a.button.pri{color:var(--card)}
  .overview::after{grid-column:3;grid-row:1/3}
  .extra{grid-column:1;grid-row:3;text-align:left}
  .reset{grid-column:2;grid-row:3;max-width:none;white-space:normal}
- .point{flex-basis:70px}
+ .point{flex-basis:145px}
  .overview .pill{justify-self:end}
- .point:has(+ .secondary){flex-basis:128px}
+ .identity b{font-size:13px}
+ .identity{grid-column:1/3;grid-row:1;padding-right:80px}
+ .overview .pill{grid-column:2;grid-row:1}
 }
 @media(max-width:375px){
- .point{flex-basis:40%}
+ .point{flex-basis:100%}
  .reset{white-space:normal;max-width:152px}
 }
 
@@ -245,10 +244,15 @@ button.pri,a.button.pri{color:var(--card)}
 .pool-section{font-variant-numeric:tabular-nums}
 .countdown{display:inline-block;min-width:11ch;text-align:left}
 .point strong{min-width:4ch;text-align:right}
-.thresholds{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 28px}
-.thresh-ctl,.confirm:not([hidden]){display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.thresh-ctl input{width:clamp(90px,13vw,160px);height:22px;accent-color:var(--acc);margin:0;cursor:pointer}
-.thresh-val{color:var(--ink);font-weight:600;width:4ch;text-align:right}
+.point .meter{grid-row:2;height:26px;align-items:center}
+.meter:empty:before{content:"";width:100%;height:7px;border-radius:4px;background:var(--line)}
+.thresh-ctl{display:contents}
+.thresh-val{grid-column:3;grid-row:1;white-space:pre;font:500 12px ui-monospace,monospace;color:var(--mute)}
+.thresh-ctl input{grid-column:1/-1;grid-row:2;position:relative;width:100%;min-width:0;height:26px;appearance:none;background:transparent;margin:0;cursor:ew-resize}
+.thresh-ctl input::-webkit-slider-thumb{appearance:none;width:9px;height:17px;border-radius:4px;background:var(--ink);border:2px solid var(--card)}
+.thresh-ctl input::-moz-range-thumb{width:6px;height:14px;border-radius:4px;background:var(--ink);border:2px solid var(--card)}
+.thresh-ctl input:focus-visible{outline:2px solid var(--acc);border-radius:5px}
+.confirm:not([hidden]){grid-column:1/-1;display:flex;gap:4px;flex-wrap:wrap;justify-content:end}
 .confirm button{padding:3px 7px}
 /* Reserve the offer space even when a poll removes the last credit. */
 #codex-section .extra{display:flex;align-items:center;min-height:34px}
@@ -259,7 +263,8 @@ button.pri,a.button.pri{color:var(--card)}
 .offer button:enabled:active{box-shadow:inset 0 0 0 2px currentColor}
 .offer button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .claim{display:flex;align-items:center;justify-content:center;gap:7px;padding:5px 8px;white-space:nowrap}
-.claim span{background:var(--card);color:var(--acc);border-radius:10px;padding:1px 6px;font-size:11px}
+.offer{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.offer small{white-space:nowrap;background:var(--tint);color:var(--acc);border-radius:10px;padding:1px 6px;font-size:11px}
 .reset-dialog{width:min(390px,92vw);background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:20px;font-size:14px;text-align:left;cursor:auto}
 .reset-dialog::backdrop{background:#0f162859}
 .reset-dialog strong{font-size:17px}
@@ -268,12 +273,11 @@ button.pri,a.button.pri{color:var(--card)}
 .expiry .reset-time{display:block}
 .reset-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px;flex-wrap:wrap}
 @media(min-width:981px){
- #codex-section .overview{grid-template-columns:minmax(110px,1fr) 106px minmax(290px,3fr) 148px 161px 9px}
+ #codex-section .overview{grid-template-columns:minmax(156px,1.4fr) 86px minmax(290px,3fr) 148px 153px 9px}
 }
 @media(max-width:380px){
  #codex-section .extra{min-height:50px}
  #codex-section .reset{max-width:145px}
- .claim{flex-direction:column;gap:1px}
 }
 @media(min-width:981px){
  .overview::after{grid-column:6;grid-row:1}
@@ -283,10 +287,6 @@ button.pri,a.button.pri{color:var(--card)}
  .history{margin:0 12px 12px}
  .jobs li{grid-template-columns:1fr auto;gap:2px 8px}
  .jobs li>span:nth-child(2){grid-column:1/-1;grid-row:2}
- .thresh-ctl{width:100%}
- .thresh-ctl .confirm{flex-basis:100%;justify-content:flex-end}
- .thresh-ctl input{flex:1;min-width:80px}
- .thresholds{margin-top:3px}
 }
 
 /* Let the browser lay out closed cards before the first expansion. */

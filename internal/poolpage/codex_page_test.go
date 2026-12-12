@@ -23,7 +23,7 @@ func TestPoolPageShowsCodexAccountsAndThresholdsAndManualReset(t *testing.T) {
 	now := time.Now().UTC()
 
 	if err := agyStore.Update(now, func(cfg *agypool.Config, _ *agypool.State) ([]agypool.Event, error) {
-		cfg.Accounts = []agypool.Account{{Name: "agy-one", Priority: 0, Enabled: true, Automatic: true}}
+		cfg.Accounts = []agypool.Account{{Name: "agy-one", Email: "sky@example.org", Priority: 0, Enabled: true, Automatic: true}}
 		return nil, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,18 @@ func TestPoolPageShowsCodexAccountsAndThresholdsAndManualReset(t *testing.T) {
 		t.Fatalf("expected reset options in /api/pool, got %+v", pv.Codex.Accounts[0].ResetOptions)
 	}
 
-	// Threshold sliders save immediately for BOTH Antigravity and Codex.
+	for _, path := range []string{"/api/pool", "/t3/quota.json"} {
+		code, public := do("GET", path, "", false)
+		if code != 200 || strings.Contains(public, "@") || !strings.Contains(public, "agy-one") {
+			t.Fatalf("unexpected public response for %s", path)
+		}
+	}
+	_, page := do("GET", "/api/pool", "", true)
+	if !strings.Contains(page, `"agy/agy-one":"sky@example.org"`) || !strings.Contains(page, `"codex/default":"secret@example.com"`) {
+		t.Fatal("page missing provider identities")
+	}
+
+	// Apply saves the selected threshold for either provider.
 	if code, body := do("POST", "/api/accounts/agy-one/thresholds", `{"stop_5h":80,"reserve_weekly":15}`, false); code != http.StatusForbidden {
 		t.Fatalf("expected 403 without CSRF, got %d %s", code, body)
 	}

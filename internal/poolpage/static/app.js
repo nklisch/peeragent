@@ -143,7 +143,7 @@ function tick() {
 }
 
 async function api(path, body) {
-  const init = body === undefined ? {} : {
+  const init = body === undefined ? { headers: { "X-Peeragent-Csrf": CSRF } } : {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Peeragent-Csrf": CSRF },
     body: JSON.stringify(body),
@@ -228,12 +228,16 @@ async function act(path, body, busy) {
 
 // ---- rendering ----
 
+function displayName(provider, name) {
+  return view.identities?.[provider + "/" + name] || name;
+}
+
 function render() {
   const hasCodex = Boolean(view && view.codex);
   $("codex-section").hidden = !hasCodex;
   $("add-codex").hidden = !hasCodex;
   if (hasCodex) {
-    renderStrip($("codex-strip"), view.codex);
+    renderStrip($("codex-strip"), view.codex, "codex");
     renderCards($("codex-cards"), view.codex, "codex");
     renderEvents($("codex-events"), view.codex.events || []);
   }
@@ -243,12 +247,12 @@ function render() {
     setText($("claude-mode"), gateway ? "Gateway on · next automatic turn" : "Gateway off · routing preview");
     setText($("claude-routes"), view.claude.accounts.length
       ? ["opus", "sonnet", "haiku", "fable"].map(key =>
-        key[0].toUpperCase() + key.slice(1) + " → " + (routes[key] || "unavailable") +
-        (gateway && served?.[key] && served[key] !== routes[key] ? " (last served by " + served[key] + ")" : "")).join("   ·   ")
+        key[0].toUpperCase() + key.slice(1) + " → " + (displayName("claude", routes[key]) || "unavailable") +
+        (gateway && served?.[key] && served[key] !== routes[key] ? " (last served by " + displayName("claude", served[key]) + ")" : "")).join("   ·   ")
       : "");
     renderCards($("claude-cards"), view.claude, "claude");
   }
-  renderStrip($("strip"), view);
+  renderStrip($("strip"), view, "agy");
   renderCards($("cards"), view, "agy");
   renderEvents($("events"), view.events || []);
   renderDialog();
@@ -262,7 +266,7 @@ function runningIn(poolView, group) {
   return n;
 }
 
-function renderStrip(container, poolView) {
+function renderStrip(container, poolView, provider) {
   const tiles = (poolView.groups || []).map((g) => {
     const waiting = g.waiting || 0;
     const total = g.ready + g.spent + waiting + g.cooling + g.needs_sign_in;
@@ -286,7 +290,7 @@ function renderStrip(container, poolView) {
       if (g.needs_sign_in) parts.push(" · " + g.needs_sign_in + " need sign-in");
     }
     if (g.active) {
-      parts.push(" · on ", el("b", {}, g.active));
+      parts.push(" · on ", el("b", {}, displayName(provider, g.active)));
       const active = (poolView.accounts || []).find((a) => a.name === g.active);
       const ag = (active && active.groups.find((x) => x.group === g.group)) || {};
       const q = ag.state === "ready" && ag.quota;
@@ -296,11 +300,11 @@ function renderStrip(container, poolView) {
     const prime = [];
     if (g.next_prime) {
       if (g.next_prime.running) {
-        prime.push("Priming ", el("b", {}, g.next_prime.account), " now…");
+        prime.push("Priming ", el("b", {}, displayName(provider, g.next_prime.account)), " now…");
       } else if (g.next_prime.due) {
-        prime.push("Next priming: ", el("b", {}, g.next_prime.account), " due now");
+        prime.push("Next priming: ", el("b", {}, displayName(provider, g.next_prime.account)), " due now");
       } else if (g.next_prime.at) {
-        prime.push("Next priming: ", el("b", {}, g.next_prime.account), " at ", at(time(g.next_prime.at)), " ", live(time(g.next_prime.at), remaining));
+        prime.push("Next priming: ", el("b", {}, displayName(provider, g.next_prime.account)), " at ", at(time(g.next_prime.at)), " ", live(time(g.next_prime.at), remaining));
       }
     }
     return el("div", { class: "tile" },
@@ -404,7 +408,7 @@ function quotaLine(poolView, provider, account, g) {
     return el("span", { class: "quota none" }, probing && account.quota_probe_due ? "Usage not read yet: asking " + toolName + "…" : "Usage not read yet.");
   }
   const source = q.source === "job" ? "from a job's " + toolName : "from " + toolName + " probe";
-  const rows = (q.windows || []).map((w) => windowRow(poolView, account, w));
+  const rows = (q.windows || []).map((w) => windowRow(provider, account, w));
   if (rows.length === 0) rows.push(el("span", { class: "quota none" }, "Every limit has refilled since it was read."));
   return el("span", { class: "quota" + (q.stale ? " stale-q" : ""), title: "Reported by " + toolName + " " + source + (q.stale ? "; too old to move jobs, it only orders them" : "") },
     rows,
@@ -413,21 +417,11 @@ function quotaLine(poolView, provider, account, g) {
 
 const WINDOW_NAMES = { fable: "Fable week", opus: "Opus week", haiku: "Haiku week", sonnet: "Sonnet week", apps: "Apps week", weekly: "Weekly", "5h": "5-hour", daily: "Daily" };
 
-function windowRow(poolView, account, w) {
-  const left = Math.max(0, Math.min(1, w.fraction));
-  const pct = percent(w);
-  const t = account.thresholds;
-  const stopPct = account.limits?.[w.window] ?? (w.window === "weekly" ? t.stop_weekly : t.stop_5h);
-  const tone = left <= (100 - stopPct) / 100 + 1e-9 ? "bad" : left < 0.3 ? "warn" : "ok";
-  const text = [(WINDOW_NAMES[w.window] || w.window) + " " + pct + "% left"];
-  if (w.reset_at) {
-    text.push(" · resets ", resetTime(w.reset_at));
-  } else {
-    text.push(" · no reset reported");
-  }
+function windowRow(provider, account, w) {
   return el("span", { class: "win" },
-    el("span", { class: "bar", role: "img", "aria-label": text[0] }, el("span", { class: "fill " + tone, dataset: { w: String(pct) } })),
-    el("span", { class: "qt" }, text));
+    usagePoint(provider, account, w, WINDOW_NAMES[w.window] || w.window),
+    el("span", { class: "qt" }, percent(w) + "% left · ",
+      w.reset_at ? ["resets ", resetTime(w.reset_at)] : "no reset reported"));
 }
 
 function tokens(n) {
@@ -466,44 +460,44 @@ function hasFiveHourWindow(provider, account) {
 }
 
 // Keep the draft and its handlers together until the saved setting changes.
-function thresholdSlider(label, value, onSave) {
-  const output = el("span", { class: "thresh-val" }, value + "%");
+function thresholdSlider(provider, account, key, value) {
+  const label = (WINDOW_NAMES[key] || key) + " limit";
   const input = el("input", {
     type: "range", min: 0, max: 100, value, "aria-label": label,
-    oninput: () => {
-      setText(output, input.value + "%");
-      actions.hidden = Number(input.value) === value;
-    },
+    oninput: () => draft(input.value),
   });
-  const cancel = () => {
-    input.value = value;
-    input.oninput();
-    input.focus();
-  };
+  const output = el("span", { class: "thresh-val" });
   const apply = el("button", { type: "button", class: "pri", onclick: async () => {
+    const prefix = provider === "agy" ? "" : provider + "/";
+    const base = "/api/" + prefix + "accounts/" + encodeURIComponent(account.name);
+    const limit = Number(input.value);
     input.disabled = true;
-    await onSave(Number(input.value), apply);
+    if (provider === "claude") await act(base + "/limit", { window: key, limit }, apply);
+    else await act(base + "/thresholds", { ["stop_" + key]: limit }, apply);
     input.disabled = false;
   } }, "Apply");
   const actions = el("span", { class: "confirm", hidden: true }, apply,
-    el("button", { type: "button", class: "link", onclick: cancel }, "Cancel"));
-  const control = el("span", { class: "thresh-ctl" }, label, input, output, actions);
-  control._key = label + value;
+    el("button", { type: "button", class: "link", onclick: () => {
+      draft(value);
+      input.focus();
+    } }, "Cancel"));
+  const control = el("span", { class: "thresh-ctl" }, output, input, actions);
+  control._key = key + ":" + value;
   control._static = true;
+  control._show = limit => {
+    input.value = limit;
+    input.setAttribute("aria-valuetext", limit + "% used");
+    setText(output, " / " + limit + "%");
+    actions.hidden = Number(limit) === value;
+  };
+  // Overview, detail and both Antigravity groups share a saved setting.
+  function draft(limit) {
+    for (const other of input.closest(".account").querySelectorAll(".thresh-ctl")) {
+      if (other._key === control._key) other._show(limit);
+    }
+  }
+  control._show(value);
   return control;
-}
-
-function thresholdControls(provider, account) {
-  const t = account.thresholds;
-  const limits = account.limits || { "5h": t.stop_5h, weekly: t.stop_weekly };
-  const prefix = provider === "agy" ? "" : provider + "/";
-  const base = "/api/" + prefix + "accounts/" + encodeURIComponent(account.name);
-  return el("span", { class: "thresholds" }, Object.entries(limits)
-    .filter(([key]) => key !== "5h" || (provider === "claude" ? !account.skip_short : hasFiveHourWindow(provider, account)))
-    .map(([key, value]) => thresholdSlider((WINDOW_NAMES[key] || key) + " limit",
-      value, (v, input) =>
-        provider === "claude" ? act(base + "/limit", { window: key, limit: v }, input)
-          : act(base + "/thresholds", { ["stop_" + key]: v }, input))));
 }
 
 function historyBlock(provider, name, block) {
@@ -544,49 +538,42 @@ function percent(w) {
   return Math.max(0, Math.min(100, Math.floor(w.fraction * 100 + 1e-7)));
 }
 
-function modelStrip(provider, groups, windows, account) {
-  const points = provider === "agy"
-    ? [...groups].sort((a, b) => Number(b.group === "gemini") - Number(a.group === "gemini")).map(g => ({
-        label: g.group === "gemini" ? "Neon + Carbon" : groupName(g.group),
-        secondary: g.group === "non-google",
-        state: g.state,
-        reading: windows.filter(w => w.group === g.group).sort((a, b) => a.fraction - b.fraction)[0]
-      }))
-    : [...windows].sort((a,b) => rank(a) - rank(b)).map(w => ({
-        label: (WINDOW_NAMES[w.window] || w.window).replace(/ week$/, ""),
-        reading: w
-      }));
-  function rank(w) { return w.window === "5h" ? 0 : w.window === "weekly" ? 1 : 2; }
-  if (!points.length) return "Usage unavailable";
-  return points.map(({ label, secondary, state, reading: w }) => {
-    if (!w) return el("span", { class: "point missing" }, label, " · ", STATE_WORDS[state]?.[0] || "unknown");
-    const pct = percent(w);
-    const limit = account.limits?.[w.window] ?? (w.window === "weekly" ? account.thresholds?.stop_weekly : account.thresholds?.stop_5h);
-    const reset = time(w.reset_at);
-    const title = () => [label, provider === "agy" && (WINDOW_NAMES[w.window] || w.window),
-      pct + "% left", limit != null && "Limit at " + limit + "% used",
-      reset && "Resets " + at(reset) + " (" + countdown(reset) + ")", w.stale && "stale"].filter(Boolean).join(" · ");
-    const progress = el("progress", { max: 100, value: pct });
-    const meter = el("span", { class: "meter" }, progress);
-    if (limit != null) {
-      const notch = el("i");
-      notch.style.left = (100 - limit) + "%";
-      meter.append(notch);
-    }
-    const point = el("span", { class: "point" + (secondary ? " secondary" : "") + (w.stale ? " old" : "") },
-      el("span", {}, label, w.stale ? " · stale" : ""),
-      el("strong", { class: pct <= 100 - limit ? "at-limit" : "" }, pct + "%"), meter);
-    const update = target => {
-      const text = title();
-      if (target.title !== text) {
-        target.title = text;
-        target.querySelector("progress").setAttribute("aria-label", text);
-      }
-    };
-    if (reset) return onTick(point, update);
-    update(point);
-    return point;
-  });
+function usagePoint(provider, account, w, label, secondary = false) {
+  const key = provider === "claude" || w.window === "weekly" ? w.window : "5h";
+  const limit = key === "5h" && account.skip_short ? null :
+    account.limits?.[key] ?? account.thresholds?.["stop_" + key];
+  const used = w.fraction == null ? null : 100 - percent(w);
+  const reset = time(w.reset_at);
+  const title = [label, used == null ? "Usage unavailable" : used + "% used",
+    limit != null && "Limit at " + limit + "% used", reset && "Resets " + at(reset)].filter(Boolean).join(" · ");
+  const atLimit = limit != null && w.fraction <= (100 - limit) / 100 + 1e-9;
+  const point = el("span", { class: "point" + (secondary ? " secondary" : "") + (w.stale ? " old" : ""), title },
+    el("span", {}, label, w.stale ? " · stale" : ""),
+    el("strong", { class: atLimit ? "at-limit" : "" },
+      used == null ? "—" : used + "%"),
+    el("span", { class: "meter" }, used == null ? null : el("progress", { max: 100, value: used, "aria-label": title })),
+    limit == null ? null : thresholdSlider(provider, account, key, limit));
+  point._key = label + ":" + w.window;
+  return point;
+}
+
+function modelStrip(provider, windows, account) {
+  const points = [];
+  const shown = new Set();
+  const rank = w => w.window === "5h" ? 0 : w.window === "weekly" ? 1 : 2;
+  if (provider !== "agy") windows.sort((a, b) => rank(a) - rank(b));
+  for (const w of windows) {
+    const group = w.group === "gemini" ? "Neon + Carbon" : groupName(w.group);
+    const label = (WINDOW_NAMES[w.window] || w.window).replace(/ week$/, "");
+    points.push(usagePoint(provider, account, w, provider === "agy" ? group + " · " + label : label, w.group === "non-google"));
+    shown.add(w.window === "weekly" || provider === "claude" ? w.window : "5h");
+  }
+  // A missing reading must not prevent editing the limit.
+  for (const key of ["5h", "weekly"]) {
+    if (shown.has(key) || (key === "5h" && (account.skip_short || !hasFiveHourWindow(provider, account)))) continue;
+    points.push(usagePoint(provider, account, { window: key }, WINDOW_NAMES[key]));
+  }
+  return points;
 }
 
 function overview(pool, provider, a) {
@@ -610,15 +597,15 @@ function overview(pool, provider, a) {
   else if (a.running?.length) extra = a.running.length + " running";
   const reset = tight && (WINDOW_NAMES[tight.window] || tight.window);
   return el("summary", { class: "overview" },
-    el("span", { class: "identity" }, el("b", {}, a.name), roles.length ? el("small", {}, roles.join(" + ")) : null),
+    el("span", { class: "identity" }, el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null, roles.length ? el("small", {}, roles.join(" + ")) : null),
     el("span", { class: "pill " + tone }, word),
-    el("span", { class: "balance" }, modelStrip(provider, groups, windows, a)),
+    el("span", { class: "balance" }, modelStrip(provider, windows, a)),
     el("span", { class: "extra" }, provider === "codex" && a.reset_options?.available_resets ? resetOffer(a) : extra),
-    el("span", { class: "reset" }, tight?.reset_at ? [reset + " resets ", resetTime(tight.reset_at)] : "No reset reported"),
-    thresholdControls(provider, a));
+    el("span", { class: "reset" }, tight?.reset_at ? [reset + " resets ", resetTime(tight.reset_at)] : "No reset reported"));
 }
 
 function accountRow(pool, provider, account, row) {
+  account = { ...account, identity: displayName(provider, account.name) };
   const state = JSON.stringify([account, pool.routes, pool.gateway, pool.quota_readable,
     pool.quota_note, pool.spend?.[account.name], pool.sign_ins?.filter(s => s.account === account.name)]);
   if (!row) {
@@ -633,7 +620,6 @@ function accountRow(pool, provider, account, row) {
   }
   if (row._state !== state) {
     const body = provider === "claude" ? claudeCard(pool, account) : card(pool, provider, account);
-    for (const fill of body.querySelectorAll(".bar .fill")) fill.style.width = fill.dataset.w + "%";
     const history = row.querySelector(".history") || el("div", { class: "history" });
     const expanded = row.querySelector(".jobs button")?.getAttribute("aria-expanded") === "true";
     const jobs = runningJobs(account.running, expanded);
@@ -661,7 +647,7 @@ function claudeCard(pool, account) {
   const route = (key, label) => el("button", { type: "button", disabled: pool.routes[key] === account.name,
     onclick: e => act(base + "/route", { window: key }, e.target) }, label);
   return el("article", { class: "card" },
-    el("div", { class: "quota" }, (q?.windows || []).map(w => windowRow(pool, account, w)),
+    el("div", { class: "quota" }, (q?.windows || []).map(w => windowRow("claude", account, w)),
       ["5h", "weekly", "fable"].filter(key => !q?.windows?.some(w => w.window === key))
         .map(key => el("span", { class: "age" }, WINDOW_NAMES[key] + " usage not reported by Claude Code.")),
       q ? el("span", { class: "age" }, live(time(q.read_at), ms => "Read " + ago(ms))) : null),
@@ -682,7 +668,7 @@ function resetOffer(account) {
   const { available_resets: count, reset_credits: credits } = account.reset_options;
   const dates = (credits || []).filter(c => !c.status || c.status === "available").map(c => time(c.expires_at)).filter(Boolean).sort((a, b) => a - b);
   const start = el("button", { type: "button", class: "pri claim", "aria-haspopup": "dialog",
-    onclick: () => prompt.showModal() }, "Claim reset", el("span", {}, count + " free"));
+    onclick: () => prompt.showModal() }, "Claim reset");
   const cancel = el("button", { type: "button", autofocus: true, onclick: () => prompt.close() }, "Cancel");
   const confirm = el("button", { type: "button", class: "pri", onclick: async () => {
     cancel.disabled = true;
@@ -690,7 +676,7 @@ function resetOffer(account) {
     cancel.disabled = false;
     prompt.close();
   } }, "Confirm reset");
-  const title = "Reset Codex limits for " + account.name + "?";
+  const title = "Reset Codex limits for " + account.identity + "?";
   const prompt = el("dialog", { class: "reset-dialog", "aria-label": title,
     oncancel: e => { if (confirm.disabled) e.preventDefault(); },
     onclick: e => e.preventDefault() }, // Keep clicks inside the dialog from toggling the account.
@@ -699,8 +685,8 @@ function resetOffer(account) {
     el("div", { class: "expiry" }, dates.length ? ["Expires",
       el("span", {}, dates.map(date => resetTime(new Date(date).toISOString())))] : "Expiry unknown."),
     el("div", { class: "reset-actions" }, cancel, confirm));
-  const offer = el("span", { class: "offer" }, start, prompt);
-  offer._key = JSON.stringify(account.reset_options.reset_credits) + count;
+  const offer = el("span", { class: "offer" }, start, el("small", {}, count + " free"), prompt);
+  offer._key = account.identity + JSON.stringify(account.reset_options.reset_credits) + count;
   offer._static = true;
   return offer;
 }
@@ -733,7 +719,7 @@ function card(poolView, provider, account) {
   const plan = account.reset_options && account.reset_options.plan_type;
   return el("article", { class: "card" + (account.enabled ? "" : " off") },
     el("div", { class: "top" },
-      el("span", { class: "name" }, name),
+      el("span", { class: "name" }, account.identity),
       plan ? el("span", { class: "plan" }, plan) : null,
       el("span", { class: "who" + (needsSignIn ? " bad" : "") }, who),
       account.automatic ? null : el("span", { class: "who", title: "Only jobs that name it with --account run on it" }, "manual"),

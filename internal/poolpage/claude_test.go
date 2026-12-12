@@ -2,6 +2,7 @@ package poolpage
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,8 +41,20 @@ func TestClaudeOverviewAndDetails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for name, profile := range map[string]string{"blue": `{"emailAddress":"blue@example.org","displayName":"Backup"}`, "gray": `{"displayName":"Gray Sky"}`} {
+		home := store.ManagedAccountDir(name)
+		if err := os.MkdirAll(home, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"oauthAccount":`+profile+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := srv.refresh(); err != nil {
+		t.Fatal(err)
+	}
 	for path, parts := range map[string][]string{
-		"/":                       {`id="claude-section"`, "Routing preview", `id="claude-routes"`, "How limits work", `id="claude-cards"`},
+		"/":                       {`"claude/blue":"blue@example.org"`, `"claude/gray":"Gray Sky"`, `id="claude-section"`, "Routing preview", `id="claude-routes"`, "How limits work", `id="claude-cards"`},
 		"/app.js":                 {`el("details", { class: "account"`, `el("summary", { class: "overview"`, "Gateway on", "last served by", "Recent jobs", "Usage history", "Use for Fable", "Claim reset", "Usage unavailable"},
 		"/api/detail/claude/blue": {`"window":"fable"`, `"fraction":0.14`},
 	} {
