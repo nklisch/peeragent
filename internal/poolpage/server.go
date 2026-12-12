@@ -32,6 +32,7 @@ import (
 
 	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/claudepool"
 	"github.com/nklisch/peeragent/internal/codexpool"
 )
 
@@ -46,7 +47,8 @@ const eventsShown = 40
 
 // Options configure a Server.
 type Options struct {
-	Store agypool.Store
+	ClaudeStore *claudepool.Store
+	Store       agypool.Store
 	// CodexStore is the optional Codex account pool shown beside Antigravity.
 	CodexStore *codexpool.Store
 	// OpenLink opens a sign-in link in the designer's browser; nil leaves it
@@ -76,6 +78,7 @@ type Options struct {
 
 // Server is the page's HTTP handler.
 type Server struct {
+	claudeProbes *prober
 	opts         Options
 	csrf         string
 	port         int
@@ -106,6 +109,11 @@ func New(opts Options, port int) (*Server, error) {
 		primer:       newPrimer(opts),
 	}
 	mux := http.NewServeMux()
+	if opts.ClaudeStore != nil {
+		s.claudeProbes = newProber(opts.ClaudeStore.Probe)
+		mux.HandleFunc("POST /api/claude/accounts/{name}/{action}", s.write(s.claudeAccount))
+	}
+	mux.HandleFunc("GET /api/detail/{provider}/{name}", s.detail)
 	mux.HandleFunc("GET /{$}", s.page)
 	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /app.css", s.asset("static/app.css", "text/css; charset=utf-8"))
@@ -140,6 +148,10 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	server := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
+	if s.claudeProbes != nil {
+		s.claudeProbes.start(ctx)
+		defer s.claudeProbes.stop()
+	}
 	s.probes.start(ctx)
 	defer s.probes.stop()
 	s.codexProbes.start(ctx)
@@ -224,6 +236,7 @@ type CodexPoolView struct {
 // first, the sign-ins in flight, each account's token spend per quota group,
 // and the Codex pool when configured.
 type PoolView struct {
+	Claude *claudepool.View `json:"claude,omitempty"`
 	agypool.Status
 	Events  []agypool.Event                 `json:"events"`
 	SignIns []SignInView                    `json:"sign_ins"`
@@ -278,6 +291,16 @@ func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
 				Events:  codexEvents,
 				SignIns: s.codexSignIns.views(),
 			}
+		}
+	}
+	if store := s.opts.ClaudeStore; store != nil {
+		if cv, e := store.Snapshot(now); e == nil {
+			view.Claude = &cv
+			status := accountpool.Status{QuotaReadable: true}
+			for _, a := range cv.Accounts {
+				status.Accounts = append(status.Accounts, a.AccountStatus)
+			}
+			s.claudeProbes.idle(status)
 		}
 	}
 	writeJSON(w, http.StatusOK, view)

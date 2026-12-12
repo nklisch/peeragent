@@ -39,8 +39,8 @@ func Choose(spec *Spec, cfg Config, st State, req Request, now time.Time) Decisi
 	for _, name := range req.Tried {
 		tried[name] = true
 	}
-	available := func(account Account, includeReserve bool) bool {
-		return !tried[account.Name] && st.Account(account.Name).AvailableFor(spec, account, group, now, includeReserve)
+	available := func(account Account, applyLimits bool) bool {
+		return !tried[account.Name] && st.Account(account.Name).AvailableFor(spec, account, group, now, applyLimits)
 	}
 	if req.Only != "" {
 		account, ok := cfg.Find(req.Only)
@@ -70,19 +70,11 @@ func Choose(spec *Spec, cfg Config, st State, req Request, now time.Time) Decisi
 		return Decision{Refusal: refusal(spec, cfg, st, scope, group, now, ScopePool)}
 	}
 	active := st.Active[group]
-	var roomy []Account
-	for _, account := range candidates {
-		if !st.Account(account.Name).LowForAccount(spec, account, group, now) {
-			roomy = append(roomy, account)
-		}
-	}
 	why := ""
-	if len(roomy) > 0 {
-		if activeAcc, ok := cfg.Find(active); ok && active != "" && st.Account(active).LowForAccount(spec, activeAcc, group, now) && slices.ContainsFunc(candidates, func(a Account) bool { return a.Name == active }) {
-			w, _ := st.Account(active).LowWindowFor(spec, activeAcc, group, now)
+	if a, ok := cfg.Find(active); ok {
+		if w, hit := st.Account(active).LowWindowFor(spec, a, group, now); hit {
 			why = fmt.Sprintf("%s had %d%% of its %s limit for %s left", active, int(w.Fraction*100), strings.ToLower(WindowName(w.Window)), spec.groupLabel(group))
 		}
-		candidates = roomy
 	}
 	slices.SortStableFunc(candidates, func(a, b Account) int { return compareNext(spec, st, group, a, b, now) })
 	if candidates[0].Name == active {
@@ -162,13 +154,13 @@ func refuse(kind Kind, message, scope string) Decision {
 
 func refusal(spec *Spec, cfg Config, st State, accounts []Account, group string, now time.Time, scope string) *Refusal {
 	pinned := scope == ScopeAccount
-	includeReserve := !pinned
+	applyLimits := !pinned
 	var spent, signIn, rest []Account
 	for _, account := range accounts {
 		state := st.Account(account.Name)
 		slotHeld := !pinned && !SlotHoldUntil(spec, cfg, st, group, account.Name, now).IsZero()
 		switch {
-		case state.HeldFor(spec, account, group, now, includeReserve):
+		case state.HeldFor(spec, account, group, now, applyLimits):
 			spent = append(spent, account)
 		case state.SignInBlocked():
 			signIn = append(signIn, account)
@@ -194,7 +186,7 @@ func refusal(spec *Spec, cfg Config, st State, accounts []Account, group string,
 			message = fmt.Sprintf("account %s is spent for %s until %s", first, spec.groupLabel(group), CeilSecond(at).Format(time.RFC3339))
 		}
 		firstAcc, _ := cfg.Find(first)
-		if stop := st.Account(first).HoldReasonFor(spec, firstAcc, group, now, includeReserve); stop != "" {
+		if stop := st.Account(first).HoldReasonFor(spec, firstAcc, group, now, applyLimits); stop != "" {
 			message += " (" + stop + ")"
 		} else if !pinned && !SlotHoldUntil(spec, cfg, st, group, first, now).IsZero() {
 			message += " (waiting for its slot until " + CeilSecond(at).Format(time.RFC3339) + ")"

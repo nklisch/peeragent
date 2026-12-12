@@ -86,7 +86,7 @@ func DefaultQuotaLimits() QuotaLimits {
 		ProbeEvery: 10 * time.Minute,
 		Fresh:      10 * time.Minute,
 		Low:        0.10,
-		LowWeekly:  0,
+		LowWeekly:  0.02,
 		Ask:        3 * time.Second,
 		Up:         8 * time.Second,
 		Probe:      45 * time.Second,

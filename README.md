@@ -351,8 +351,7 @@ priming job for that group (five-hour windows are never primed, and use is not
 paced). The pool reads each account's weekly and 5-hour
 limits from agy itself (the quota summary of an agy it started, on loopback; on
 Linux) and appends every reading to `quota-history.jsonl` beside `quota.json`:
-an account with a limit empty waits for that limit's reset, and one
-below a tenth left is stepped around before a job runs it dry. A job that meets an account's
+a fresh reading at a configured limit holds the account for that group. A job that meets an account's
 quota continues on the next account under the same job id (with the same prompt
 before any work, otherwise in a fresh conversation told where the work began
 and what to check before repeating anything), and ends `usage_limited` with
@@ -409,10 +408,36 @@ Usage → Limits view can show the same accounts: add the HTTP source
 `http://127.0.0.1:4319/t3/quota.json` under Settings → Providers → Usage
 providers. Desktop notifications say when every account is spent for a quota
 group or an account needs signing in; `"notifications_off": true` in
-`pool.json` stops them. Each account on the page (both Antigravity and Codex)
-also has per-window **Stop at** (usage % at which the pool hands new jobs on)
-and **Reserve** (share % kept back untouched until the window resets) sliders
-that save immediately to `pool.json` and apply on the next job placement.
+`pool.json` stops them.
+
+### Accounts and usage limits
+
+Open the [local accounts page](http://127.0.0.1:4319/) to see each account's
+state, tightest window, remaining share and reset time. Expand a row for
+all windows, history, recent jobs, sign-in and available reset actions.
+
+Each slider sets the share **used** before automatic placement moves on.
+Defaults are 90% for five hours and 98% weekly. Changes save immediately.
+Existing Stop at and Reserve settings resolve to the lower of Stop at and
+100 minus Reserve. Editing that window replaces both. If every account is
+at its limit, automatic placement waits. An explicit `--account NAME` can
+go beyond a configured limit while the provider still has room.
+
+### Claude routing preview
+
+Choose **+ Add** under Claude, give the account a label and complete Claude
+Code's browser sign-in on the server machine. Each sign-in has its own
+`CLAUDE_CONFIG_DIR` under the user config directory's `peeragent/claude-pool`
+(`PEERAGENT_CLAUDE_POOL_DIR` overrides the pool root). While the page is
+open, Claude Code's stream JSON `get_usage` reports subscription windows
+about every five minutes without sending a prompt. Missing windows and
+reset times are shown as unavailable. Reset grants are unavailable through
+this interface.
+
+Fable can use a separate account when its weekly limit is reached. The
+general and Fable choices preview this independent pool only. Existing
+Claude jobs and sessions keep their current routing. See the
+[Claude migration plan](docs/CLAUDE_POOL.md) for cutover and rollback.
 
 ### Several Codex accounts
 
@@ -450,8 +475,7 @@ else (a pipe, a log, an agent's shell) it is plain text, without terminal color
 codes, as is every piece of Codex output peeragent shows.
 
 Hand-on follows the same rules as the Antigravity pool: the account whose
-weekly limit resets soonest goes first (draining a weekly limit before handing
-on by default, while stepping around a low 5-hour limit), then by priority,
+weekly limit resets soonest goes first while both windows have room, then by priority,
 and a Codex job that meets one account's usage limit or sign-in error
 continues on the next enabled account automatically under the same job id.
 `metadata.account` names the account by its pool name only, and `--account NAME`

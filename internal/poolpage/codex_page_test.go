@@ -102,10 +102,10 @@ func TestPoolPageShowsCodexAccountsAndThresholdsAndManualReset(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &pv); err != nil {
 		t.Fatal(err)
 	}
-	if pv.Accounts[0].Thresholds.Stop5h != 80 || pv.Accounts[0].Thresholds.ReserveWeekly != 15 {
+	if pv.Accounts[0].Thresholds.Stop5h != 80 || pv.Accounts[0].Thresholds.StopWeekly != 85 {
 		t.Fatalf("agy thresholds not reflected: %+v", pv.Accounts[0].Thresholds)
 	}
-	if pv.Codex.Accounts[0].Thresholds.StopWeekly != 85 || pv.Codex.Accounts[0].Thresholds.Reserve5h != 10 {
+	if pv.Codex.Accounts[0].Thresholds.StopWeekly != 85 || pv.Codex.Accounts[0].Thresholds.Stop5h != 90 {
 		t.Fatalf("codex thresholds not reflected: %+v", pv.Codex.Accounts[0].Thresholds)
 	}
 

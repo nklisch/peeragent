@@ -655,6 +655,7 @@ func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 				if patch.Stop5h != nil {
 					v := *patch.Stop5h
 					cur.Stop5h = &v
+					cur.Reserve5h = nil
 				}
 				if patch.Reserve5h != nil {
 					v := *patch.Reserve5h
@@ -663,6 +664,7 @@ func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 				if patch.StopWeekly != nil {
 					v := *patch.StopWeekly
 					cur.StopWeekly = &v
+					cur.ReserveWeekly = nil
 				}
 				if patch.ReserveWeekly != nil {
 					v := *patch.ReserveWeekly
@@ -670,8 +672,8 @@ func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 				}
 				cfg.Accounts[i].Thresholds = cur
 				resolved = ResolveThresholds(s.Spec, cfg.Accounts[i])
-				said := fmt.Sprintf("%s thresholds: 5-hour stop %d%% / reserve %d%%, weekly stop %d%% / reserve %d%%",
-					name, resolved.Stop5h, resolved.Reserve5h, resolved.StopWeekly, resolved.ReserveWeekly)
+				said := fmt.Sprintf("%s limits changed to %d%% for five hours and %d%% weekly",
+					name, resolved.Stop5h, resolved.StopWeekly)
 				return []Event{{At: now, Kind: EventThresholds, Account: name, Text: said}}, nil
 			}
 		}
@@ -680,8 +682,8 @@ func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Updated %s thresholds (5h stop %d%% / reserve %d%%, weekly stop %d%% / reserve %d%%)",
-		name, resolved.Stop5h, resolved.Reserve5h, resolved.StopWeekly, resolved.ReserveWeekly), nil
+	return fmt.Sprintf("Updated %s limits (%d%% for five hours, %d%% weekly)",
+		name, resolved.Stop5h, resolved.StopWeekly), nil
 }
 
 // Remove takes the account out of the pool, refusing while a job runs on it,

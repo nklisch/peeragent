@@ -176,9 +176,9 @@ func (a AccountState) DryUntil(spec *Spec, group string, now time.Time) time.Tim
 }
 
 // DryUntilFor is when a group a fresh reading found empty or (when
-// includeReserve is true) at/below the account's reserve threshold has room
+// applyLimits is true) at or above the account's usage limit has room
 // again.
-func (a AccountState) DryUntilFor(spec *Spec, account Account, group string, now time.Time, includeReserve bool) time.Time {
+func (a AccountState) DryUntilFor(spec *Spec, account Account, group string, now time.Time, applyLimits bool) time.Time {
 	q, ok := a.Reading(spec, group, now)
 	if !ok {
 		return time.Time{}
@@ -187,23 +187,27 @@ func (a AccountState) DryUntilFor(spec *Spec, account Account, group string, now
 	var until time.Time
 	for _, w := range q.Live(now) {
 		floor := 0.0
-		if includeReserve {
-			floor = reserveFor(res, w)
+		if applyLimits {
+			floor = limitFloor(res, w)
 		}
 		if (floor == 0 && w.Fraction <= 0) || (floor > 0 && w.Fraction <= floor+1e-9) {
-			if w.ResetAt.After(until) {
-				until = w.ResetAt
+			reset := w.ResetAt
+			if reset.IsZero() {
+				reset = q.ReadAt.Add(spec.limits().Fresh)
+			}
+			if reset.After(until) {
+				until = reset
 			}
 		}
 	}
 	return until
 }
 
-func reserveFor(res ResolvedThresholds, w Window) float64 {
+func limitFloor(res ResolvedThresholds, w Window) float64 {
 	if w.Window == "weekly" {
-		return float64(res.ReserveWeekly) / 100.0
+		return float64(100-res.StopWeekly) / 100.0
 	}
-	return float64(res.Reserve5h) / 100.0
+	return float64(100-res.Stop5h) / 100.0
 }
 
 // Low says a fresh reading found one of the group's live limits below its
@@ -237,32 +241,12 @@ func (a AccountState) LowWindowFor(spec *Spec, account Account, group string, no
 	var found Window
 	seen := false
 	for _, w := range q.Live(now) {
-		low := stopFloorFor(spec, account, res, w)
-		if low <= 0 {
-			continue
-		}
-		hit := w.Fraction < low
-		if account.Thresholds != nil {
-			hit = w.Fraction <= low+1e-9
-		}
+		hit := w.Fraction <= limitFloor(res, w)+1e-9
 		if hit && (!seen || w.Fraction < found.Fraction) {
 			found, seen = w, true
 		}
 	}
 	return found, seen
-}
-
-func stopFloorFor(spec *Spec, account Account, res ResolvedThresholds, w Window) float64 {
-	if w.Window == "weekly" {
-		if account.Thresholds != nil && account.Thresholds.StopWeekly != nil {
-			return float64(100-res.StopWeekly) / 100.0
-		}
-		return spec.limits().LowWeekly
-	}
-	if account.Thresholds != nil && account.Thresholds.Stop5h != nil {
-		return float64(100-res.Stop5h) / 100.0
-	}
-	return spec.limits().Low
 }
 
 // NotStarted is what a full limit says in place of its reset.
@@ -288,13 +272,13 @@ func (a AccountState) HoldUntil(spec *Spec, group string, now time.Time) time.Ti
 }
 
 // HoldUntilFor is when the group takes jobs again, optionally counting the
-// account's reserve thresholds.
-func (a AccountState) HoldUntilFor(spec *Spec, account Account, group string, now time.Time, includeReserve bool) time.Time {
+// account's usage limits.
+func (a AccountState) HoldUntilFor(spec *Spec, account Account, group string, now time.Time, applyLimits bool) time.Time {
 	var until time.Time
 	if held := a.Groups[group].HeldUntil; now.Before(held) {
 		until = held
 	}
-	if dry := a.DryUntilFor(spec, account, group, now, includeReserve); dry.After(until) {
+	if dry := a.DryUntilFor(spec, account, group, now, applyLimits); dry.After(until) {
 		until = dry
 	}
 	return until
@@ -305,38 +289,38 @@ func (a AccountState) HoldReason(spec *Spec, group string, now time.Time) string
 	return a.HoldReasonFor(spec, Account{}, group, now, false)
 }
 
-// HoldReasonFor is what holds the group, in words, including reserve holds.
-func (a AccountState) HoldReasonFor(spec *Spec, account Account, group string, now time.Time, includeReserve bool) string {
+// HoldReasonFor is what holds the group, in words, including usage limits.
+func (a AccountState) HoldReasonFor(spec *Spec, account Account, group string, now time.Time, applyLimits bool) string {
 	state := a.Groups[group]
 	if now.Before(state.HeldUntil) && state.Stop != "" {
 		return state.Stop
 	}
-	if !a.DryUntilFor(spec, account, group, now, includeReserve).IsZero() {
+	if !a.DryUntilFor(spec, account, group, now, applyLimits).IsZero() {
 		q, _ := a.Reading(spec, group, now)
 		res := ResolveThresholds(spec, account)
 		var spent []string
-		var reserved []string
+		var limited []string
 		for _, w := range q.Live(now) {
 			if w.Fraction <= 0 {
 				spent = append(spent, strings.ToLower(WindowName(w.Window)))
 				continue
 			}
-			if includeReserve {
-				floor := reserveFor(res, w)
+			if applyLimits {
+				floor := limitFloor(res, w)
 				if floor > 0 && w.Fraction <= floor+1e-9 {
-					pct := res.Reserve5h
+					pct := res.Stop5h
 					if w.Window == "weekly" {
-						pct = res.ReserveWeekly
+						pct = res.StopWeekly
 					}
-					reserved = append(reserved, fmt.Sprintf("%s limit reached its %d%% reserve", strings.ToLower(WindowName(w.Window)), pct))
+					limited = append(limited, fmt.Sprintf("%s usage reached its %d%% limit", strings.ToLower(WindowName(w.Window)), pct))
 				}
 			}
 		}
 		if len(spent) > 0 {
 			return spec.sourceName() + " reports the " + strings.Join(spent, " and ") + " limit used up"
 		}
-		if len(reserved) > 0 {
-			return strings.Join(reserved, "; ")
+		if len(limited) > 0 {
+			return strings.Join(limited, "; ")
 		}
 	}
 	return state.Stop
@@ -367,9 +351,9 @@ func (a AccountState) Available(spec *Spec, group string, now time.Time) bool {
 }
 
 // AvailableFor says the account can run jobs for group at now, optionally
-// respecting its configured reserve thresholds.
-func (a AccountState) AvailableFor(spec *Spec, account Account, group string, now time.Time, includeReserve bool) bool {
-	return !a.SignInBlocked() && !a.Cooling(now) && !a.HeldFor(spec, account, group, now, includeReserve)
+// respecting its configured usage limits.
+func (a AccountState) AvailableFor(spec *Spec, account Account, group string, now time.Time, applyLimits bool) bool {
+	return !a.SignInBlocked() && !a.Cooling(now) && !a.HeldFor(spec, account, group, now, applyLimits)
 }
 
 // WeeklyReset is when the group's weekly limit on the account refills, from

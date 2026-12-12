@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.21.0
+
+### Added
+- The accounts page can sign in isolated Claude Code accounts, read subscription windows and preview general and Fable routing independently. Existing Claude sessions keep their current routing.
+
+### Changed
+- The overview groups compact account rows by provider. Expand one for usage history, recent jobs, sign-in, reset offers and limits.
+- One usage limit per window replaces Stop at and Reserve. Automatic jobs move on at 90% used over five hours or 98% weekly by default. The stricter existing setting carries over. Explicit pins can still use remaining capacity.
+
 ## v0.20.1
 
 ### Fixed

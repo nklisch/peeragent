@@ -205,7 +205,7 @@ func TestPerAccountStopAndReserveThresholds(t *testing.T) {
 		At: t0,
 	}, QuotaFromProbe, t0)
 
-	// Default rules: weekly drains to 0% before handing on, so a stays active.
+	// Default rules: weekly drains to 2% before handing on, so a stays active.
 	if d := Choose(cfg, st, Request{Model: "gpt-6-luna"}, t0.Add(time.Minute)); d.Account != "a" {
 		t.Fatalf("default weekly drain chose %q, want a", d.Account)
 	}
@@ -221,8 +221,8 @@ func TestPerAccountStopAndReserveThresholds(t *testing.T) {
 	cfg.Accounts[0].Thresholds = &Thresholds{ReserveWeekly: intPtr(20)}
 	cfg.Accounts[1].Enabled = false
 	d := Choose(cfg, st, Request{Model: "gpt-6-luna"}, t0.Add(time.Minute))
-	if d.Refusal == nil || d.Refusal.Kind != accountpool.KindQuota || !strings.Contains(d.Refusal.Message, "20% reserve") {
-		t.Fatalf("reserve_weekly=20 expected refusal mentioning 20%% reserve, got %+v", d)
+	if d.Refusal == nil || d.Refusal.Kind != accountpool.KindQuota || !strings.Contains(d.Refusal.Message, "80% limit") {
+		t.Fatalf("reserve_weekly=20 expected refusal mentioning 80%% limit, got %+v", d)
 	}
 	// Pinned --account a can still run while provider quota > 0.
 	if pinned := Choose(cfg, st, Request{Model: "gpt-6-luna", Only: "a"}, t0.Add(time.Minute)); pinned.Account != "a" {

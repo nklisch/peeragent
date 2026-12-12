@@ -55,9 +55,8 @@ func (c Config) WithEmail(email string) (Account, bool) {
 	return Account{}, false
 }
 
-// Thresholds holds per-account stop and reserve thresholds (0-100%).
-// Nil fields inherit the pool's defaults (5-hour stop 90%, weekly stop 100%,
-// reserves 0%). Stored in pool.json, never in account homes.
+// Thresholds stores usage limits in pool.json. Older files can also
+// specify a reserve, equivalent to a limit of 100 minus the reserve.
 type Thresholds struct {
 	Stop5h        *int `json:"stop_5h,omitempty"`
 	Reserve5h     *int `json:"reserve_5h,omitempty"`
@@ -67,37 +66,31 @@ type Thresholds struct {
 
 // ResolvedThresholds are the effective 0-100% thresholds for an account.
 type ResolvedThresholds struct {
-	Stop5h        int `json:"stop_5h"`
-	Reserve5h     int `json:"reserve_5h"`
-	StopWeekly    int `json:"stop_weekly"`
-	ReserveWeekly int `json:"reserve_weekly"`
+	Stop5h     int `json:"stop_5h"`
+	StopWeekly int `json:"stop_weekly"`
 }
 
-// ResolveThresholds returns the effective thresholds for account using spec's
-// defaults for any unset field.
 func ResolveThresholds(spec *Spec, account Account) ResolvedThresholds {
 	limits := spec.limits()
-	out := ResolvedThresholds{
-		Stop5h:        clampPct(int(100 - limits.Low*100 + 0.5)),
-		Reserve5h:     0,
-		StopWeekly:    clampPct(int(100 - limits.LowWeekly*100 + 0.5)),
-		ReserveWeekly: 0,
+	t := account.Thresholds
+	if t == nil {
+		t = &Thresholds{}
 	}
-	if t := account.Thresholds; t != nil {
-		if t.Stop5h != nil {
-			out.Stop5h = clampPct(*t.Stop5h)
-		}
-		if t.Reserve5h != nil {
-			out.Reserve5h = clampPct(*t.Reserve5h)
-		}
-		if t.StopWeekly != nil {
-			out.StopWeekly = clampPct(*t.StopWeekly)
-		}
-		if t.ReserveWeekly != nil {
-			out.ReserveWeekly = clampPct(*t.ReserveWeekly)
-		}
+	return ResolvedThresholds{
+		Stop5h:     usageLimit(t.Stop5h, t.Reserve5h, limits.Low),
+		StopWeekly: usageLimit(t.StopWeekly, t.ReserveWeekly, limits.LowWeekly),
 	}
-	return out
+}
+
+func usageLimit(stop, reserve *int, low float64) int {
+	limit := clampPct(int(100 - low*100 + 0.5))
+	if stop != nil {
+		limit = clampPct(*stop)
+	}
+	if reserve != nil {
+		limit = min(limit, 100-clampPct(*reserve))
+	}
+	return limit
 }
 
 func clampPct(v int) int {
@@ -125,8 +118,9 @@ type Account struct {
 	// Home is an external home directory (such as ~/.codex for an adopted
 	// existing sign-in). Empty means the pool manages accounts/<name> itself.
 	Home string `json:"home,omitempty"`
-	// Thresholds holds per-account stop and reserve thresholds per window.
-	Thresholds *Thresholds `json:"thresholds,omitempty"`
+	// Thresholds holds per-window usage limits.
+	Thresholds   *Thresholds    `json:"thresholds,omitempty"`
+	WindowLimits map[string]int `json:"window_limits,omitempty"`
 }
 
 // Config is pool.json: the accounts the designer set up.
@@ -260,10 +254,10 @@ func (a AccountState) Held(spec *Spec, group string, now time.Time) bool {
 	return !a.HoldUntil(spec, group, now).IsZero()
 }
 
-// HeldFor says a stop, an empty fresh reading, or (when includeReserve is true)
-// a window at or below the account's reserve holds the group.
-func (a AccountState) HeldFor(spec *Spec, account Account, group string, now time.Time, includeReserve bool) bool {
-	return !a.HoldUntilFor(spec, account, group, now, includeReserve).IsZero()
+// HeldFor says a stop, an empty fresh reading, or (when applyLimits is true)
+// a window at or above its configured usage limit holds the group.
+func (a AccountState) HeldFor(spec *Spec, account Account, group string, now time.Time, applyLimits bool) bool {
+	return !a.HoldUntilFor(spec, account, group, now, applyLimits).IsZero()
 }
 
 // Tidy drops what has lapsed: holds and cooldowns past their time, and

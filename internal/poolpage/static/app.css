@@ -97,3 +97,66 @@ main{max-width:1100px;margin:0 auto;padding:16px}
 .thresh-head{display:flex;justify-content:space-between;align-items:baseline;color:var(--mute);font-size:11px}
 .thresh-val{color:var(--ink);font-variant-numeric:tabular-nums;font-weight:600}
 .thresh-ctl input[type="range"]{width:100%;margin:0;accent-color:var(--acc);cursor:pointer}
+
+/* Provider lists share a column grid so the limiting windows line up. */
+:root{color-scheme:light dark}
+header{background:none;border:0;padding:6px 0 18px}
+header h1{font-size:23px;letter-spacing:-.03em}
+main{max-width:1050px;padding:20px 24px}
+.pool-section{margin-bottom:16px}
+.section-head{align-items:center;margin-bottom:6px}
+.section-head button{color:var(--acc);font-size:13px;padding:4px 10px;font-weight:550}
+.cards{display:block;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.account+.account{border-top:1px solid var(--line)}
+summary{cursor:pointer;color:var(--mute);font-size:12px}
+.overview{display:grid;grid-template-columns:minmax(125px,1fr) 110px minmax(240px,1.6fr) 135px 150px 9px;gap:10px;align-items:center;min-height:47px;padding:8px 16px;list-style:none;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.overview::-webkit-details-marker{display:none}
+.overview:hover,.account[open] .overview{background:var(--offbg);border-radius:9px}
+.overview::after{content:"";width:6px;height:6px;border-bottom:1.5px solid;border-right:1.5px solid;transform:rotate(-45deg)}
+.account[open] .overview::after{transform:rotate(45deg)}
+.identity{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-width:0}
+.identity b{font-size:14px;color:var(--ink)}
+.identity small{font-size:11px;color:var(--acc);font-weight:550}
+.overview .pill{justify-self:start;text-transform:capitalize}
+.balance{display:flex;align-items:center;gap:8px}
+.balance strong{color:var(--ink);font-size:13px;white-space:nowrap}
+progress{width:clamp(50px,8vw,108px);height:7px;accent-color:var(--acc);appearance:none;border:none;background:var(--offbg);border-radius:4px;overflow:hidden}
+progress::-webkit-progress-bar{background:var(--line)}
+progress::-webkit-progress-value{background:var(--acc);border-radius:4px}
+.reset{text-align:right}
+.events{background:none;border:0;padding:0 4px;margin:4px 0}
+.events[open] summary{margin-bottom:8px}
+.help[open]{flex-basis:100%}
+.help p{font-size:13px;max-width:80ch}
+.card{border:0;padding:16px 20px}
+.thresholds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:14px;padding:12px 0 6px}
+.thresh-head{font-size:13px}
+.thresh-ctl input[type=range]{height:24px}
+.history{margin-top:12px;border-top:1px solid var(--line);font-size:12px;color:var(--mute)}
+.history h3{font-size:13px;color:var(--ink);margin:10px 0 4px}
+.series{display:grid;grid-template-columns:minmax(112px,150px) 1fr;align-items:center;gap:4px}
+.samples{display:flex;align-items:flex-end;gap:2px;height:26px;margin:4px 0;min-width:0;border-bottom:1px solid var(--line)}
+.sample{flex:1;max-width:10px;background:var(--acc);border-radius:2px 2px 0 0;opacity:.8}
+.empty{border:none;padding:12px;font-size:13px}
+@media(max-width:940px){
+ .overview{grid-template-columns:1fr auto auto 9px;gap:4px 10px}
+ .balance{grid-column:1/3;grid-row:2}
+ .reset{grid-column:3;grid-row:2}
+ .overview::after{grid-column:4;grid-row:1/3}
+ .extra{text-align:right}
+}
+@media(max-width:560px){
+ main{padding:10px}
+ header{padding:4px 2px 14px}
+ .host{display:none}
+ .overview{padding:9px 10px;grid-template-columns:minmax(0,1fr) auto 9px;gap:5px 6px}
+ .overview::after{grid-column:3;grid-row:1/3}
+ .extra{grid-column:1/3;grid-row:3;text-align:left}
+ .extra:empty{display:none}
+ .balance{grid-column:1;flex-wrap:wrap;gap:3px 6px}
+ .reset{grid-column:2;max-width:106px}
+ .card{padding:12px}
+ .quota .bar{flex-basis:100%;max-width:none}
+ .foot button{min-height:34px}
+ .series span{min-width:0}
+}

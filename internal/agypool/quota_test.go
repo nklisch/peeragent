@@ -199,12 +199,12 @@ func TestTheActiveAccountMovesOnBeforeItRunsDry(t *testing.T) {
 	if d := Choose(cfg, ok, Request{Model: neon}, t0.Add(time.Minute)); d.Account != "a" {
 		t.Fatalf("roomy active left: %+v", d)
 	}
-	// With every candidate low, the low active account still takes the job.
+	// With every candidate at its limit, automatic placement waits.
 	for _, name := range []string{"b", "c"} {
 		st = ApplyQuota(st, name, Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupGemini: fiveHour(0.01, t0.Add(time.Hour))}}, QuotaFromProbe, t0)
 	}
 	st.Active[gemini.QuotaGroupGemini] = "a"
-	if d := Choose(cfg, st, Request{Model: neon}, t0.Add(time.Minute)); d.Account != "a" {
+	if d := Choose(cfg, st, Request{Model: neon}, t0.Add(time.Minute)); d.Refusal == nil {
 		t.Fatalf("every account low: %+v", d)
 	}
 }

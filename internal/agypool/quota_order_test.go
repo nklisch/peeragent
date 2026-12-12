@@ -251,8 +251,7 @@ func TestAProbeIsDueForTheGroupWithoutAReading(t *testing.T) {
 	}
 }
 
-// A resumed session keeps its own account while it has any room; a new job
-// leaves a low active account.
+// Resumes and new jobs both respect the configured usage limit.
 func TestAResumeKeepsItsAccountWhileItHasRoom(t *testing.T) {
 	if !QuotaReadable() {
 		t.Skip("quota is read on Linux only")
@@ -260,8 +259,8 @@ func TestAResumeKeepsItsAccountWhileItHasRoom(t *testing.T) {
 	st := dryAt(0.07, t0.Add(time.Hour), t0)
 	st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
 	now := t0.Add(time.Minute)
-	if d := Choose(three(), st, Request{Model: neon, Prefer: "a"}, now); d.Account != "a" || d.Reason != ReasonResumed {
-		t.Fatalf("resume moved: %+v", d)
+	if d := Choose(three(), st, Request{Model: neon, Prefer: "a"}, now); d.Account == "a" || d.Refusal != nil {
+		t.Fatalf("resume ignored limit: %+v", d)
 	}
 	if d := Choose(three(), st, Request{Model: neon}, now); d.Account == "a" {
 		t.Fatalf("control: a new job stayed on a low account: %+v", d)

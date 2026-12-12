@@ -7,7 +7,7 @@
 const CSRF = document.querySelector('meta[name="csrf"]').content;
 const POLL_MS = 5000;
 const FAST_MS = 1000;
-const GROUP_NAMES = { "gemini": "Gemini", "non-google": "Opus", "codex": "Codex" };
+const GROUP_NAMES = { claude: "Claude", "gemini": "Gemini", "non-google": "Opus", "codex": "Codex" };
 const GROUP_TITLES = { "gemini": "Gemini models", "non-google": "Non-Google models", "codex": "Codex models" };
 
 let view = null;
@@ -163,6 +163,8 @@ function render() {
     renderCards($("codex-cards"), view.codex, "codex");
     renderEvents($("codex-events"), view.codex.events || []);
   }
+  $("claude-section").hidden = !view.claude;
+  if (view.claude) renderCards($("claude-cards"), view.claude, "claude");
   renderStrip($("strip"), view);
   renderCards($("cards"), view, "agy");
   renderEvents($("events"), view.events || []);
@@ -326,22 +328,19 @@ function quotaLine(poolView, provider, account, g) {
     el("span", { class: "age" }, live(time(q.read_at), (ms) => "read " + ago(ms))));
 }
 
-const WINDOW_NAMES = { weekly: "Weekly", "5h": "5-hour", daily: "Daily" };
+const WINDOW_NAMES = { fable: "Fable week", opus: "Opus week", haiku: "Haiku week", sonnet: "Sonnet week", apps: "Apps week", weekly: "Weekly", "5h": "5-hour", daily: "Daily" };
 
 function windowRow(poolView, account, w) {
   const left = Math.max(0, Math.min(1, w.fraction));
-  const pct = Math.floor(left * 100);
-  const t = account.thresholds || { stop_5h: 90, reserve_5h: 0, stop_weekly: 100, reserve_weekly: 0 };
-  const stopPct = w.window === "weekly" ? t.stop_weekly : t.stop_5h;
-  const reservePct = w.window === "weekly" ? t.reserve_weekly : t.reserve_5h;
-  const usedPct = 100 - pct;
-  const tone = left <= 0 || pct <= reservePct || (stopPct < 100 && usedPct >= stopPct) ? "bad"
-    : left < 0.3 ? "warn" : "ok";
+  const pct = percent(w);
+  const t = account.thresholds;
+  const stopPct = account.limits?.[w.window] ?? (w.window === "weekly" ? t.stop_weekly : t.stop_5h);
+  const tone = left <= (100 - stopPct) / 100 + 1e-9 ? "bad" : left < 0.3 ? "warn" : "ok";
   const text = [(WINDOW_NAMES[w.window] || w.window) + " " + pct + "% left"];
-  if (left < 1 && w.reset_at) {
+  if (w.reset_at) {
     text.push(" · resets " + at(time(w.reset_at)) + " (", live(time(w.reset_at), countdown), ")");
   } else {
-    text.push(" · not started: begins at first use");
+    text.push(" · no reset reported");
   }
   return el("span", { class: "win" },
     el("span", { class: "bar", role: "img", "aria-label": text[0] }, el("span", { class: "fill " + tone, dataset: { w: String(pct) } })),
@@ -372,7 +371,7 @@ function spendLine(group, s) {
 function hasFiveHourWindow(provider, account) {
   if (provider === "agy") return true;
   const t = account.thresholds || {};
-  if ((t.stop_5h !== undefined && t.stop_5h !== 90) || (t.reserve_5h !== undefined && t.reserve_5h !== 0)) return true;
+  if ((t.stop_5h !== undefined && t.stop_5h !== 90)) return true;
   let sawQuota = false;
   for (const g of account.groups || []) {
     if (g.quota && (g.quota.windows || []).length > 0) {
@@ -393,6 +392,7 @@ function thresholdSlider(label, title, value, onSave) {
     value: String(value),
     "aria-label": label,
     onpointerdown: () => { sliderDragging = true; },
+    onpointercancel: () => { sliderDragging = false; },
     onpointerup: () => { sliderDragging = false; },
     onblur: () => { sliderDragging = false; },
     oninput: (e) => {
@@ -412,25 +412,130 @@ function thresholdSlider(label, title, value, onSave) {
 }
 
 function thresholdControls(provider, account) {
-  const t = account.thresholds || { stop_5h: 90, reserve_5h: 0, stop_weekly: 100, reserve_weekly: 0 };
-  const base = provider === "codex"
-    ? `/api/codex/accounts/${encodeURIComponent(account.name)}/thresholds`
-    : `/api/accounts/${encodeURIComponent(account.name)}/thresholds`;
-  const save = (patch, inputEl) => act(base, patch, inputEl);
-  const windows = [];
-  if (hasFiveHourWindow(provider, account)) {
-    windows.push(el("div", { class: "thresh-win" },
-      el("span", { class: "thresh-title" }, "5-hour thresholds"),
-      el("div", { class: "thresh-grid" },
-        thresholdSlider("Stop at", "Usage % at which the pool hands new jobs on to another account", t.stop_5h, (v, el) => save({ stop_5h: v }, el)),
-        thresholdSlider("Reserve", "Share % kept back untouched until this window resets", t.reserve_5h, (v, el) => save({ reserve_5h: v }, el)))));
+  const t = account.thresholds;
+  const limits = account.limits || { "5h": t.stop_5h, weekly: t.stop_weekly };
+  const prefix = provider === "agy" ? "" : provider + "/";
+  const base = "/api/" + prefix + "accounts/" + encodeURIComponent(account.name);
+  return el("div", { class: "thresholds" }, Object.entries(limits)
+    .filter(([key]) => key !== "5h" || provider === "claude" || hasFiveHourWindow(provider, account))
+    .map(([key, value]) => thresholdSlider((WINDOW_NAMES[key] || key) + " limit",
+      "Move automatic work to another account at this percentage used", value, (v, input) =>
+        provider === "claude" ? act(base + "/limit", { window: key, limit: v }, input)
+          : act(base + "/thresholds", { ["stop_" + key]: v }, input))));
+}
+
+const detailCache = new Map();
+
+function historyBlock(provider, account) {
+  const key = provider + "/" + encodeURIComponent(account.name);
+  const block = el("div", { class: "history" });
+  function show(data) {
+    const series = new Map();
+    for (const entry of data.history || []) {
+      for (const w of entry.windows || []) {
+        const label = groupName(entry.group) + " · " + (WINDOW_NAMES[w.window] || w.window);
+        if (!series.has(label)) series.set(label, []);
+        const pct = percent(w);
+        const title = at(time(entry.at)) + " · " + pct + "% left";
+        const bar = el("span", { class: "sample", role: "img", title, "aria-label": title });
+        bar.style.height = Math.max(2, pct) + "%";
+        series.get(label).unshift(bar);
+      }
+    }
+    block.replaceChildren(...[el("h3", {}, "Usage history"),
+      series.size ? "Remaining share · newest on the right" : null,
+      series.size ? Array.from(series, ([label, bars]) =>
+        el("div", { class: "series" }, label, el("span", { class: "samples" }, bars))) : "No readings yet.",
+      el("h3", {}, "Recent jobs"),
+      data.jobs?.length ? data.jobs.map(j => el("div", { class: "ev" },
+        at(time(j.at)), " · ", shortModel(j.model), " · ", j.status, " · ", j.id)) : "No completed jobs recorded."].flat().filter(Boolean));
   }
-  windows.push(el("div", { class: "thresh-win" },
-    el("span", { class: "thresh-title" }, "Weekly thresholds"),
-    el("div", { class: "thresh-grid" },
-      thresholdSlider("Stop at", "Usage % at which the pool hands new jobs on to another account (100% drains the week)", t.stop_weekly, (v, el) => save({ stop_weekly: v }, el)),
-      thresholdSlider("Reserve", "Share % kept back untouched until the weekly window resets", t.reserve_weekly, (v, el) => save({ reserve_weekly: v }, el)))));
-  return el("div", { class: "thresholds" }, windows);
+  let cached = detailCache.get(key);
+  if (!cached || Date.now() - cached.at > 30000) {
+    cached = { at: Date.now(), request: api("/api/detail/" + key) };
+    detailCache.set(key, cached);
+  }
+  cached.request.then(show, () => { block.textContent = "History unavailable."; });
+  return block;
+}
+
+function percent(w) {
+  return Math.max(0, Math.min(100, Math.floor(w.fraction * 100 + 1e-7)));
+}
+
+function overview(pool, provider, a) {
+  const groups = a.groups || [];
+  const windows = groups.flatMap(g => (g.quota?.windows || []).map(w => ({ ...w, group: g.group, stale: g.quota.stale })));
+  const tight = windows.sort((x, y) => x.fraction - y.fraction)[0];
+  const state = new Set(groups.map(g => g.state)).size > 1 ? "mixed" : groups[0]?.state;
+  const [word, tone] = STATE_WORDS[state] || [state || "unknown", "warn"];
+  const pct = tight && percent(tight);
+  const label = tight && (provider === "agy" ? groupName(tight.group) + " · " : "") + (WINDOW_NAMES[tight.window] || tight.window);
+  const fable = windows.find(w => w.window === "fable");
+  const routes = pool.routes || {};
+  const roles = provider === "claude"
+    ? [routes.claude === a.name && "General", routes.fable === a.name && "Fable"].filter(Boolean)
+    : groups.filter(g => g.active).map(g => groups.length > 1 ? groupName(g.group) : "Active");
+  let extra = "";
+  if (provider === "claude") {
+    if (!fable) extra = "Fable not reported";
+    else if (tight === fable && fable.fraction <= (100 - a.limits.fable) / 100 + 1e-9) extra = "Fable at limit";
+    else if (tight !== fable) extra = "Fable " + percent(fable) + "% left";
+  } else if (a.reset_options?.available_resets || a.banked_resets) extra = "Reset available";
+  else if (a.running?.length) extra = a.running.length + " running";
+  return el("summary", { class: "overview" },
+    el("span", { class: "identity" }, el("b", {}, a.name), roles.length ? el("small", {}, roles.join(" + ")) : null),
+    el("span", { class: "pill " + tone }, word),
+    el("span", { class: "balance" }, tight ? [
+      el("progress", { max: 100, value: pct, "aria-label": label + " remaining" }),
+      el("strong", {}, pct + "% left"), label, tight.stale ? " · stale" : ""
+    ] : "Usage unavailable"),
+    el("span", { class: "extra" }, extra),
+    el("span", { class: "reset" }, tight?.reset_at ? "Resets " + at(time(tight.reset_at)) : "No reset reported"));
+}
+
+function accountRow(pool, provider, account) {
+  const row = el("details", { class: "account" }, overview(pool, provider, account));
+  row.dataset.name = account.name;
+  const fill = () => {
+    if (row.open && !row.querySelector(".card")) {
+      const body = provider === "claude" ? claudeCard(pool, account) : card(pool, provider, account);
+      body.append(historyBlock(provider, account));
+      row.append(body);
+      sizeBars();
+    }
+  };
+  row.addEventListener("toggle", fill);
+  return row;
+}
+
+async function claudeLogin(name, action) {
+  if (!name) return;
+  say("Finish signing in through Claude Code in the browser on this machine.", false);
+  try {
+    await api("/api/claude/accounts/" + encodeURIComponent(name) + "/" + action, {});
+    say("Signed in as " + name + ".", false);
+  } catch (err) { say(err.message, true); }
+  refresh();
+}
+
+function claudeCard(pool, account) {
+  const base = "/api/claude/accounts/" + encodeURIComponent(account.name);
+  const q = account.groups[0].quota;
+  const route = (key, label) => el("button", { type: "button", disabled: pool.routes[key] === account.name,
+    onclick: e => act(base + "/route", { window: key }, e.target) }, label);
+  return el("article", { class: "card" },
+    el("div", { class: "quota" }, (q?.windows || []).map(w => windowRow(pool, account, w)),
+      ["5h", "weekly", "fable"].filter(key => !q?.windows?.some(w => w.window === key))
+        .map(key => el("span", { class: "age" }, WINDOW_NAMES[key] + " usage not reported by Claude Code.")),
+      q ? el("span", { class: "age" }, live(time(q.read_at), ms => "Read " + ago(ms))) : null),
+    thresholdControls("claude", account),
+    el("p", { class: "section-sub" }, "These choices only affect the preview. Claude Code does not report reset offers here."),
+    el("div", { class: "foot" }, route("claude", "Use for general"), route("fable", "Use for Fable"),
+      el("span", { class: "sp" }),
+      el("button", { type: "button", onclick: () => claudeLogin(account.name, "login") }, "Sign in again"),
+      el("button", { type: "button", onclick: e => act(base + (account.enabled ? "/disable" : "/enable"), {}, e.target) },
+        account.enabled ? "Disable" : "Enable")));
 }
 
 function codexResetOptionsBlock(account) {
@@ -523,6 +628,10 @@ function sizeBars() {
 function renderCards(container, poolView, provider) {
   const accounts = poolView.accounts || [];
   if (accounts.length === 0) {
+    if (provider === "claude") {
+      container.replaceChildren(el("div", { class: "empty" }, "Add a separate Claude Code sign-in to see usage. Existing sessions stay where they are."));
+      return;
+    }
     const emptyText = provider === "codex"
       ? "No Codex accounts yet: Codex jobs run on codex's own sign-in. "
       : "No accounts yet: Gemini jobs run on Antigravity's own sign-in. ";
@@ -535,8 +644,18 @@ function renderCards(container, poolView, provider) {
       }, "Add an account")));
     return;
   }
-  container.replaceChildren(...accounts.map((a) => card(poolView, provider, a)));
-  sizeBars();
+  const open = new Set(Array.from(container.querySelectorAll("details[open]"), row => row.dataset.name));
+  const focused = document.activeElement;
+  const controls = "summary, button, input";
+  const position = Array.from(container.querySelectorAll(controls)).indexOf(focused);
+  const rows = accounts.map(a => {
+    const row = accountRow(poolView, provider, a);
+    if (open.has(a.name)) row.open = true;
+    return row;
+  });
+  container.replaceChildren(...rows);
+  rows.filter(row => row.open).forEach(row => row.dispatchEvent(new Event("toggle")));
+  if (position >= 0) container.querySelectorAll(controls)[position]?.focus({ preventScroll: true });
 }
 
 function eventLine(e) {
@@ -636,6 +755,22 @@ function renderDialog() {
   const box = $("dialog");
   box.hidden = !dialog;
   if (!dialog) return;
+  if (dialog.kind === "claude-add") {
+    if (dialog.rendered) return;
+    dialog.rendered = true;
+    $("dlg-title").textContent = "Add a Claude account";
+    const label = el("input", { placeholder: "Account label", "aria-label": "Account label", autocomplete: "off", maxlength: 128 });
+    const go = el("button", { class: "pri", type: "button", disabled: true, onclick: () => {
+      closeDialog();
+      claudeLogin(label.value.trim(), "add");
+    } }, "Sign in");
+    label.addEventListener("input", () => { go.disabled = !/^[a-z0-9][a-z0-9._+-]*$/i.test(label.value.trim()); });
+    label.addEventListener("keydown", e => { if (e.key === "Enter") go.click(); });
+    $("dlg-body").replaceChildren(el("p", {}, "Choose a label without spaces or an email address. Claude Code opens a browser on this machine and keeps this sign-in separate from your sessions."), label);
+    $("dlg-acts").replaceChildren(el("button", { type: "button", onclick: closeDialog }, "Cancel"), go);
+    label.focus();
+    return;
+  }
   if (dialog.kind === "remove") return renderRemove();
   if (dialog.kind === "codex-add") return renderCodexAdd();
   if (dialog.kind === "codex-signin") return renderCodexSignIn();
@@ -847,9 +982,13 @@ function renderRemove() {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && dialog && (dialog.kind === "remove" || dialog.kind === "codex-add" || dialog.kind === "codex-reset")) closeDialog();
+  if (e.key === "Escape" && dialog && (dialog.kind === "remove" || dialog.kind === "claude-add" || dialog.kind === "codex-add" || dialog.kind === "codex-reset")) closeDialog();
 });
 
+$("add-claude").addEventListener("click", () => {
+  dialog = { kind: "claude-add" };
+  renderDialog();
+});
 $("add").addEventListener("click", () => startSignIn(""));
 $("add-codex").addEventListener("click", () => openCodexAdd());
 setInterval(tick, 1000);

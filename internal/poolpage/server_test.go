@@ -393,6 +393,9 @@ func TestThePageViewShowsEachAccountsState(t *testing.T) {
 		"b/gemini": "spent", "b/non-google": "cooling",
 		"c/gemini": "needs_sign_in", "c/non-google": "needs_sign_in",
 	}
+	if agypool.QuotaReadable() {
+		want["a/non-google"] = "spent"
+	}
 	for key, state := range want {
 		if states[key] != state {
 			t.Fatalf("%s is %q, want %q (all %v)", key, states[key], state, states)
@@ -468,7 +471,7 @@ func TestTheT3FeedDecodesAsT3Reads(t *testing.T) {
 		if len(windows["a"]) != 0 || instances["a"] != "antigravity-a" || instances["b"] != nil {
 			t.Fatalf("a without quota reads: %v %v", windows["a"], instances)
 		}
-	} else if a := windows["a"]; len(a) != 4 || a[0]["usedPercent"] != 15.4 || a[0]["kind"] != "weekly" || a[1]["usedPercent"] != 4.7 || a[1]["kind"] != "session" || a[3]["usedPercent"] != float64(92) || a[0]["resetsAt"] == nil || instances["a"] != "antigravity-a" || instances["b"] != nil {
+	} else if a := windows["a"]; len(a) != 5 || a[4]["label"] != "Opus spent" || a[0]["usedPercent"] != 15.4 || a[0]["kind"] != "weekly" || a[1]["usedPercent"] != 4.7 || a[1]["kind"] != "session" || a[3]["usedPercent"] != float64(92) || a[0]["resetsAt"] == nil || instances["a"] != "antigravity-a" || instances["b"] != nil {
 		t.Fatalf("a: %v %v", windows["a"], instances)
 	}
 	if b := windows["b"]; len(b) != 2 || b[0]["label"] != "Gemini spent" || b[0]["usedPercent"] != float64(100) || b[1]["label"] != "Opus cooling" {

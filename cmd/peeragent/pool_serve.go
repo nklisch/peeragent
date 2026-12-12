@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/claudepool"
 	"github.com/nklisch/peeragent/internal/codexpool"
 	"github.com/nklisch/peeragent/internal/input"
 	"github.com/nklisch/peeragent/internal/jobs"
@@ -39,12 +40,17 @@ func poolServe(ctx context.Context, out io.Writer, store agypool.Store, pool *in
 		_, _ = cs.EnsureAdopted()
 		codexStore = &cs
 	}
+	claudeStore, err := claudepool.Open()
+	if err != nil {
+		return err
+	}
 	opts := poolpage.Options{
-		Store:      store,
-		CodexStore: codexStore,
-		OpenLink:   open,
-		Probe:      store.ProbeQuota,
-		PrimeProbe: store.ProbeQuotaFor,
+		ClaudeStore: &claudeStore,
+		Store:       store,
+		CodexStore:  codexStore,
+		OpenLink:    open,
+		Probe:       store.ProbeQuota,
+		PrimeProbe:  store.ProbeQuotaFor,
 		Prime: func(ctx context.Context, account, group string) error {
 			return store.RunPrimeJob(ctx, exe, account, group)
 		},

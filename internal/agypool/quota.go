@@ -39,7 +39,7 @@ var quotaLimits = struct {
 	probeEvery: 10 * time.Minute,
 	fresh:      10 * time.Minute,
 	low:        0.10,
-	lowWeekly:  0,
+	lowWeekly:  0.02,
 	ask:        3 * time.Second,
 	up:         8 * time.Second,
 	probe:      45 * time.Second,
