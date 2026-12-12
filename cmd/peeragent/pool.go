@@ -501,9 +501,12 @@ func shortDuration(d time.Duration) string {
 	days := d / (24 * time.Hour)
 	d -= days * 24 * time.Hour
 	if days > 0 {
-		return fmt.Sprintf("%dd%dh", days, d/time.Hour)
+		return fmt.Sprintf("%dd %dh", days, d/time.Hour)
 	}
-	return strings.TrimSuffix(d.String(), "0s")
+	if d >= time.Hour {
+		return fmt.Sprintf("%dh %dm", d/time.Hour, d%time.Hour/time.Minute)
+	}
+	return fmt.Sprintf("%dm", d/time.Minute)
 }
 
 func browserAvailable() bool {

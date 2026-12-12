@@ -49,30 +49,38 @@ function at(ms) {
 }
 
 function span(ms) {
-  let s = Math.max(0, Math.round(ms / 1000));
-  const d = Math.floor(s / 86400); s -= d * 86400;
-  const h = Math.floor(s / 3600); s -= h * 3600;
-  const m = Math.floor(s / 60); s -= m * 60;
-  if (d > 0) return d + "d " + h + "h";
-  if (h > 0) return h + "h " + m + "m";
-  if (m > 0) return m + "m " + s + "s";
-  return s + "s";
+  const minutes = Math.floor(ms / 60000);
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 24) return Math.floor(hours / 24) + "d " + hours % 24 + "h";
+  if (hours) return hours + "h " + minutes % 60 + "m";
+  return minutes + "m";
 }
 
 function countdown(ms) {
   const left = ms - now();
-  return left > 0 ? "in " + span(left) : "any moment";
+  if (left <= 0) return "any moment";
+  return left < 60000 ? "in <1m" : "in " + span(left);
+}
+
+function resetTime(iso) {
+  const ms = time(iso);
+  return el("span", { class: "reset-time" }, at(ms), " (", live(ms, countdown), ")");
 }
 
 function ago(ms) {
   const past = now() - ms;
   if (past < 60000) return "just now";
-  return span(past).replace(/ \d+s$/, "") + " ago";
+  return span(past) + " ago";
 }
 
 function live(ms, render) {
-  const node = el("span", { class: "live" });
-  node._render = () => { node.textContent = render(ms); };
+  const node = el("span");
+  return onTick(node, () => { node.textContent = render(ms); });
+}
+
+function onTick(node, update) {
+  node.classList.add("live");
+  node._render = update;
   node._render();
   return node;
 }
@@ -309,7 +317,7 @@ function groupRow(poolView, provider, account, g) {
   } else if (running) {
     when.push(running + " running");
   } else if (g.next_reset && !(g.quota && !g.quota.stale)) {
-    when.push("last told reset " + at(time(g.next_reset)));
+    when.push("last told reset ", resetTime(g.next_reset));
   }
   const spend = provider === "agy" && !g.quota ? ((poolView.spend || {})[account.name] || []).find((x) => x.group === g.group) : null;
   return el("div", { class: "row" },
@@ -352,7 +360,7 @@ function windowRow(poolView, account, w) {
   const tone = left <= (100 - stopPct) / 100 + 1e-9 ? "bad" : left < 0.3 ? "warn" : "ok";
   const text = [(WINDOW_NAMES[w.window] || w.window) + " " + pct + "% left"];
   if (w.reset_at) {
-    text.push(" · resets " + at(time(w.reset_at)) + " (", live(time(w.reset_at), countdown), ")");
+    text.push(" · resets ", resetTime(w.reset_at));
   } else {
     text.push(" · no reset reported");
   }
@@ -495,19 +503,27 @@ function modelStrip(provider, groups, windows, account) {
     if (!w) return el("span", { class: "point missing" }, label, " · ", STATE_WORDS[state]?.[0] || "unknown");
     const pct = percent(w);
     const limit = account.limits?.[w.window] ?? (w.window === "weekly" ? account.thresholds?.stop_weekly : account.thresholds?.stop_5h);
-    const title = [label, provider === "agy" && (WINDOW_NAMES[w.window] || w.window),
+    const reset = time(w.reset_at);
+    const title = () => [label, provider === "agy" && (WINDOW_NAMES[w.window] || w.window),
       pct + "% left", limit != null && "Limit at " + limit + "% used",
-      w.reset_at && "Resets " + at(time(w.reset_at)), w.stale && "stale"].filter(Boolean).join(" · ");
-    const meter = el("span", { class: "meter" },
-      el("progress", { max: 100, value: pct, "aria-label": title }));
+      reset && "Resets " + at(reset) + " (" + countdown(reset) + ")", w.stale && "stale"].filter(Boolean).join(" · ");
+    const progress = el("progress", { max: 100, value: pct });
+    const meter = el("span", { class: "meter" }, progress);
     if (limit != null) {
       const notch = el("i");
       notch.style.left = (100 - limit) + "%";
       meter.append(notch);
     }
-    return el("span", { class: "point" + (secondary ? " secondary" : "") + (w.stale ? " old" : ""), title },
+    const point = el("span", { class: "point" + (secondary ? " secondary" : "") + (w.stale ? " old" : "") },
       el("span", {}, label, w.stale ? " · stale" : ""),
       el("strong", { class: pct <= 100 - limit ? "at-limit" : "" }, pct + "%"), meter);
+    const update = () => {
+      point.title = title();
+      progress.setAttribute("aria-label", point.title);
+    };
+    if (reset) return onTick(point, update);
+    update();
+    return point;
   });
 }
 
@@ -536,7 +552,7 @@ function overview(pool, provider, a) {
     el("span", { class: "pill " + tone }, word),
     el("span", { class: "balance" }, modelStrip(provider, groups, windows, a)),
     el("span", { class: "extra" }, extra),
-    el("span", { class: "reset" }, tight?.reset_at ? reset + " resets " + at(time(tight.reset_at)) : "No reset reported"));
+    el("span", { class: "reset" }, tight?.reset_at ? [reset + " resets ", resetTime(tight.reset_at)] : "No reset reported"));
 }
 
 function accountRow(pool, provider, account) {

@@ -115,3 +115,17 @@ func TestPoolStatusAndPlanOutput(t *testing.T) {
 		t.Fatalf("poolPlan created pool.lock: %v", err)
 	}
 }
+
+func TestPoolResetCountdown(t *testing.T) {
+	now := time.Now()
+	for d, want := range map[time.Duration]string{
+		52*time.Hour + 12*time.Minute: "2d 4h",
+		3*time.Hour + 12*time.Minute:  "3h 12m",
+		9 * time.Minute:               "9m",
+	} {
+		at := now.Add(d)
+		if got := when(at, now); got != at.Local().Format("2006-01-02 15:04")+" (in "+want+")" {
+			t.Errorf("reset in %v: got %q, want date and %q", d, got, want)
+		}
+	}
+}
