@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.23.2
+
+- Claude Code can read subscription usage on a fresh gateway start while telemetry and automatic updates stay disabled.
+
 ## v0.23.0
 
 - An optional Linux Claude Code gateway streams turns across subscription accounts, honors provider resets and keeps Fable on a separate route. The accounts page shows model routes.

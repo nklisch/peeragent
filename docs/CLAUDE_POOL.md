@@ -126,7 +126,9 @@ action. Reauthenticate only the same subscription on its row.
 
 The gateway polls enabled accounts through Claude Code's `get_usage`
 control while idle and busy. The page shares the five-minute probe clock.
-The control sends no prompt. Replies can omit windows and reset times.
+The control sends no prompt. The CLI runs with telemetry, error reporting
+and automatic updates disabled. Its broader nonessential-traffic switch
+would also block usage reads. Replies can omit windows and reset times.
 A missing model window falls back to shared capacity. Partial Messages
 headers update only the reported windows. Readings over ten minutes old
 stop qualifying for automatic routing. The page displays the next
@@ -158,6 +160,11 @@ on a third account and Sonnet kept the second. A pinned turn retained its
 account. The reverse move removed the imported accounts. The rest of the
 package tests cover returning a renewed grant, interrupted moves, live
 listener refusal, invalid authorization, provider errors, holds, retries,
-disconnection and truncated streams. This rehearsal exercises the transport
-and disk formats. Actual subscriptions, the installed CLI's refresh behavior
-and live session reconnection remain checks for the approved switch.
+disconnection and truncated streams. A second rehearsal ran the installed
+Claude Code executable inside a private Linux network namespace with
+only loopback available. A fake HTTPS provider supplied usage, refresh
+and streamed Messages responses. Both a current and an expired synthetic
+login passed readiness. A fresh Claude Code process received streamed text
+through the gateway using the same settings keys. The reverse move returned
+the rotated grant. Service commands were simulated. Real subscriptions and
+live session reconnection remain checks for the approved switch.

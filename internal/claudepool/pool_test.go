@@ -33,12 +33,16 @@ func TestLoginAndProbeUseIsolatedClaudeCode(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PEERAGENT_CLAUDE_POOL_DIR", dir)
 	t.Setenv("ANTHROPIC_BASE_URL", "unused")
+	t.Setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
 	t.Setenv("PATH", dir)
 	script := `#!/bin/sh
 set -eu
 # macOS may resolve the temporary directory through /private.
 test "$CLAUDE_CONFIG_DIR" -ef .
 test -z "${ANTHROPIC_BASE_URL-}"
+test -z "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC-}"
+test "$DISABLE_TELEMETRY" = 1 && test "$DISABLE_ERROR_REPORTING" = 1
+test "$DISABLE_AUTOUPDATER" = 1
 case "$*" in
  "auth login --claudeai") exit 0;;
  *stream-json*) read -r line
