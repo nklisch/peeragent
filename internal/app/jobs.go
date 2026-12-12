@@ -444,13 +444,14 @@ func keepRemovedJobResult(job jobs.Job, res result.Result) error {
 // both outside the worktree, and says what it could not write.
 func keepTerminalResult(res result.Result, encoded []byte) []string {
 	var warnings []string
+	// The terminal index entry tells waiters they can collect the report.
+	if err := jobs.ArchiveResult(res.Metadata.JobID, encoded); err != nil {
+		warnings = append(warnings, "archive terminal result: "+err.Error())
+	}
 	if _, err := jobs.WriteIndexedJob(indexedEntryFromResult(res)); err != nil {
 		warnings = append(warnings, "index terminal metadata: "+err.Error())
 	} else if err := jobs.PruneJobIndex(); err != nil {
 		warnings = append(warnings, "prune job index: "+err.Error())
-	}
-	if err := jobs.ArchiveResult(res.Metadata.JobID, encoded); err != nil {
-		warnings = append(warnings, "archive terminal result: "+err.Error())
 	}
 	return warnings
 }
@@ -548,7 +549,18 @@ func readArchivedJobResult(req JobRequest) (result.Result, bool, error) {
 		return result.Result{}, false, fmt.Errorf("read archived job %q result: %w", req.JobID, err)
 	}
 	if len(content) == 0 {
-		return readIndexedJobResult(req)
+		indexed, found, err := readIndexedJobResult(req)
+		if err != nil || !found || !isTerminalResultStatus(indexed.Status) {
+			return indexed, found, err
+		}
+		// Completion may have landed between the archive and index reads.
+		content, err = jobs.ReadArchivedResult(req.JobID)
+		if err != nil {
+			return result.Result{}, false, fmt.Errorf("recheck archived job %q result: %w", req.JobID, err)
+		}
+		if len(content) == 0 {
+			return indexed, true, nil
+		}
 	}
 	var res result.Result
 	if err := json.Unmarshal(content, &res); err != nil {

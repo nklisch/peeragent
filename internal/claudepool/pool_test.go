@@ -36,7 +36,8 @@ func TestLoginAndProbeUseIsolatedClaudeCode(t *testing.T) {
 	t.Setenv("PATH", dir)
 	script := `#!/bin/sh
 set -eu
-test "$CLAUDE_CONFIG_DIR" = "$PWD"
+# macOS may resolve the temporary directory through /private.
+test "$CLAUDE_CONFIG_DIR" -ef .
 test -z "${ANTHROPIC_BASE_URL-}"
 case "$*" in
  "auth login --claudeai") exit 0;;

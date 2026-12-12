@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.22.1
+
+- Waiting for a job after its worktree disappears preserves its final report when the job finishes during the lookup.
+
 ## v0.22.0
 
 - The accounts page opens with the latest snapshot and shows model usage directly on each provider’s row. Antigravity puts Neon and Carbon first.
