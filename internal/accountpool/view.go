@@ -236,7 +236,6 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 				}
 			}
 		}
-		var waiting []Account
 		for j, account := range cfg.Accounts {
 			if !account.Enabled || !account.Automatic {
 				continue
@@ -246,20 +245,15 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 				summary.Ready++
 			case "spent":
 				summary.Spent++
-				waiting = append(waiting, account)
 			case "waiting":
 				summary.Waiting++
-				waiting = append(waiting, account)
 			case "cooling":
 				summary.Cooling++
-				waiting = append(waiting, account)
 			default:
 				summary.SignIn++
 			}
 		}
-		if summary.Ready == 0 && len(waiting) > 0 {
-			summary.FirstBack, _ = FirstBack(spec, cfg, st, waiting, group, now, true)
-		}
+		summary.FirstBack, _ = FirstBack(spec, cfg, st, group, now)
 		if status.QuotaReadable {
 			if next := plans[group].NextPrime; next != nil {
 				np := &NextPrimeStatus{

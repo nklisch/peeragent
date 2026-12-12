@@ -20,10 +20,11 @@ type Account struct {
 }
 
 type View struct {
-	Gateway  bool              `json:"gateway"`
-	Accounts []Account         `json:"accounts"`
-	Routes   map[string]string `json:"routes"`
-	Served   map[string]string `json:"served,omitempty"`
+	FirstBack map[string]time.Time `json:"first_back,omitempty"`
+	Gateway   bool                 `json:"gateway"`
+	Accounts  []Account            `json:"accounts"`
+	Routes    map[string]string    `json:"routes"`
+	Served    map[string]string    `json:"served,omitempty"`
 }
 
 // blockedUntil returns the last applicable deadline on this account.
@@ -199,6 +200,22 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 			preferred = current
 		}
 		v.Routes[key] = v.Choose(key, preferred, "")
+	}
+	v.FirstBack = make(map[string]time.Time)
+	for family := range v.Routes {
+		var result accountpool.PoolReturn
+		for _, a := range v.Accounts {
+			if !a.Enabled || !a.Automatic || a.SignIn != "signed_in" {
+				continue
+			}
+			until := a.blockedUntil(family, false)
+			if until.After(now) || a.available(family, false) {
+				result.Include(a.Name, until, now)
+			}
+		}
+		if result.Account != "" {
+			v.FirstBack[family] = result.At
+		}
 	}
 	return v
 }

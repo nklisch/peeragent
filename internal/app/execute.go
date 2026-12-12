@@ -137,9 +137,13 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 	if execResult.UsageLimited {
 		status = result.StatusUsageLimited
 		summary = result.UsageLimitSummary(execResult.FailureMessage)
-		if execResult.UsageResetsIn > 0 {
-			// Rounded up: a caller waking at the second named finds the hold gone.
-			at := time.Now().UTC().Add(execResult.UsageResetsIn + time.Second - 1).Truncate(time.Second)
+		at := execResult.UsageResetsAt.UTC()
+		if at.IsZero() && execResult.UsageResetsIn > 0 {
+			at = time.Now().UTC().Add(execResult.UsageResetsIn)
+		}
+		if !at.IsZero() {
+			// Round once, without adding execution or handoff latency.
+			at = at.Add(time.Second - 1).Truncate(time.Second)
 			usageResetsAt = &at
 			summary += "; resets at " + at.Format(time.RFC3339)
 		}

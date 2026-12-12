@@ -228,7 +228,7 @@ func TestAPinnedAccountWithoutRoomStopsWithoutASubstitute(t *testing.T) {
 	cfg := three()
 	st, _ := Observe(State{}, "b", neon, quota(neon, t0.Add(time.Hour)), "", t0)
 	d := Choose(cfg, st, Request{Model: neon, Only: "b"}, t0)
-	if d.Refusal == nil || d.Refusal.Kind != gemini.KindQuota || d.Refusal.Scope != gemini.ScopeAccount || !d.Refusal.ResetsAt.Equal(t0.Add(time.Hour)) {
+	if d.Refusal == nil || d.Refusal.Kind != gemini.KindQuota || d.Refusal.Scope != gemini.ScopeAccount || !d.Refusal.ResetsAt.Equal(t0) {
 		t.Fatalf("pinned and held: %+v %+v", d, d.Refusal)
 	}
 	// Control: unpinned, the job goes elsewhere.

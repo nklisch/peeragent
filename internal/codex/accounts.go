@@ -64,6 +64,7 @@ func execAccountsWith(
 			return run.finish(Result{ExitCode: 1, FailureMessage: "account pool: " + err.Error()}), err
 		}
 		if refusal != nil {
+			executil.RecordPoolReturn(run.records, refusal.ResetsAt)
 			if run.held {
 				refusal.Message = fmt.Sprintf("session %s lives on account %s, and this job does not have the task it began with, "+
 					"so it was not continued in a fresh conversation on another account: %s. Resume it once %s has room, or start a new job with the whole task",
@@ -71,6 +72,7 @@ func execAccountsWith(
 			}
 			return run.refused(*refusal), nil
 		}
+		executil.RecordPoolReturn(run.records, time.Time{})
 		run.account = account.Name
 		res, moveOn, err := run.attempt(ctx, pool, account)
 		if err != nil || !moveOn {
@@ -155,7 +157,6 @@ func (r *pooledRun) attempt(ctx context.Context, pool Accounts, account accountp
 		Outcome:      string(outcome.Kind),
 		Message:      outcome.Message,
 		BeforeWork:   beforeWork,
-		ResetsAt:     outcome.ResetsAt,
 		StartedAt:    started,
 		FinishedAt:   now,
 	})
@@ -239,9 +240,7 @@ func (r *pooledRun) refused(refusal accountpool.Refusal) Result {
 	switch refusal.Kind {
 	case accountpool.KindQuota:
 		res.UsageLimited = true
-		if !refusal.ResetsAt.IsZero() {
-			res.UsageResetsIn = max(time.Until(refusal.ResetsAt), time.Second)
-		}
+		res.UsageResetsAt = refusal.ResetsAt
 	case accountpool.KindSignIn, accountpool.KindVerification:
 		res.AuthRequired = true
 	case accountpool.KindBusy:

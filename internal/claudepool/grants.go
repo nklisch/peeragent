@@ -122,17 +122,3 @@ func (v View) pin(g grant, agent string) (string, bool) {
 	}
 	return "", false
 }
-
-func (v View) retryAt(family, pin string) time.Time {
-	var soon time.Time
-	for _, a := range v.Accounts {
-		if !a.Enabled || a.SignIn != "signed_in" || pin != "" && a.Name != pin || pin == "" && !a.Automatic {
-			continue
-		}
-		t := a.blockedUntil(family, pin != "")
-		if !t.IsZero() && (soon.IsZero() || t.Before(soon)) {
-			soon = t
-		}
-	}
-	return soon
-}

@@ -874,7 +874,7 @@ function eventLine(e) {
     case "tested": return [who(e.account), " tested", e.text ? ": " + e.text : ""];
     case "needs_sign_in": return [who(e.account), " needs sign-in", e.text ? ": " + e.text : ""];
     case "needs_verification": return [who(e.account), " needs verifying with Google"];
-    case "held": return [who(e.account), " ", g, " spent", until ? " until " + until : "", job];
+    case "held": return [who(e.account), " ", g, " spent", until ? "; pool resumes " + until : "", job];
     case "cooling": return [who(e.account), " cooling", until ? " until " + until : "", e.text ? ": " + e.text : ""];
     case "active": return [g, " jobs now go to ", who(e.account), e.from ? [" (was ", who(e.from), ")"] : ""];
     case "handed_off": return ["job ", e.job || "", " moved from ", who(e.from), " to ", who(e.account)];

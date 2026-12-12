@@ -276,8 +276,8 @@ func problem(w http.ResponseWriter, status int, until time.Time) {
 	case 529:
 		kind = "overloaded_error"
 	}
-	if until.After(time.Now()) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(time.Until(until).Seconds()))))
+	if !until.IsZero() {
+		w.Header().Set("Retry-After", strconv.Itoa(max(0, int(math.Ceil(time.Until(until).Seconds())))))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -332,7 +332,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			problem(w, 403, time.Time{})
 			return
 		}
-		retry := v.retryAt(key.family, pin)
+		retry := v.FirstBack[key.family]
 		for i, a := range v.Accounts {
 			if tried[a.Name] {
 				v.Accounts[i].Enabled = false
@@ -346,7 +346,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			if last == 0 {
 				last = 503
-				if !retry.IsZero() {
+				if retry.After(now) || pin != "" && !retry.IsZero() {
 					last = 429
 				}
 			}

@@ -164,7 +164,7 @@ func TestAnEmptyReadingHoldsUntilItsResetWhileFresh(t *testing.T) {
 	if d := Choose(cfg, st, Request{Model: neon}, t0.Add(time.Minute)); d.Account != "b" {
 		t.Fatalf("took %+v, want b while a reads empty", d)
 	}
-	if d := Choose(cfg, st, Request{Model: neon, Only: "a"}, t0.Add(time.Minute)); d.Refusal == nil || d.Refusal.Kind != gemini.KindQuota || !d.Refusal.ResetsAt.Equal(reset) {
+	if d := Choose(cfg, st, Request{Model: neon, Only: "a"}, t0.Add(time.Minute)); d.Refusal == nil || d.Refusal.Kind != gemini.KindQuota || !d.Refusal.ResetsAt.Equal(t0.Add(time.Minute)) {
 		t.Fatalf("pinned to an empty account: %+v", d)
 	}
 	// Stale, it holds nothing: a is a candidate again, first by priority.

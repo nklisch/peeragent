@@ -276,7 +276,11 @@ func TestFableOnlyHoldAndExhaustion(t *testing.T) {
 		t.Fatal("wrong recovery time", delay)
 	}
 	turn(t, s.URL, "opus", "local-test", "", 200)
-	if f.view(t).Routes["fable"] != "" {
+	v := f.view(t)
+	if v.FirstBack["fable"].Sub(time.Now()) < 19*time.Minute || v.FirstBack["opus"].IsZero() || v.FirstBack["opus"].After(time.Now()) {
+		t.Fatal("family-specific pool returns disagree with gateway retry")
+	}
+	if v.Routes["fable"] != "" {
 		t.Fatal("held Fable still available")
 	}
 }

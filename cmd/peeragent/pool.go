@@ -420,8 +420,10 @@ func renderPoolStatus(out io.Writer, spec *accountpool.Spec, root string, snapsh
 		if group.Active != "" {
 			line += "; active " + group.Active
 		}
-		if !group.FirstBack.IsZero() {
-			line += "; first back " + when(group.FirstBack, status.Now)
+		if group.FirstBack.Equal(status.Now) {
+			line += "; first back now"
+		} else if !group.FirstBack.IsZero() {
+			line += "; first back " + accountpool.CeilSecond(group.FirstBack).Format(time.RFC3339)
 		}
 		if np := group.NextPrime; np != nil {
 			switch {
@@ -774,6 +776,8 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 	for _, key := range []string{"claude", "fable", "opus", "sonnet", "haiku"} {
 		if name := v.Routes[key]; name != "" {
 			fmt.Fprintf(out, "%s → %s\n", key, name)
+		} else if at := v.FirstBack[key]; !at.IsZero() {
+			fmt.Fprintf(out, "%s first back %s\n", key, accountpool.CeilSecond(at).Format(time.RFC3339))
 		}
 	}
 	return nil

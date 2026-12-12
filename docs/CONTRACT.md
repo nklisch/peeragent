@@ -333,7 +333,10 @@ may ignore them.` followed by the `peeragent --resume-unread <job-id>` command.
   enabled automatic account is spent for the model's quota group, and
   `metadata.usage_resets_at` is then the earliest time any of them takes it
   again (the later of its hold and its cooldown). A job pinned with `--account`
-  ends with `usage_scope: "account"` and that account's return.
+  ends with `usage_scope: "account"`. Its reset time still describes the
+  provider's automatic pool for that group. A ready replacement means now,
+  even if the pin prevents switching. An attempt's `resets_at` uses the
+  same rule. Individual account holds remain in effect for routing.
 - `output_limit`: Codex stopped at `max_output_tokens`; terminal unless the shared
   retry budget permits its one immediate continuation. Session and resume command
   are reported as described below.

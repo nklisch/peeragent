@@ -17,6 +17,24 @@ type AccountAttempt struct {
 	FinishedAt   time.Time `json:"finished_at"`
 }
 
+// RecordPoolReturn fills a quota attempt from the next placement decision.
+// A successful handoff means the pool had room at the end of the attempt.
+// The provider's own retry message can name a much later account deadline.
+func RecordPoolReturn(attempts []AccountAttempt, at time.Time) {
+	if len(attempts) == 0 {
+		return
+	}
+	last := &attempts[len(attempts)-1]
+	if last.Outcome != "quota" {
+		return
+	}
+	last.Message = "account reached its usage limit"
+	if at.IsZero() {
+		at = last.FinishedAt
+	}
+	last.ResetsAt = at
+}
+
 // JobID returns the job's id, when ctx belongs to a job.
 func JobID(ctx context.Context) string {
 	job, _ := ctx.Value(jobContextKey{}).(jobContext)

@@ -194,16 +194,24 @@ func refusal(spec *Spec, cfg Config, st State, accounts []Account, group string,
 		signIn, spent = append(signIn, spent...), nil
 	}
 	if len(signIn) == 0 && len(rest) == 0 {
-		at, first := FirstBack(spec, cfg, st, spent, group, now, !pinned)
-		message := fmt.Sprintf("every account in the pool is spent for %s; the first back is %s at %s", spec.groupLabel(group), first, CeilSecond(at).Format(time.RFC3339))
+		at, first := FirstBack(spec, cfg, st, group, now)
+		message := fmt.Sprintf("every account in the pool is spent for %s", spec.groupLabel(group))
 		if pinned {
-			message = fmt.Sprintf("account %s is spent for %s until %s", first, spec.groupLabel(group), CeilSecond(at).Format(time.RFC3339))
+			message = fmt.Sprintf("account %s is spent for %s", accounts[0].Name, spec.groupLabel(group))
 		}
-		firstAcc, _ := cfg.Find(first)
-		if stop := st.Account(first).HoldReasonFor(spec, firstAcc, group, now, applyLimits); stop != "" {
-			message += " (" + stop + ")"
-		} else if !pinned && !SlotHoldUntil(spec, cfg, st, group, first, now).IsZero() {
-			message += " (waiting for its slot until " + CeilSecond(at).Format(time.RFC3339) + ")"
+		if at.After(now) {
+			message += fmt.Sprintf("; the first back is %s at %s", first, CeilSecond(at).Format(time.RFC3339))
+			if !pinned && !SlotHoldUntil(spec, cfg, st, group, first, now).IsZero() {
+				message += " (waiting for its slot)"
+			}
+		} else if first != "" {
+			message += fmt.Sprintf("; the pool can resume now on %s", first)
+		}
+		if a, ok := cfg.Find(first); ok && at.After(now) {
+			state := st.Account(first)
+			if !state.Groups[group].HeldUntil.After(now) && state.LowForAccount(spec, a, group, now) {
+				message += " (" + state.HoldReasonFor(spec, a, group, now, true) + ")"
+			}
 		}
 		return &Refusal{Kind: KindQuota, Message: message, ResetsAt: at, Scope: scope}
 	}
@@ -243,43 +251,55 @@ func refusal(spec *Spec, cfg Config, st State, accounts []Account, group string,
 	return &Refusal{Kind: KindBusy, Message: message, ResetsAt: until, Scope: scope}
 }
 
-// FirstBack is the earliest time an account takes the group again.
-func FirstBack(spec *Spec, cfg Config, st State, accounts []Account, group string, now time.Time, countSlots bool) (time.Time, string) {
+// PoolReturn combines the independent accounts for one provider and group.
+// A zero deadline means ready now. An empty result means no eligible account.
+type PoolReturn struct {
+	At      time.Time
+	Account string
+}
+
+func (r *PoolReturn) Include(name string, until, now time.Time) {
+	if until.Before(now) {
+		until = now
+	}
+	if r.Account == "" || until.Before(r.At) {
+		r.At, r.Account = until.UTC(), name
+	}
+}
+
+// FirstBack reports when automatic placement can resume, even if a particular
+// session is pinned or has already tried an otherwise available account.
+func FirstBack(spec *Spec, cfg Config, st State, group string, now time.Time) (time.Time, string) {
 	var plan SlotPlan
-	if countSlots && !spec.SoftSlots && spec.quotaReadable() {
+	if !spec.SoftSlots && spec.quotaReadable() {
 		plan = PlanGroup(spec, cfg, st, group, now)
 	}
-	var at time.Time
-	var first string
-	for _, wantSignedIn := range []bool{true, false} {
-		for _, account := range accounts {
-			state := st.Account(account.Name)
-			if wantSignedIn && state.SignInBlocked() {
-				continue
+	var result PoolReturn
+	for _, account := range cfg.Accounts {
+		state := st.Account(account.Name)
+		if !account.Enabled || !account.Automatic || state.SignInBlocked() {
+			continue
+		}
+		back := state.HoldUntilFor(spec, account, group, now, true)
+		if _, marked := state.PlannedCredit(account, now); marked && state.LowForAccount(spec, account, group, now) {
+			back = now
+		}
+		if !spec.SoftSlots {
+			if slot := SlotHoldUntil(spec, cfg, st, group, account.Name, now); slot.After(back) {
+				back = slot
 			}
-			back := state.HoldUntilFor(spec, account, group, now, countSlots)
-			if countSlots && !spec.SoftSlots {
-				if slot := SlotHoldUntil(spec, cfg, st, group, account.Name, now); slot.After(back) {
-					back = slot
+			if _, weekEnd, running := state.WeeklyStart(spec, group, now); running && !back.Before(weekEnd) {
+				if s, ok := plan.SlotFor(account.Name); ok && s.NextSlot.After(back) {
+					back = s.NextSlot
 				}
-				if _, weekEnd, running := state.WeeklyStart(spec, group, now); running && !back.IsZero() && !back.Before(weekEnd) {
-					if s, ok := plan.SlotFor(account.Name); ok && s.NextSlot.After(back) {
-						back = s.NextSlot
-					}
-				}
-			}
-			if state.CooldownUntil.After(back) {
-				back = state.CooldownUntil
-			}
-			if first == "" || back.Before(at) {
-				at, first = back, account.Name
 			}
 		}
-		if first != "" {
-			break
+		if state.CooldownUntil.After(back) {
+			back = state.CooldownUntil
 		}
+		result.Include(account.Name, back, now)
 	}
-	return at.UTC(), first
+	return result.At, result.Account
 }
 
 func names(accounts []Account) string {

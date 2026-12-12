@@ -184,6 +184,12 @@ func (p JobPort) Record(ctx context.Context, account, model string, outcome Outc
 		}
 		var events []Event
 		*st, events = Observe(p.Store.Spec, *st, account, model, outcome, executil.JobID(ctx), now)
+		for i, e := range events {
+			if e.Kind == EventHeld {
+				events[i].Until, _ = FirstBack(p.Store.Spec, *cfg, *st, e.Group, now)
+				events[i].Text = "account reached its limit"
+			}
+		}
 		return events, nil
 	})
 }

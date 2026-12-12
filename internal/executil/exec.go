@@ -22,6 +22,8 @@ type Result struct {
 	// UsageResetsIn is how long until a usage limit resets, when the target
 	// said; zero when unknown.
 	UsageResetsIn time.Duration
+	// UsageResetsAt preserves the absolute deadline supplied by a pool.
+	UsageResetsAt time.Time
 	ExitCode      int
 	Stdout        string
 	Stderr        string

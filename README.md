@@ -316,7 +316,9 @@ subscription, `low|medium|high`). Peeragent passes the normalized model and
 effort to `agy`; other Gemini models are rejected. When Antigravity answers with
 its quota stop ("Individual quota reached ... Resets in 131h5m8s"), the job ends
 `usage_limited` and `metadata.usage_resets_at` carries the reset time, unless an
-account pool (below) has another account with room. Z.AI accepts only `--model glm-5.2`;
+account pool (below) has another account with room. For pooled jobs the reset
+time always describes the provider's quota group. A pinned job can stop while
+the pool reports that another account can take work immediately. Z.AI accepts only `--model glm-5.2`;
 peeragent intentionally does not surface the other Z.AI models that Pi may
 list.
 

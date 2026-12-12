@@ -112,7 +112,7 @@ func TestAnEmptyWeekHoldsUntilItsReset(t *testing.T) {
 			}
 			if tc.weekly == 0 {
 				d := Choose(two(), st, Request{Model: neon, Only: "a"}, t0.Add(time.Minute))
-				if d.Refusal == nil || !d.Refusal.ResetsAt.Equal(t0.Add(2*day)) {
+				if d.Refusal == nil || !d.Refusal.ResetsAt.Equal(t0.Add(time.Minute)) {
 					t.Fatalf("pinned to a: %+v", d)
 				}
 			}

@@ -166,9 +166,9 @@ func TestEverySpentAccountStopsTheJobWithTheFirstReturn(t *testing.T) {
 	if seen := starts(t, record); len(seen) != 0 {
 		t.Fatalf("agy started: %+v", seen)
 	}
-	// Control: pinned to a spent account, the scope is that account and its own return.
+	// Control: pinned to a spent account, the scope is that account but the deadline still belongs to the group.
 	pinned := geminiJob(t, cwd, "--account", "a", "work")
-	if pinned.Status != result.StatusUsageLimited || pinned.Metadata.UsageScope != "account" || pinned.Metadata.UsageResetsAt == nil || pinned.Metadata.UsageResetsAt.Sub(time.Now().Add(2*time.Hour)).Abs() > time.Minute {
+	if pinned.Status != result.StatusUsageLimited || pinned.Metadata.UsageScope != "account" || pinned.Metadata.UsageResetsAt == nil || !pinned.Metadata.UsageResetsAt.Equal(*at) {
 		t.Fatalf("pinned: status=%s scope=%q resets=%v", pinned.Status, pinned.Metadata.UsageScope, pinned.Metadata.UsageResetsAt)
 	}
 	var status agypool.Status

@@ -131,8 +131,9 @@ only when every account is spent for that model (`metadata.usage_scope:
 "pool"`, `usage_resets_at` the first account's return). `--account NAME` pins
 a job to one account (`usage_scope: "account"` when it has no room). A
 `--resume` whose session's account is spent, and whose first task peeragent no
-longer has, also ends `usage_scope: "account"`: resume it after
-`usage_resets_at`, or start a new job with the whole task.
+longer has, also ends `usage_scope: "account"`. Even for a pin, `usage_resets_at`
+reports when the pool can take that model. Check the account before resuming
+a pinned session, or start a new job with the whole task.
 
 No other Gemini models are accepted. `agy` runs as its ACP server (`agy acp`,
 1.5.15 or later) with the prompt over stdin, so session IDs and live progress

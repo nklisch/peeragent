@@ -163,7 +163,7 @@ func TestFreshWeekStartsWhenOnlyStartedAccountIsSpent(t *testing.T) {
 	}
 	now = time.Now().UTC()
 	status, err = s.Snapshot(now)
-	if err != nil || status.Groups[0].Waiting != 0 || status.Groups[0].Ready != 1 || !status.Groups[0].FirstBack.IsZero() {
+	if err != nil || status.Groups[0].Waiting != 0 || status.Groups[0].Ready != 1 || !status.Groups[0].FirstBack.Equal(status.Now) {
 		t.Fatal("status still waiting", err)
 	}
 	cfg, st, err := s.Load()

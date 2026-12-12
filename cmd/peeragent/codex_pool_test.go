@@ -53,8 +53,8 @@ func fakeCodexPoolMain() {
 		accountName := filepath.Base(home)
 		fmt.Printf(`{"type":"thread.started","thread_id":"codex-sess-%s"}`+"\n", accountName)
 		if os.Getenv("PEERAGENT_FAKE_LIMIT_ACCOUNT") == accountName {
-			fmt.Println(`{"type":"error","message":"You've hit your usage limit. Try again in 2 hours."}`)
-			fmt.Println(`{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again in 2 hours."}}`)
+			fmt.Println(`{"type":"error","message":"You've hit your usage limit. Try again in 5 hours."}`)
+			fmt.Println(`{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again in 5 hours."}}`)
 			os.Exit(1)
 		}
 		fmt.Printf(`{"type":"item.completed","item":{"type":"agent_message","text":"completed on %s"}}`+"\n", accountName)
@@ -211,6 +211,12 @@ func TestCodexPoolAddStatusAndHandOn(t *testing.T) {
 	if len(res.Metadata.Attempts) != 2 || res.Metadata.Attempts[0].Account != "a" || res.Metadata.Attempts[0].Outcome != "quota" || res.Metadata.Attempts[1].Account != "b" || res.Metadata.Attempts[1].Outcome != "success" {
 		t.Fatalf("attempts = %+v", res.Metadata.Attempts)
 	}
+	if !res.Metadata.Attempts[0].ResetsAt.Equal(res.Metadata.Attempts[0].FinishedAt) {
+		t.Fatal("five-hour account limit delayed a ready pool")
+	}
+	if err := json.Unmarshal([]byte(codexPoolCLI(t, "status", "--json")), &status); err != nil || !status.Groups[0].FirstBack.Equal(status.Now) {
+		t.Fatal("pool should report immediate placement", err)
+	}
 	if strings.Contains(res.Metadata.Account, "@") || strings.Contains(res.Metadata.Account, "/") {
 		t.Fatalf("metadata.account leaked non-pool identifier: %q", res.Metadata.Account)
 	}
@@ -266,4 +272,31 @@ func TestCodexPoolRefreshOneAndAll(t *testing.T) {
 	if got := codexPoolCLI(t, "refresh"); !strings.Contains(got, "Refreshed a") || !strings.Contains(got, "Refreshed b") {
 		t.Fatal("refresh did not visit both accounts")
 	}
+}
+
+func TestCodexPoolPinnedStopReportsImmediatePoolReturn(t *testing.T) {
+	cwd, _, store := codexPoolEnv(t)
+	codexPoolCLI(t, "add", "a")
+	codexPoolCLI(t, "add", "b")
+	t.Setenv("PEERAGENT_FAKE_LIMIT_ACCOUNT", "a")
+	before := time.Now()
+	launched := cliResult(t, cwd, "--async", "--agent", "codex", "--model", "luna", "--account", "a", "do work")
+	res := cliResult(t, cwd, "--wait", launched.Metadata.JobID)
+	at := res.Metadata.UsageResetsAt
+	if res.Status != result.StatusUsageLimited || at == nil || at.Before(before) || at.After(time.Now().Add(time.Second)) || !strings.Contains(res.Summary, "pool can resume now on b") || !strings.Contains(res.Summary, "resets at "+at.Format(time.RFC3339)) {
+		t.Fatalf("expected a pinned stop with immediate pool return, got %s, %v", res.Status, at)
+	}
+	if len(res.Metadata.Attempts) != 1 || res.Metadata.Attempts[0].ResetsAt.After(*at) {
+		t.Fatal("attempt reported the account deadline")
+	}
+	events, err := store.RecentEvents(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Kind == codexpool.EventHeld && e.Account == "a" && e.Until.Equal(e.At) {
+			return
+		}
+	}
+	t.Fatal("missing immediate pool return on hold")
 }
