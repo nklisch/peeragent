@@ -501,12 +501,9 @@ which would take precedence over the account's sign-in.
 The pool lives in `<user config dir>/peeragent/agy-pool/`
 (`PEERAGENT_AGY_POOL_DIR` overrides it): `pool.json` (accounts: name,
 priority, enabled, automatic, and the Google account's email agy reported),
-`state.json`, `quota.json` (what agy reported of each account's limits, kept
-apart so an older peeragent rewriting `state.json` cannot drop it), `prime.json`
-(priming execution records, kept in their own file that no older peeragent
-rewrites), `quota-history.jsonl` (every reading of both windows appended beside
-`quota.json`, bounded in size), `events.jsonl` (the last 500
-events), `pool.lock` and `accounts/<name>/`. Folders are 0700 and files 0600.
+`state.json`, `prime.json` (priming records), `pool.sqlite` (current quota,
+seven days of detailed history, then hourly samples per account and group,
+and the last 500 events), `pool.lock` and `accounts/<name>/`. Folders are 0700 and files 0600.
 With no account in it, every Gemini job runs on agy's default sign-in, and so
 does a resumed session with no pool account in its job history.
 
@@ -553,7 +550,7 @@ does a resumed session with no pool account in its job history.
   `read_at`, `source` `job` or `probe`, `stale`, `low`), and the jobs running
   on it. `quota_readable` is false, with `quota_note` saying why, on a host
   that reads no quota (anything but Linux).
-- `plan [--json] [--compare]` reads `pool.json`, `state.json`, `quota.json` and
+- `plan [--json] [--compare]` reads `pool.json`, `state.json`, `pool.sqlite` and
   `prime.json` strictly read-only (without opening `pool.lock` or priming
   anything) and prints each quota group's staggered weekly slots and holds
   (`--compare` also prints the hold-minimising grid beside the simulated rule).
@@ -569,7 +566,7 @@ does a resumed session with no pool account in its job history.
   carries a credential or a credential's path. `GET /api/pool` is `status
   --json` with the last 40 events (newest first), the sign-ins in flight and
   each account's token spend per quota group (`spend`); the page polls it
-  every 5 seconds while visible, and each poll starts a quota probe of every
+  every two seconds while visible, and each poll starts a quota probe of every
   enabled, signed-in account with no job running that is due one. The page
   shows each group's share left with a bar, its reset and the reading's age,
   and the token spend only for a group with no reading. Spend is read offline from the account's own

@@ -538,3 +538,36 @@ func TestTheT3FeedSendsOnlyReadingsThatCount(t *testing.T) {
 		})
 	}
 }
+
+func TestCachedPageTracksExternalUpdates(t *testing.T) {
+	p := newPage(t, fakeagy.Script{}, "a")
+	s := p.server
+	if err := s.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.store.SetEnabled("a", false); err != nil {
+		t.Fatal(err)
+	}
+	if !p.view().Accounts[0].Enabled {
+		t.Fatal("request bypassed memory snapshot")
+	}
+	if err := s.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	v := p.view()
+	if v.Accounts[0].Enabled || len(v.Events) == 0 || v.Events[0].Kind != agypool.EventDisabled {
+		t.Fatal("external event missing")
+	}
+	mixedPool(t, p.store, time.Now().UTC())
+	if err := s.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range p.view().Accounts {
+		for _, g := range a.Groups {
+			if g.Quota != nil {
+				return
+			}
+		}
+	}
+	t.Fatal("external readings missing")
+}

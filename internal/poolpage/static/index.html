@@ -9,13 +9,14 @@
 <script src="/app.js" defer></script>
 </head>
 <body>
+<template id="initial">{{INITIAL}}</template>
 <main>
 <header>
   <h1>Accounts</h1><span class="host">peeragent · {{HOST}}</span>
   <span class="sp"></span>
   <span id="stale" class="stale" hidden>Cannot reach the server</span>
   <details class="help"><summary>How limits work</summary>
-    <p>Each row shows the window with the least left. Open it for usage history and controls.</p>
+    <p>Bars show the percentage left. The tick marks the limit. Antigravity shows the tightest window for each group and the Gemini reset when available. Open it for usage history and controls.</p>
     <p>Limit is the percentage used before automatic jobs move on. For example, 90% leaves 10% unused. Changes save immediately. Running jobs can finish. A job pinned with --account can pass this limit while the provider has room.</p>
     <p>The defaults are 90% for five hours and 98% weekly. Codex and Antigravity prefer the earliest weekly reset and stagger weekly starts. Claude choices are previews only.</p>
   </details>
@@ -23,6 +24,7 @@
 <div id="note" class="note" role="status" hidden></div>
 <section id="codex-section" class="pool-section" hidden>
     <div class="section-head">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h8M5 5v14h8M10 9l4 3-4 3M18 5h1v14h-1"/></svg>
       <h2>Codex</h2>
       <span class="sp"></span>
       <button id="add-codex" type="button" aria-label="Add Codex account">+ Add</button>
@@ -36,6 +38,7 @@
 
   <section id="claude-section" class="pool-section" hidden>
     <div class="section-head">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19C4 15 3 12 3 7c5 0 9 4 9 12Zm0 0c8-4 9-7 9-12-5 0-9 4-9 12Zm0-10V4"/></svg>
       <h2>Claude</h2><span class="section-sub">Routing preview</span>
       <span class="sp"></span>
       <button id="add-claude" type="button" aria-label="Add Claude account">+ Add</button>
@@ -44,6 +47,7 @@
   </section>
   <section id="agy-section" class="pool-section">
     <div class="section-head">
+      <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16Q9 15 13 7T21 5M5 20Q13 18 17 10M5 5v4M3 7h4"/></svg>
       <h2>Antigravity</h2>
       <span class="sp"></span>
       <button id="add" type="button" aria-label="Add Antigravity account">+ Add</button>

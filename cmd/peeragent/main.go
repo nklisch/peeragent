@@ -78,6 +78,7 @@ Usage:
   peeragent codex-pool add|login|test|status|plan|enable|disable|priority|remove ...
                                   Codex accounts Codex jobs rotate across
                                   (peeragent codex-pool for its usage).
+  claude-pool status [--json]     Show Claude usage and routing previews.
 
 Flags:
   --agent <codex|claude|gemini|zai>
@@ -179,7 +180,7 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 			runErr = err
 		}
 	}()
-	if err != nil && len(args) > 0 && (args[0] == "agy-pool" || args[0] == "codex-pool") {
+	if err != nil && len(args) > 0 && (args[0] == "agy-pool" || args[0] == "codex-pool" || args[0] == "claude-pool") {
 		fmt.Fprintln(os.Stderr, err)
 		return &usageError{}
 	}

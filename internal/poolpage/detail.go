@@ -57,38 +57,29 @@ type recentJob struct {
 // index itself (it also contains session identifiers and task summaries).
 func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 	name, provider := r.PathValue("name"), r.PathValue("provider")
-	var history func() ([]accountpool.QuotaHistoryEntry, error)
+	var history func(string) ([]accountpool.QuotaHistoryEntry, error)
 	agent := provider
 	switch provider {
 	case "agy":
-		history = s.opts.Store.QuotaHistory
+		history = s.opts.Store.RecentHistory
 		agent = "gemini"
 	case "codex":
 		if s.opts.CodexStore != nil {
-			history = s.opts.CodexStore.QuotaHistory
+			history = s.opts.CodexStore.RecentHistory
 		}
 	case "claude":
 		if s.opts.ClaudeStore != nil {
-			history = s.opts.ClaudeStore.QuotaHistory
+			history = s.opts.ClaudeStore.RecentHistory
 		}
 	}
 	if history == nil || !accountpool.ValidName(name) {
 		http.NotFound(w, r)
 		return
 	}
-	entries, err := history()
+	readings, err := history(name)
 	if err != nil {
 		writeError(w, 500, errors.New("usage history unavailable"))
 		return
-	}
-	var readings []accountpool.QuotaHistoryEntry
-	counts := map[string]int{}
-	for i := len(entries) - 1; i >= 0; i-- {
-		e := entries[i]
-		if e.Account == name && counts[e.Group] < 24 {
-			readings = append(readings, e)
-			counts[e.Group]++
-		}
 	}
 	var recent []recentJob
 	index, err := jobs.IndexedJobs()

@@ -59,7 +59,7 @@ func TestStoreUpdatesUnderTheLockLoseNothing(t *testing.T) {
 		t.Fatalf("events %d %v", len(events), err)
 	}
 	if runtime.GOOS != "windows" {
-		for _, file := range []string{"pool.json", "state.json", "events.jsonl"} {
+		for _, file := range []string{"pool.json", "state.json", "pool.sqlite"} {
 			info, err := os.Stat(filepath.Join(store.Root, file))
 			if err != nil || info.Mode().Perm() != 0o600 {
 				t.Fatalf("%s: %v %v", file, info.Mode(), err)

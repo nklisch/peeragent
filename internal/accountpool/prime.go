@@ -460,7 +460,7 @@ func primeEnv(env []string, rootEnv, root string) []string {
 var primeURLPattern = regexp.MustCompile(`https?://\S+`)
 
 // FormatPrimeFailure produces a single short line suitable for prime.json,
-// events.jsonl, and the page without copying verification URLs.
+// the event log, and the page without copying verification URLs.
 func FormatPrimeFailure(res result.Result, err error, stderr string) string {
 	if res.Status == result.StatusAuthRequired {
 		lower := strings.ToLower(res.Summary)

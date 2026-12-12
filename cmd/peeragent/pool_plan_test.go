@@ -86,7 +86,7 @@ func TestPoolStatusAndPlanOutput(t *testing.T) {
 
 	// Copy pool files to a fresh folder without pool.lock and run poolPlan read-only.
 	roDir := t.TempDir()
-	for _, name := range []string{"pool.json", "state.json", "quota.json"} {
+	for _, name := range []string{"pool.json", "state.json", "pool.sqlite"} {
 		data, err := os.ReadFile(filepath.Join(store.Root, name))
 		if err != nil {
 			t.Fatal(err)

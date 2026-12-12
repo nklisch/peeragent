@@ -350,8 +350,11 @@ before its slot waits out of unpinned choices until its slot arrives, and
 priming job for that group (five-hour windows are never primed, and use is not
 paced). The pool reads each account's weekly and 5-hour
 limits from agy itself (the quota summary of an agy it started, on loopback; on
-Linux) and appends every reading to `quota-history.jsonl` beside `quota.json`:
-a fresh reading at a configured limit holds the account for that group. A job that meets an account's
+Linux). Each pool stores current readings, history and the last 500 events
+in `pool.sqlite` beside the editable `pool.json`. The first load imports
+the previous quota and event files and leaves them as recovery copies.
+New readings keep seven days of full detail and the latest reading per
+account and group per UTC hour before that. A fresh reading at a configured limit holds the account for that group. A job that meets an account's
 quota continues on the next account under the same job id (with the same prompt
 before any work, otherwise in a fresh conversation told where the work began
 and what to check before repeating anything), and ends `usage_limited` with
@@ -412,8 +415,9 @@ group or an account needs signing in; `"notifications_off": true` in
 
 ### Accounts and usage limits
 
+Run `peeragent claude-pool status` for usage and routing previews or add `--json` for scripts.
 Open the [local accounts page](http://127.0.0.1:4319/) to see each account's
-state, tightest window, remaining share and reset time. Expand a row for
+state, model groups, remaining share and reset time. Expand a row for
 all windows, history, recent jobs, sign-in and available reset actions.
 
 Each slider sets the share **used** before automatic placement moves on.

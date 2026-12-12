@@ -316,7 +316,7 @@ func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
 		t.Fatalf("unknown model logged %d times", logged)
 	}
 	view, _ := json.Marshal(View(cfg, st, nil, time.Now()))
-	for _, file := range []string{"state.json", "quota.json", "quota-history.jsonl", "events.jsonl", "pool.json"} {
+	for _, file := range []string{"state.json", "pool.sqlite", "pool.json"} {
 		data, _ := os.ReadFile(filepath.Join(store.Root, file))
 		view = append(view, data...)
 	}

@@ -77,7 +77,22 @@ func WriteIndexedJob(entry IndexedJob) (IndexedJob, error) {
 	if err != nil {
 		return entry, err
 	}
-	return entry, writeIndexFile(path, data)
+	marker, err := indexPath("running", entry.ID)
+	if err != nil {
+		return entry, err
+	}
+	if entry.Status == StatusRunning {
+		if err = writeIndexFile(marker, nil); err != nil {
+			return entry, err
+		}
+	}
+	if err = writeIndexFile(path, data); err != nil {
+		return entry, err
+	}
+	if IsTerminalStatus(entry.Status) {
+		_ = os.Remove(marker)
+	}
+	return entry, nil
 }
 
 func ReadIndexedJob(id string) (IndexedJob, bool, error) {
@@ -200,4 +215,57 @@ func pruneJobIndex(dir string, before time.Time, limit int) error {
 		}
 	}
 	return nil
+}
+
+// RunningIndex reads the canonical job snapshots through a small directory
+// of candidate filenames. Seed once for jobs launched before this index
+// existed. Writers publish a marker before publishing a running snapshot,
+// so even a concurrent seed or an interrupted write can only add candidates.
+func RunningIndex() ([]IndexedJob, error) {
+	path, err := indexPath("running", "")
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(path)
+	ready := filepath.Join(dir, "ready")
+	if _, err = os.Stat(ready); os.IsNotExist(err) {
+		entries, err := IndexedJobs()
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if e.Status == StatusRunning {
+				marker, err := indexPath("running", e.ID)
+				if err != nil {
+					return nil, err
+				}
+				if err = writeIndexFile(marker, nil); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err = writeIndexFile(ready, nil); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []IndexedJob
+	for _, f := range files {
+		if !indexFileName(f.Name()) {
+			continue
+		}
+		entry, err := readJobIndexFile(filepath.Join(filepath.Dir(dir), "jobs", f.Name()))
+		if err != nil {
+			return nil, err
+		}
+		if entry.Status == StatusRunning {
+			out = append(out, entry)
+		}
+	}
+	return out, nil
 }

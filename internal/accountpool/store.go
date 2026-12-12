@@ -1,9 +1,9 @@
 package accountpool
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,9 +20,7 @@ import (
 
 const eventsKept = 500
 
-var defaultQuotaHistoryMaxBytes int64 = 4 << 20
-
-// QuotaHistoryEntry is one line in quota-history.jsonl beside quota.json.
+// QuotaHistoryEntry is a sample of all windows for one account and group.
 type QuotaHistoryEntry struct {
 	At      time.Time `json:"at"`
 	Account string    `json:"account"`
@@ -31,9 +29,7 @@ type QuotaHistoryEntry struct {
 	Windows []Window  `json:"windows"`
 }
 
-// Store keeps a pool's files under Root: pool.json, state.json, quota.json,
-// prime.json, events.jsonl, quota-history.jsonl, pool.lock, and pool-managed
-// account folders under accounts/. Files are 0600 and folders 0700.
+// Store keeps settings, job state and the pool database under Root.
 type Store struct {
 	Root string
 	Spec *Spec
@@ -83,9 +79,9 @@ func (s Store) Load() (Config, State, error) {
 	}
 	var cfg Config
 	var st State
-	err := jobs.WithFileLock(s.Path("pool.lock"), func() error {
+	err := s.readRecords(func(db *sql.DB) error {
 		var err error
-		cfg, st, err = s.load()
+		cfg, st, err = s.load(db)
 		return err
 	})
 	return cfg, st, err
@@ -96,10 +92,17 @@ func (s Store) LoadReadOnly() (Config, State, error) {
 	if _, err := os.Stat(s.Root); errors.Is(err, fs.ErrNotExist) {
 		return Config{}, State{}, nil
 	}
-	return s.load()
+	db, err := s.openDB(true)
+	if err != nil && !os.IsNotExist(err) {
+		return Config{}, State{}, err
+	}
+	if db != nil {
+		defer db.Close()
+	}
+	return s.load(db)
 }
 
-func (s Store) load() (Config, State, error) {
+func (s Store) load(db *sql.DB) (Config, State, error) {
 	var cfg Config
 	var st State
 	if err := readJSON(s.Path("pool.json"), &cfg); err != nil {
@@ -109,8 +112,18 @@ func (s Store) load() (Config, State, error) {
 		return cfg, st, err
 	}
 	var quota quotaFile
-	if err := readJSON(s.Path("quota.json"), &quota); err != nil {
-		return cfg, st, err
+	if db == nil {
+		if err := readJSON(s.Path("quota.json"), &quota); err != nil {
+			return cfg, st, err
+		}
+	} else {
+		var data []byte
+		if err := db.QueryRow("SELECT data FROM current WHERE id=1").Scan(&data); err != nil {
+			return cfg, st, err
+		}
+		if err := json.Unmarshal(data, &quota); err != nil {
+			return cfg, st, err
+		}
 	}
 	st = quota.overlay(st)
 	var prime primeFile
@@ -296,7 +309,12 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 		return err
 	}
 	return jobs.WithFileLock(s.Path("pool.lock"), func() error {
-		cfg, st, err := s.load()
+		db, err := s.openDB(false)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		cfg, st, err := s.load(db)
 		if err != nil {
 			return err
 		}
@@ -316,16 +334,25 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 				return err
 			}
 		}
-		if after, _ := json.Marshal(quotaOf(st)); !bytes.Equal(beforeQuota, after) {
-			if err := writeJSON(s.Path("quota.json"), quotaOf(st)); err != nil {
+		var prior []Event
+		if len(events) > 0 {
+			prior, err = records[Event](db, "SELECT data FROM events ORDER BY id")
+			if err != nil {
 				return err
 			}
 		}
-		if err := s.appendQuotaHistory(history); err != nil {
+		quota, err := json.Marshal(quotaOf(st))
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(beforeQuota, quota) {
+			quota = nil
+		}
+		if err = save(db, now, quota, history, events); err != nil {
 			return err
 		}
 		if after, _ := json.Marshal(st); !bytes.Equal(beforeState, after) {
-			if err := writeJSON(s.Path("state.json"), st); err != nil {
+			if err := writeJSON(s.Path("state.json"), jobState(st)); err != nil {
 				return err
 			}
 		}
@@ -333,10 +360,6 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 			if err := writeJSON(s.Path("pool.json"), cfg); err != nil {
 				return err
 			}
-		}
-		prior, err := s.appendEvents(events)
-		if err != nil {
-			return err
 		}
 		Notify(s.Spec, cfg, prior, events)
 		return nil
@@ -351,59 +374,20 @@ func writeJSON(path string, value any) error {
 	return jobs.AtomicWriteFile(path, append(data, '\n'), 0o600)
 }
 
-func (s Store) appendEvents(events []Event) ([]Event, error) {
-	if len(events) == 0 {
-		return nil, nil
-	}
-	path := s.Path("events.jsonl")
-	old, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	lines := bytes.Split(bytes.TrimRight(old, "\n"), []byte("\n"))
-	if len(old) == 0 {
-		lines = nil
-	}
-	prior := make([]Event, 0, len(lines))
-	for _, line := range lines {
-		var event Event
-		if json.Unmarshal(line, &event) == nil {
-			prior = append(prior, event)
+// Keep transient job state compatible with older workers without duplicating
+// readings. Clone before stripping fields belonging to the database.
+func jobState(st State) State {
+	st = st.Clone()
+	for name, a := range st.Accounts {
+		a.QuotaAskedAt, a.QuotaProbedAt, a.QuotaProbing = time.Time{}, time.Time{}, time.Time{}
+		a.BankedResets, a.ResetOptions = 0, nil
+		for k, g := range a.Groups {
+			g.Quota, g.NewestRead = nil, time.Time{}
+			a.Groups[k] = g
 		}
+		st.Accounts[name] = a
 	}
-	for _, event := range events {
-		line, err := json.Marshal(event)
-		if err != nil {
-			return nil, err
-		}
-		lines = append(lines, line)
-	}
-	if len(lines) > eventsKept {
-		lines = lines[len(lines)-eventsKept:]
-	}
-	return prior, jobs.AtomicWriteFile(path, append(bytes.Join(lines, []byte("\n")), '\n'), 0o600)
-}
-
-// Events returns the recent events, oldest first.
-func (s Store) Events() ([]Event, error) {
-	file, err := os.Open(s.Path("events.jsonl"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	var events []Event
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		var event Event
-		if json.Unmarshal(scanner.Bytes(), &event) == nil {
-			events = append(events, event)
-		}
-	}
-	return events, scanner.Err()
+	return st
 }
 
 type accountGroupKey struct{ account, group string }
@@ -450,85 +434,6 @@ func newQuotaHistory(before map[accountGroupKey]time.Time, after State) []QuotaH
 		return strings.Compare(a.Group, b.Group)
 	})
 	return out
-}
-
-func (s Store) appendQuotaHistory(entries []QuotaHistoryEntry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	var buf bytes.Buffer
-	for _, entry := range entries {
-		line, err := json.Marshal(entry)
-		if err != nil {
-			return err
-		}
-		buf.Write(line)
-		buf.WriteByte('\n')
-	}
-	path := s.Path("quota-history.jsonl")
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, writeErr := file.Write(buf.Bytes())
-	info, statErr := file.Stat()
-	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	maxBytes := s.Spec.historyMaxBytes()
-	if statErr != nil || maxBytes <= 0 || info.Size() <= maxBytes {
-		return nil
-	}
-	return trimJSONL(path, maxBytes/2)
-}
-
-func trimJSONL(path string, targetBytes int64) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte("\n"))
-	if len(lines) <= 1 {
-		return nil
-	}
-	var kept [][]byte
-	var total int64
-	for i := len(lines) - 1; i >= 0; i-- {
-		lineBytes := int64(len(lines[i]) + 1)
-		if len(kept) > 0 && total+lineBytes > targetBytes {
-			break
-		}
-		kept = append(kept, lines[i])
-		total += lineBytes
-	}
-	slices.Reverse(kept)
-	return jobs.AtomicWriteFile(path, append(bytes.Join(kept, []byte("\n")), '\n'), 0o600)
-}
-
-// QuotaHistory returns the recorded quota readings, oldest first.
-func (s Store) QuotaHistory() ([]QuotaHistoryEntry, error) {
-	file, err := os.Open(s.Path("quota-history.jsonl"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	var entries []QuotaHistoryEntry
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		var entry QuotaHistoryEntry
-		if json.Unmarshal(scanner.Bytes(), &entry) == nil {
-			entries = append(entries, entry)
-		}
-	}
-	return entries, scanner.Err()
 }
 
 // PrepareNewDir allocates a staging path under accounts/.new-<rand> and calls prepareDir.

@@ -11,7 +11,7 @@ import (
 )
 
 // An older peeragent still running a job rewrites state.json without the
-// quota fields it does not know; the readings survive in quota.json.
+// quota fields it does not know; the readings survive in pool.sqlite.
 func TestReadingsSurviveAnOlderPeeragentRewritingState(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -19,7 +19,7 @@ func TestReadingsSurviveAnOlderPeeragentRewritingState(t *testing.T) {
 		kept      bool
 	}{
 		{"state.json rewritten without quota", false, true},
-		{"control: quota.json gone too", true, false},
+		{"control: pool.sqlite gone too", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := poolWith(t)
@@ -47,7 +47,7 @@ func TestReadingsSurviveAnOlderPeeragentRewritingState(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.dropQuota {
-				_ = os.Remove(filepath.Join(store.Root, "quota.json"))
+				_ = os.Remove(filepath.Join(store.Root, "pool.sqlite"))
 			}
 			_, st, err := store.Load()
 			if err != nil {

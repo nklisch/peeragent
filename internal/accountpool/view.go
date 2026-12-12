@@ -258,7 +258,7 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 // RunningJobsForAgent reads the job index for running jobs of the given agent
 // that name a pool account and whose worker is alive.
 func RunningJobsForAgent(agent string, groupForModel func(string) string) (map[string][]RunningJob, error) {
-	entries, err := jobs.IndexedJobs()
+	entries, err := jobs.RunningIndex()
 	if err != nil {
 		return nil, err
 	}

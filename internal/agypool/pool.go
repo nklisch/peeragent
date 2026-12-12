@@ -87,9 +87,12 @@ var Spec = &accountpool.Spec{
 	RunningJobs:         func() (map[string][]RunningJob, error) { return runningJobs() },
 	GetQuotaLimits:      func() accountpool.QuotaLimits { return currentQuotaLimits() },
 	GetPrimeLimits:      func() accountpool.PrimeLimits { return currentPrimeLimits() },
-	Notify:              func(title, body string) { if Notifier != nil { Notifier(title, body) } },
-	RemoveDir:           removeAccountDir,
-	HistoryMaxBytes:     &quotaHistoryMaxBytes,
+	Notify: func(title, body string) {
+		if Notifier != nil {
+			Notifier(title, body)
+		}
+	},
+	RemoveDir: removeAccountDir,
 }
 
 // ValidName reports whether name can name an account.

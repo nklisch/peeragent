@@ -191,7 +191,7 @@ func TestSignInShowsOnlyTheLink(t *testing.T) {
 		t.Fatalf("wrong code:\n%s", failed)
 	}
 	shown := string(out) + string(failed)
-	for _, name := range []string{"pool.json", "state.json", "events.jsonl"} {
+	for _, name := range []string{"pool.json", "state.json", "pool.sqlite"} {
 		data, _ := os.ReadFile(filepath.Join(store.Root, name))
 		shown += string(data)
 	}

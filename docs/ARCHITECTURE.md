@@ -327,12 +327,12 @@ core is pure, with the clock passed in: the choosing formula, the state changes
 an attempt's verdict makes, and the status view. A thin store keeps
 `pool.json` (the accounts), `state.json` (holds, cooldowns, sign-in flags, each
 quota group's active account and the resets each account was told),
-`quota.json` (agy's readings and probe stamps, apart from `state.json` so that
-an older peeragent still running a job cannot drop them when it rewrites
-`state.json`), `prime.json` (priming execution records, in their own file so no
-older binary rewriting `state.json` or `quota.json` can drop them),
-`quota-history.jsonl` (bounded append-only history of every reading of both
-windows) and `events.jsonl` under one file lock, written atomically. Each quota group (all Gemini models; all non-Google models)
+`prime.json` (priming records) and `pool.sqlite` (current quota, probe
+timestamps, history and events) under one file lock. SQLite commits readings
+and events together. The loopback page serves an in-memory snapshot refreshed
+every two seconds and after page actions. The running job index points to
+candidate job snapshots so placement can check worker liveness without reading
+completed job history. Each quota group (all Gemini models; all non-Google models)
 has one active account that every job of the group takes, so the provider's
 prompt cache stays warm: the first candidate in a stable order, the account
 whose weekly limit resets soonest (from agy's reading), then priority, then

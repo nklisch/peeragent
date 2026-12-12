@@ -14,7 +14,7 @@ func validAccountName(name string) bool { return accountpool.ValidName(name) }
 
 // PoolRequest is one `peeragent agy-pool` or `peeragent codex-pool` command.
 type PoolRequest struct {
-	// Provider is "agy" or "codex".
+	// Provider is "agy", "codex" or "claude".
 	Provider string
 	Command  string
 	Name     string
@@ -61,12 +61,17 @@ const CodexPoolUsage = `Usage (codex-pool alone shows the status and the account
   peeragent codex-pool serve [--port N] [--open]
   peeragent codex-pool install-service [--port N] [--dry-run]`
 
+const ClaudePoolUsage = "Usage: peeragent claude-pool status [--json]"
+
 func parsePool(provider string, args []string) (Request, error) {
 	cmdName := "agy-pool"
 	usage := PoolUsage
 	if provider == "codex" {
 		cmdName = "codex-pool"
 		usage = CodexPoolUsage
+	}
+	if provider == "claude" {
+		cmdName, usage = "claude-pool", ClaudePoolUsage
 	}
 	// Alone, <pool> is its status; with --help anywhere, its usage.
 	if len(args) == 0 {
@@ -96,7 +101,7 @@ func parsePool(provider string, args []string) (Request, error) {
 		allowed["login"] = append(allowed["login"], "--device-auth")
 	}
 	options, known := allowed[pool.Command]
-	if !known {
+	if !known || provider == "claude" && pool.Command != "status" {
 		return Request{}, fmt.Errorf("unknown %s command %q\n%s", cmdName, pool.Command, usage)
 	}
 	for i := 1; i < len(args); i++ {

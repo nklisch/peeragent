@@ -1,11 +1,11 @@
 "use strict";
-// The account pools' page (Codex + Antigravity). It polls /api/pool every 5
+// The account pools' page polls /api/pool every two
 // seconds while the tab is visible (every second while a sign-in is in flight)
 // and ticks countdowns every second in between. Every write carries the CSRF
 // value the page was served with.
 
 const CSRF = document.querySelector('meta[name="csrf"]').content;
-const POLL_MS = 5000;
+const POLL_MS = 2000;
 const FAST_MS = 1000;
 const GROUP_NAMES = { claude: "Claude", "gemini": "Gemini", "non-google": "Opus", "codex": "Codex" };
 const GROUP_TITLES = { "gemini": "Gemini models", "non-google": "Non-Google models", "codex": "Codex models" };
@@ -94,13 +94,27 @@ async function api(path, body) {
   return data;
 }
 
+// Avoid rebuilding controls and losing focus on clock-only updates.
+let previousContent;
+function present(data) {
+  clockOffset = time(data.now) - Date.now();
+  view = data;
+  const content = JSON.stringify(data, (key, value) => key === "now" ? undefined : value);
+  if (!sliderDragging && content !== previousContent) {
+    render();
+    previousContent = content;
+  }
+}
+
+let request = 0;
 async function refresh() {
+  const id = ++request;
   try {
     const data = await api("/api/pool");
-    clockOffset = time(data.now) - Date.now();
-    view = data;
+    if (request !== id) return;
+    present(data);
     $("stale").hidden = true;
-    if (!sliderDragging) render();
+
   } catch (err) {
     $("stale").hidden = false;
   }
@@ -463,14 +477,48 @@ function percent(w) {
   return Math.max(0, Math.min(100, Math.floor(w.fraction * 100 + 1e-7)));
 }
 
+function modelStrip(provider, groups, windows, account) {
+  const points = provider === "agy"
+    ? [...groups].sort((a, b) => Number(b.group === "gemini") - Number(a.group === "gemini")).map(g => ({
+        label: g.group === "gemini" ? "Neon + Carbon" : groupName(g.group),
+        secondary: g.group === "non-google",
+        state: g.state,
+        reading: windows.filter(w => w.group === g.group).sort((a, b) => a.fraction - b.fraction)[0]
+      }))
+    : [...windows].sort((a,b) => rank(a) - rank(b)).map(w => ({
+        label: (WINDOW_NAMES[w.window] || w.window).replace(/ week$/, ""),
+        reading: w
+      }));
+  function rank(w) { return w.window === "5h" ? 0 : w.window === "weekly" ? 1 : 2; }
+  if (!points.length) return "Usage unavailable";
+  return points.map(({ label, secondary, state, reading: w }) => {
+    if (!w) return el("span", { class: "point missing" }, label, " · ", STATE_WORDS[state]?.[0] || "unknown");
+    const pct = percent(w);
+    const limit = account.limits?.[w.window] ?? (w.window === "weekly" ? account.thresholds?.stop_weekly : account.thresholds?.stop_5h);
+    const title = [label, provider === "agy" && (WINDOW_NAMES[w.window] || w.window),
+      pct + "% left", limit != null && "Limit at " + limit + "% used",
+      w.reset_at && "Resets " + at(time(w.reset_at)), w.stale && "stale"].filter(Boolean).join(" · ");
+    const meter = el("span", { class: "meter" },
+      el("progress", { max: 100, value: pct, "aria-label": title }));
+    if (limit != null) {
+      const notch = el("i");
+      notch.style.left = (100 - limit) + "%";
+      meter.append(notch);
+    }
+    return el("span", { class: "point" + (secondary ? " secondary" : "") + (w.stale ? " old" : ""), title },
+      el("span", {}, label, w.stale ? " · stale" : ""),
+      el("strong", { class: pct <= 100 - limit ? "at-limit" : "" }, pct + "%"), meter);
+  });
+}
+
 function overview(pool, provider, a) {
   const groups = a.groups || [];
   const windows = groups.flatMap(g => (g.quota?.windows || []).map(w => ({ ...w, group: g.group, stale: g.quota.stale })));
-  const tight = windows.sort((x, y) => x.fraction - y.fraction)[0];
+
+  const sorted = [...windows].sort((x, y) => x.fraction - y.fraction);
+  const tight = sorted.find(w => provider !== "agy" || w.group === "gemini") || sorted[0];
   const state = new Set(groups.map(g => g.state)).size > 1 ? "mixed" : groups[0]?.state;
   const [word, tone] = STATE_WORDS[state] || [state || "unknown", "warn"];
-  const pct = tight && percent(tight);
-  const label = tight && (provider === "agy" ? groupName(tight.group) + " · " : "") + (WINDOW_NAMES[tight.window] || tight.window);
   const fable = windows.find(w => w.window === "fable");
   const routes = pool.routes || {};
   const roles = provider === "claude"
@@ -479,19 +527,16 @@ function overview(pool, provider, a) {
   let extra = "";
   if (provider === "claude") {
     if (!fable) extra = "Fable not reported";
-    else if (tight === fable && fable.fraction <= (100 - a.limits.fable) / 100 + 1e-9) extra = "Fable at limit";
-    else if (tight !== fable) extra = "Fable " + percent(fable) + "% left";
+    else if (fable.fraction <= (100 - a.limits.fable) / 100 + 1e-9) extra = "Fable at limit";
   } else if (a.reset_options?.available_resets || a.banked_resets) extra = "Reset available";
   else if (a.running?.length) extra = a.running.length + " running";
+  const reset = tight && (WINDOW_NAMES[tight.window] || tight.window);
   return el("summary", { class: "overview" },
     el("span", { class: "identity" }, el("b", {}, a.name), roles.length ? el("small", {}, roles.join(" + ")) : null),
     el("span", { class: "pill " + tone }, word),
-    el("span", { class: "balance" }, tight ? [
-      el("progress", { max: 100, value: pct, "aria-label": label + " remaining" }),
-      el("strong", {}, pct + "% left"), label, tight.stale ? " · stale" : ""
-    ] : "Usage unavailable"),
+    el("span", { class: "balance" }, modelStrip(provider, groups, windows, a)),
     el("span", { class: "extra" }, extra),
-    el("span", { class: "reset" }, tight?.reset_at ? "Resets " + at(time(tight.reset_at)) : "No reset reported"));
+    el("span", { class: "reset" }, tight?.reset_at ? reset + " resets " + at(time(tight.reset_at)) : "No reset reported"));
 }
 
 function accountRow(pool, provider, account) {
@@ -991,5 +1036,7 @@ $("add-claude").addEventListener("click", () => {
 });
 $("add").addEventListener("click", () => startSignIn(""));
 $("add-codex").addEventListener("click", () => openCodexAdd());
+const initial = $("initial").content.textContent;
+if (initial) present(JSON.parse(initial));
 setInterval(tick, 1000);
 refresh();

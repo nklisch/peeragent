@@ -144,8 +144,6 @@ type Spec struct {
 	Notify func(title, body string)
 	// RemoveDir deletes a pool-managed account folder. Nil uses os.RemoveAll.
 	RemoveDir func(dir string) error
-	// HistoryMaxBytes bounds quota-history.jsonl; nil uses quotaHistoryMaxBytes.
-	HistoryMaxBytes *int64
 }
 
 func (s *Spec) quotaReadable() bool {
@@ -221,11 +219,4 @@ func (s *Spec) sourceName() string {
 		return s.Provider
 	}
 	return "provider"
-}
-
-func (s *Spec) historyMaxBytes() int64 {
-	if s != nil && s.HistoryMaxBytes != nil {
-		return *s.HistoryMaxBytes
-	}
-	return defaultQuotaHistoryMaxBytes
 }

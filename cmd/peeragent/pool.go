@@ -16,6 +16,7 @@ import (
 
 	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/claudepool"
 	"github.com/nklisch/peeragent/internal/codexpool"
 	"github.com/nklisch/peeragent/internal/gemini"
 	"github.com/nklisch/peeragent/internal/input"
@@ -24,6 +25,17 @@ import (
 
 // runPoolCommand runs `peeragent agy-pool ...` or `peeragent codex-pool ...`.
 func runPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
+	if pool.Provider == "claude" {
+		if pool.Command == "help" {
+			fmt.Fprintln(os.Stdout, input.ClaudePoolUsage)
+			return nil
+		}
+		store, err := claudepool.Open()
+		if err != nil {
+			return err
+		}
+		return claudeStatus(os.Stdout, store, pool.JSON)
+	}
 	if pool.Provider == "codex" {
 		return runCodexPoolCommand(ctx, pool)
 	}
@@ -457,8 +469,8 @@ func renderPoolStatus(out io.Writer, spec *accountpool.Spec, root string, snapsh
 
 func pageAddress(out io.Writer, cmdName string) {
 	address := fmt.Sprintf("http://127.0.0.1:%d/", input.DefaultPagePort)
-	client := http.Client{Timeout: 500 * time.Millisecond}
-	if response, err := client.Get(address); err == nil {
+	client := http.Client{Timeout: 50 * time.Millisecond}
+	if response, err := client.Head(address); err == nil {
 		_ = response.Body.Close()
 		fmt.Fprintf(out, "Accounts page: %s\n", address)
 		return
@@ -689,4 +701,37 @@ func printSlotPlan(out io.Writer, plan accountpool.SlotPlan, label string, now t
 			fmt.Fprintf(out, "  Next priming: %s at %s (%s)\n", np.Account, np.NextSlot.UTC().Format("2006-01-02 15:04Z"), when(np.NextSlot, now))
 		}
 	}
+}
+
+func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
+	v, err := store.Snapshot(time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(v)
+	}
+	fmt.Fprintln(out, "Claude · routing preview")
+	if len(v.Accounts) == 0 {
+		fmt.Fprintln(out, "No accounts configured.")
+	}
+	for _, a := range v.Accounts {
+		g := a.Groups[0]
+		fmt.Fprintf(out, "%s  %s", a.Name, g.State)
+		if g.Quota != nil {
+			if g.Quota.Stale {
+				fmt.Fprint(out, "  (stale)")
+			}
+			for _, w := range g.Quota.Windows {
+				fmt.Fprintf(out, "  %s %.0f%% left (limit %d%% used)", w.Window, w.Fraction*100, a.Limits[w.Window])
+			}
+		}
+		fmt.Fprintln(out)
+	}
+	for _, key := range []string{"claude", "fable", "opus", "sonnet", "haiku"} {
+		if name := v.Routes[key]; name != "" {
+			fmt.Fprintf(out, "%s → %s\n", key, name)
+		}
+	}
+	return nil
 }

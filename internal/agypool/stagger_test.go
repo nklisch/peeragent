@@ -665,10 +665,7 @@ func TestPlanRecomputesWhenAccountAddedOrDisabled(t *testing.T) {
 	}
 }
 
-// Every quota reading of both windows is appended beside quota.json with a
-// bounded size, and LoadReadOnly never creates or touches pool.lock.
-func TestQuotaReadingHistoryBoundedAndLoadReadOnly(t *testing.T) {
-	seam(t, &quotaHistoryMaxBytes, int64(2048))
+func TestRecentQuotaHistoryAndLoadReadOnly(t *testing.T) {
 	store := poolWith(t)
 
 	for i := range 20 {
@@ -687,21 +684,16 @@ func TestQuotaReadingHistoryBoundedAndLoadReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history) == 0 || len(history) >= 20 {
-		t.Fatalf("history len = %d, want trimmed between 1 and 19", len(history))
+	if len(history) != 20 {
+		t.Fatalf("got %d recent samples", len(history))
 	}
 	last := history[len(history)-1]
 	if last.Account != "a" || last.Group != gemini.QuotaGroupGemini || len(last.Windows) != 2 {
 		t.Fatalf("last history entry = %+v", last)
 	}
-	info, err := os.Stat(filepath.Join(store.Root, "quota-history.jsonl"))
-	if err != nil || info.Size() > quotaHistoryMaxBytes {
-		t.Fatalf("quota-history.jsonl size = %d (cap %d), err = %v", info.Size(), quotaHistoryMaxBytes, err)
-	}
-
 	// LoadReadOnly reads a directory without creating pool.lock.
 	roDir := t.TempDir()
-	for _, name := range []string{"pool.json", "state.json", "quota.json"} {
+	for _, name := range []string{"pool.json", "state.json", "pool.sqlite"} {
 		data, err := os.ReadFile(filepath.Join(store.Root, name))
 		if err != nil {
 			t.Fatal(err)

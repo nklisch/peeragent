@@ -77,3 +77,32 @@ func TestIndexedMetadataLegacyAndRetentionBounds(t *testing.T) {
 		t.Fatal("corrupt JSON treated as a directory")
 	}
 }
+
+func TestRunningIndexSeedLaunchAndCompletion(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PEERAGENT_STATE_DIR", root)
+	e := IndexedJob{ID: "20261024T010203Z-12345678", CWD: root, Status: StatusRunning}
+	if _, err := WriteIndexedJob(e); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "index", "running")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		got, err := RunningIndex()
+		if err != nil || len(got) != 1 || got[0].ID != e.ID {
+			t.Fatalf("running: %v %v", got, err)
+		}
+		e.Status = StatusComplete
+		if _, err := WriteIndexedJob(e); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := RunningIndex(); err != nil || len(got) != 0 {
+			t.Fatalf("completed: %v %v", got, err)
+		}
+		e.Status = StatusRunning
+		if _, err := WriteIndexedJob(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

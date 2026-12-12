@@ -20,8 +20,6 @@ import (
 // RootEnv overrides where the pool lives.
 const RootEnv = "PEERAGENT_AGY_POOL_DIR"
 
-var quotaHistoryMaxBytes int64 = 4 << 20
-
 // Store keeps the Antigravity pool's files under Root.
 type Store struct{ Root string }
 
@@ -155,3 +153,8 @@ func removeAccountDir(dir string) error {
 	}
 	return os.RemoveAll(dir)
 }
+func (s Store) RecentHistory(name string) ([]QuotaHistoryEntry, error) {
+	return s.base().RecentHistory(name)
+}
+
+func (s Store) RecentEvents(n int) ([]Event, error) { return s.base().RecentEvents(n) }

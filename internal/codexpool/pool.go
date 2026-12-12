@@ -134,7 +134,6 @@ var Notifier = accountpool.Notifier
 
 var quotaLimits = accountpool.DefaultQuotaLimits()
 var primeLimits = accountpool.DefaultPrimeLimits()
-var quotaHistoryMaxBytes int64 = 4 << 20
 
 // Spec is the Codex pool's provider specification.
 var Spec = &accountpool.Spec{
@@ -155,9 +154,12 @@ var Spec = &accountpool.Spec{
 	RunningJobs:     func() (map[string][]RunningJob, error) { return runningJobs() },
 	QuotaLimits:     &quotaLimits,
 	PrimeLimits:     &primeLimits,
-	Notify:          func(title, body string) { if Notifier != nil { Notifier(title, body) } },
-	RemoveDir:       removeAccountDir,
-	HistoryMaxBytes: &quotaHistoryMaxBytes,
+	Notify: func(title, body string) {
+		if Notifier != nil {
+			Notifier(title, body)
+		}
+	},
+	RemoveDir: removeAccountDir,
 }
 
 // Store keeps the Codex account pool's files under Root.
@@ -461,3 +463,9 @@ func (s Store) now() time.Time { return time.Now().UTC() }
 
 // Ensure unused imports never creep in.
 var _ = bytes.TrimSpace
+
+func (s Store) RecentHistory(name string) ([]QuotaHistoryEntry, error) {
+	return s.base().RecentHistory(name)
+}
+
+func (s Store) RecentEvents(n int) ([]Event, error) { return s.base().RecentEvents(n) }

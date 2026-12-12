@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Event is one line of events.jsonl: what the pool did and why, for the page
+// Event records a pool change: what the pool did and why, for the page
 // and for anyone reading the pool's history.
 type Event struct {
 	At      time.Time `json:"at"`

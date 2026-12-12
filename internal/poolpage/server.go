@@ -23,11 +23,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
@@ -78,6 +80,9 @@ type Options struct {
 
 // Server is the page's HTTP handler.
 type Server struct {
+	cached       atomic.Pointer[PoolView]
+	refreshMu    sync.Mutex
+	spendAt      time.Time
 	claudeProbes *prober
 	opts         Options
 	csrf         string
@@ -147,6 +152,14 @@ func Listen(port int) (net.Listener, error) {
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	server := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
+	// Warm the page before accepting requests. A standalone handler (without
+	// Serve) loads on demand and owns no background goroutines.
+	if err := s.refresh(); err != nil {
+		listener.Close()
+		return err
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
 	go func() { done <- server.Serve(listener) }()
 	if s.claudeProbes != nil {
 		s.claudeProbes.start(ctx)
@@ -158,18 +171,22 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	defer s.codexProbes.stop()
 	s.primer.start(ctx)
 	defer s.primer.stop()
-	select {
-	case err := <-done:
-		s.signIns.stopAll()
-		s.codexSignIns.stopAll()
-		return err
-	case <-ctx.Done():
-		s.signIns.stopAll()
-		s.codexSignIns.stopAll()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdown)
-		return nil
+	for {
+		select {
+		case <-ticker.C:
+			s.updateCache()
+		case err := <-done:
+			s.signIns.stopAll()
+			s.codexSignIns.stopAll()
+			return err
+		case <-ctx.Done():
+			s.signIns.stopAll()
+			s.codexSignIns.stopAll()
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = server.Shutdown(shutdown)
+			return nil
+		}
 	}
 }
 
@@ -208,6 +225,13 @@ func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	page := strings.ReplaceAll(string(data), "{{CSRF}}", s.csrf)
+	// encoding/json escapes HTML delimiters, including the closing tag.
+	initial := ""
+	if v := s.cached.Load(); v != nil {
+		data, _ := json.Marshal(v)
+		initial = string(data)
+	}
+	page = strings.Replace(page, "{{INITIAL}}", initial, 1)
 	page = strings.ReplaceAll(page, "{{HOST}}", "127.0.0.1:"+strconv.Itoa(s.port))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = io.WriteString(w, page)
@@ -246,64 +270,110 @@ type PoolView struct {
 	Codex         *CodexPoolView `json:"codex,omitempty"`
 }
 
-func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) snapshot() (*PoolView, error) {
 	now := s.now()
 	status, err := s.opts.Store.Snapshot(now)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
+		return nil, err
 	}
-	events, err := s.opts.Store.Events()
+	events, err := s.opts.Store.RecentEvents(eventsShown)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
+		return nil, err
 	}
-	if len(events) > eventsShown {
-		events = events[len(events)-eventsShown:]
-	}
-	slices.Reverse(events)
 	if events == nil {
 		events = []agypool.Event{}
 	}
 	view := PoolView{Status: status, Events: events, SignIns: s.signIns.views(), Spend: map[string][]agypool.GroupSpend{}}
-	s.probes.idle(status)
-	_, st, _ := s.opts.Store.Load()
-	for _, account := range status.Accounts {
-		records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), time.Time{})
+	if previous := s.cached.Load(); previous != nil && now.Sub(s.spendAt) < 30*time.Second {
+		view.Spend, view.SpendProblems = previous.Spend, previous.SpendProblems
+	} else {
+		s.spendAt = now
+		_, st, err := s.opts.Store.Load()
 		if err != nil {
-			view.SpendProblems = append(view.SpendProblems, account.Name)
+			return nil, err
 		}
-		view.Spend[account.Name] = agypool.AccountSpend(records, st.Accounts[account.Name], status.Now)
+		for _, account := range status.Accounts {
+			records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), time.Time{})
+			if err != nil {
+				view.SpendProblems = append(view.SpendProblems, account.Name)
+			}
+			view.Spend[account.Name] = agypool.AccountSpend(records, st.Accounts[account.Name], status.Now)
+		}
 	}
 	if s.opts.CodexStore != nil {
 		if codexStatus, err := s.opts.CodexStore.Snapshot(now); err == nil {
-			codexEvents, _ := s.opts.CodexStore.Events()
-			if len(codexEvents) > eventsShown {
-				codexEvents = codexEvents[len(codexEvents)-eventsShown:]
+			codexEvents, err := s.opts.CodexStore.RecentEvents(eventsShown)
+			if err != nil {
+				return nil, err
 			}
-			slices.Reverse(codexEvents)
 			if codexEvents == nil {
 				codexEvents = []codexpool.Event{}
 			}
-			s.codexProbes.idle(codexStatus)
+
 			view.Codex = &CodexPoolView{
 				Status:  codexStatus,
 				Events:  codexEvents,
 				SignIns: s.codexSignIns.views(),
 			}
+		} else {
+			return nil, err
 		}
 	}
 	if store := s.opts.ClaudeStore; store != nil {
 		if cv, e := store.Snapshot(now); e == nil {
 			view.Claude = &cv
-			status := accountpool.Status{QuotaReadable: true}
-			for _, a := range cv.Accounts {
-				status.Accounts = append(status.Accounts, a.AccountStatus)
-			}
-			s.claudeProbes.idle(status)
+		} else {
+			return nil, e
 		}
 	}
-	writeJSON(w, http.StatusOK, view)
+	return &view, nil
+}
+
+func (s *Server) updateCache() {
+	if err := s.refresh(); err != nil {
+		logger := s.opts.Log
+		if logger == nil {
+			logger = log.Printf
+		}
+		logger("refresh account page: %v", err)
+	}
+}
+
+func (s *Server) refresh() error {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	v, err := s.snapshot()
+	if err == nil {
+		s.cached.Store(v)
+	}
+	return err
+}
+
+func (s *Server) pool(w http.ResponseWriter, _ *http.Request) {
+	v := s.cached.Load()
+	if v == nil {
+		s.refreshMu.Lock()
+		var err error
+		v, err = s.snapshot()
+		s.refreshMu.Unlock()
+		if err != nil {
+			writeError(w, 500, err)
+			return
+		}
+	}
+	// Only an open page requests probes. The background refresh never does.
+	s.probes.idle(v.Status)
+	if v.Codex != nil {
+		s.codexProbes.idle(v.Codex.Status)
+	}
+	if v.Claude != nil {
+		status := accountpool.Status{QuotaReadable: true}
+		for _, a := range v.Claude.Accounts {
+			status.Accounts = append(status.Accounts, a.AccountStatus)
+		}
+		s.claudeProbes.idle(status)
+	}
+	writeJSON(w, 200, v)
 }
 
 // write guards a route that changes something: the CSRF header must match,
@@ -320,6 +390,9 @@ func (s *Server) write(next http.HandlerFunc) http.HandlerFunc {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 		next(w, r)
+		if s.cached.Load() != nil {
+			s.updateCache()
+		}
 	}
 }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.22.0
+
+- The accounts page opens with the latest snapshot and shows model usage directly on each provider’s row. Antigravity puts Neon and Carbon first.
+- Pool status and placement check the running job index. Use `peeragent claude-pool status [--json]` to inspect Claude usage and preview routing.
+- Each pool imports readings and events into SQLite. History keeps seven days of full detail, then one reading per hour for each account and group.
+
 ## v0.21.0
 
 ### Added
