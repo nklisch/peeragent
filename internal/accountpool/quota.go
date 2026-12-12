@@ -23,6 +23,8 @@ type Quota struct {
 
 // Window is one limit of a quota group.
 type Window struct {
+	// ReadAt distinguishes partial provider updates from a full reading.
+	ReadAt   time.Time `json:"read_at,omitzero"`
 	ID       string    `json:"id"`
 	Window   string    `json:"window"`
 	Fraction float64   `json:"fraction"`

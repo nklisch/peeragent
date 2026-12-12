@@ -121,6 +121,15 @@ type Account struct {
 	// Thresholds holds per-window usage limits.
 	Thresholds   *Thresholds    `json:"thresholds,omitempty"`
 	WindowLimits map[string]int `json:"window_limits,omitempty"`
+	Claude       *ClaudeOptions `json:"claude,omitempty"`
+}
+
+// ClaudeOptions keeps routing settings apart from the private CLI login.
+// Source is a hash of the local profile ID, never an account identity.
+type ClaudeOptions struct {
+	Source    string `json:"source"`
+	Subagents bool   `json:"subagents,omitempty"`
+	SkipShort bool   `json:"skip_short,omitempty"`
 }
 
 // Config is pool.json: the accounts the designer set up.
@@ -162,6 +171,8 @@ type AccountState struct {
 	CooldownReason    string        `json:"cooldown_reason,omitempty"`
 	Streak            int           `json:"streak,omitempty"`
 	LastUsedAt        time.Time     `json:"last_used_at,omitzero"`
+	// ServedAt records the last completed gateway turn for each model family.
+	ServedAt map[string]time.Time `json:"served_at,omitempty"`
 	// QuotaAskedAt is when a running job was last asked for quota, and
 	// QuotaProbedAt when an idle probe last ran.
 	QuotaAskedAt  time.Time `json:"quota_asked_at,omitzero"`
@@ -214,6 +225,7 @@ func (s State) Clone() State {
 			account.NeedsVerification = &verification
 		}
 		account.ResetOptions = account.ResetOptions.Clone()
+		account.ServedAt = maps.Clone(account.ServedAt)
 		groups := map[string]GroupState{}
 		for group, state := range account.Groups {
 			state.Resets = slices.Clone(state.Resets)

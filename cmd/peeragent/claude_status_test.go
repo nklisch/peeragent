@@ -2,12 +2,13 @@ package main
 
 import (
 	"bytes"
-	"github.com/nklisch/peeragent/internal/accountpool"
-	"github.com/nklisch/peeragent/internal/claudepool"
-	"github.com/nklisch/peeragent/internal/input"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nklisch/peeragent/internal/accountpool"
+	"github.com/nklisch/peeragent/internal/claudepool"
+	"github.com/nklisch/peeragent/internal/input"
 )
 
 func TestClaudePoolStatus(t *testing.T) {
@@ -41,6 +42,18 @@ func TestClaudePoolStatus(t *testing.T) {
 		}
 		if !strings.Contains(b.String(), want) {
 			t.Fatal(b.String())
+		}
+	}
+}
+
+func TestClaudeGatewayCommands(t *testing.T) {
+	for _, cmd := range []string{"serve", "import", "check", "rollback", "install-service"} {
+		r, err := input.Parse([]string{"claude-pool", cmd}, nil, nil)
+		if err != nil || r.Pool.Command != cmd || r.Pool.Provider != "claude" {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+		if _, err := input.Parse([]string{"claude-pool", cmd, "--port", "8080"}, nil, nil); err == nil {
+			t.Fatal("accepted alternate cutover port")
 		}
 	}
 }

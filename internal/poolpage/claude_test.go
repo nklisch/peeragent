@@ -14,6 +14,7 @@ import (
 
 func TestClaudeOverviewAndDetails(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("PATH", dir)
 	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(dir, "jobs"))
 	t.Setenv("PEERAGENT_CLAUDE_POOL_DIR", filepath.Join(dir, "claude"))
 	store, err := claudepool.Open()
@@ -22,6 +23,9 @@ func TestClaudeOverviewAndDetails(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	err = store.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		// The fixture supplies a fresh probe below. Keep page polling from
+		// asking for a real login in an empty directory.
+		st.Accounts = map[string]accountpool.AccountState{"blue": {QuotaProbedAt: now}}
 		cfg.Accounts = []accountpool.Account{{Name: "blue", Enabled: true, Automatic: true}, {Name: "gray"}}
 		return nil, nil
 	})
@@ -37,8 +41,8 @@ func TestClaudeOverviewAndDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, parts := range map[string][]string{
-		"/":                       {`id="claude-section"`, "Routing preview", "How limits work", `id="claude-cards"`},
-		"/app.js":                 {`el("details", { class: "account"`, `el("summary", { class: "overview"`, "Recent jobs", "Usage history", "Use for Fable", "Claim reset", "Usage unavailable"},
+		"/":                       {`id="claude-section"`, "Routing preview", `id="claude-routes"`, "How limits work", `id="claude-cards"`},
+		"/app.js":                 {`el("details", { class: "account"`, `el("summary", { class: "overview"`, "Gateway on", "last served by", "Recent jobs", "Usage history", "Use for Fable", "Claim reset", "Usage unavailable"},
 		"/api/detail/claude/blue": {`"window":"fable"`, `"fraction":0.14`},
 	} {
 		code, body := srv.testDo(t, "GET", path, "")

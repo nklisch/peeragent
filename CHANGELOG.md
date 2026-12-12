@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.23.0
+
+- An optional Linux Claude Code gateway streams turns across subscription accounts, honors provider resets and keeps Fable on a separate route. The accounts page shows model routes.
+- The cutover commands move refreshable logins from a stopped claude-unlimited store and can return the current logins in one step. Installing the unit leaves it off.
+
 ## v0.22.1
 
 - Waiting for a job after its worktree disappears preserves its final report when the job finishes during the lookup.

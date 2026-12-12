@@ -1,0 +1,456 @@
+package claudepool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	maxBody  = 128 << 20
+	patience = 15 * time.Minute
+)
+
+type gateway struct {
+	store    Store
+	source   string
+	upstream string
+	client   *http.Client
+	wait     func(context.Context, time.Duration) bool
+	branches branches
+	slots    chan struct{}
+}
+
+type timedConn struct{ net.Conn }
+
+func (c timedConn) Read(b []byte) (int, error) {
+	if err := c.SetReadDeadline(time.Now().Add(patience)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(b)
+}
+func (c timedConn) Write(b []byte) (int, error) {
+	if err := c.SetWriteDeadline(time.Now().Add(patience)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(b)
+}
+
+func pause(ctx context.Context, delay time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(delay):
+		return true
+	}
+}
+
+func newGateway(s Store, source string) *gateway {
+	dialer := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: patience, TLSHandshakeTimeout: 30 * time.Second,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := dialer.DialContext(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return timedConn{c}, nil
+			},
+		},
+	}
+	return &gateway{store: s, source: source, upstream: "https://api.anthropic.com", client: client, wait: pause, slots: make(chan struct{}, 8)}
+}
+
+// Serve is an explicit cutover action. Neither installing the binary nor
+// starting the pool page ever binds the Messages socket.
+func (s Store) Serve(ctx context.Context) error {
+	source, err := sourceDir()
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp4", address)
+	if err != nil {
+		return busy
+	}
+	defer ln.Close()
+	local, err := privateRead(filepath.Join(source, "placeholder_token"))
+	if err != nil || len(bytes.TrimSpace(local)) == 0 || s.moving() {
+		return invalidStore
+	}
+	g := newGateway(s, source)
+	return g.run(ctx, ln)
+}
+
+func (g *gateway) run(ctx context.Context, ln net.Listener) error {
+	pid := g.store.Path("gateway.pid")
+	if privateWrite(pid, []byte(strconv.Itoa(os.Getpid()))) != nil {
+		return invalidStore
+	}
+	defer os.Remove(pid)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer g.client.CloseIdleConnections()
+	server := &http.Server{Handler: g, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: patience, IdleTimeout: 90 * time.Second,
+		MaxHeaderBytes: 64 << 10, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
+	go func() { <-ctx.Done(); _ = server.Close() }()
+	go g.poll(ctx)
+	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return errors.New("Claude gateway stopped unexpectedly")
+	}
+	return nil
+}
+
+func (g *gateway) poll(ctx context.Context) {
+	for ctx.Err() == nil {
+		v, err := g.store.Snapshot(time.Now().UTC())
+		if err == nil {
+			for _, a := range v.Accounts {
+				if a.Enabled && a.SignIn == "signed_in" && a.QuotaProbeDue {
+					_, _ = g.store.Probe(ctx, a.Name)
+					if !pause(ctx, 2*time.Second) {
+						return
+					}
+				}
+			}
+		}
+		if !pause(ctx, 10*time.Second) {
+			return
+		}
+	}
+}
+
+type message struct {
+	Model    string
+	family   string
+	Metadata struct {
+		User string `json:"user_id"`
+	}
+	user map[string]json.RawMessage
+	raw  []byte
+}
+
+func (m *message) route(r *http.Request) branch {
+	key := branch{r.Header.Get("X-Claude-Code-Session-Id"), r.Header.Get("X-Claude-Code-Agent-Id"), general}
+	for _, part := range strings.FieldsFunc(strings.ToLower(m.Model), func(c rune) bool { return c == '-' || c == '[' || c == '_' }) {
+		if model(part) {
+			key.family = part
+			break
+		}
+	}
+	if json.Unmarshal([]byte(m.Metadata.User), &m.user) == nil {
+		var id string
+		if json.Unmarshal(m.user["session_id"], &id) == nil && id != "" {
+			key.session = id
+		}
+	}
+	return key
+}
+
+// Rewrite only Claude Code's embedded account identity. Keep arbitrary
+// tool arguments (including large integers), device and session IDs intact.
+func (m *message) body(uuid string) ([]byte, error) {
+	if _, ok := m.user["account_uuid"]; !ok || uuid == "" {
+		return m.raw, nil
+	}
+	var root, meta map[string]json.RawMessage
+	if json.Unmarshal(m.raw, &root) != nil || json.Unmarshal(root["metadata"], &meta) != nil {
+		return nil, invalidStore
+	}
+	m.user["account_uuid"], _ = json.Marshal(uuid)
+	user, err := json.Marshal(m.user)
+	if err != nil {
+		return nil, invalidStore
+	}
+	meta["user_id"], _ = json.Marshal(string(user))
+	root["metadata"], err = json.Marshal(meta)
+	if err != nil {
+		return nil, invalidStore
+	}
+	return json.Marshal(root)
+}
+
+func (g *gateway) send(r *http.Request, access string, body []byte) (*http.Response, error) {
+	url := g.upstream + r.URL.Path
+	if r.URL.Query().Get("beta") == "true" {
+		url += "?beta=true"
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	for k, values := range r.Header {
+		switch strings.ToLower(k) {
+		case "content-type", "accept", "user-agent", "anthropic-version", "anthropic-beta", "anthropic-dangerous-direct-browser-access", "x-app", "x-client-request-id", "x-request-id", "x-claude-code-session-id", "x-claude-code-agent-id", "x-claude-code-parent-agent-id":
+			req.Header[k] = values
+		default:
+			if strings.HasPrefix(strings.ToLower(k), "x-stainless-") {
+				req.Header[k] = values
+			}
+		}
+	}
+	req.Header.Set("Authorization", "Bearer "+access)
+	beta := strings.Join(req.Header.Values("Anthropic-Beta"), ",")
+	if !strings.Contains(beta, "oauth-2025-04-20") {
+		req.Header.Set("Anthropic-Beta", strings.TrimPrefix(beta+",oauth-2025-04-20", ","))
+	}
+	return g.client.Do(req)
+}
+
+func (g *gateway) attempt(r *http.Request, name string, m *message) (*http.Response, observation) {
+	ctx := r.Context()
+	body, err := m.body(identity(g.store.ManagedAccountDir(name)))
+	if err != nil {
+		return nil, observation{status: 400}
+	}
+	var rejected string
+	for attempt := 0; attempt < 3; attempt++ {
+		access, err := g.store.access(ctx, name, rejected)
+		if err != nil {
+			if errors.Is(err, signIn) {
+				return nil, observation{status: 401}
+			}
+			return nil, observation{status: 503, after: interval}
+		}
+		resp, err := g.send(r, access, body)
+		o := observation{status: 502}
+		if err == nil {
+			o = observe(resp.StatusCode, resp.Header, time.Now().UTC())
+			if o.status == 401 && rejected == "" && attempt < 2 {
+				resp.Body.Close()
+				rejected = access
+				continue
+			}
+		}
+		if !o.transient() || attempt == 2 || o.after > patience {
+			return resp, o
+		}
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if o.after > 0 {
+			if g.store.record(name, o, time.Now().UTC()) != nil {
+				return nil, o
+			}
+		}
+		if !g.wait(ctx, max(o.after, 2*time.Second<<attempt)) {
+			return nil, o
+		}
+		// Another request may have hit a hard hold while this one slept.
+		cfg, st, err := g.store.Load()
+		account, ok := cfg.Find(name)
+		a := st.Account(name)
+		now := time.Now()
+		if err != nil || !ok || !account.Enabled || a.Cooling(now) || a.SignInBlocked() || now.Before(a.Groups[general].HeldUntil) || now.Before(a.Groups[m.family].HeldUntil) {
+			return nil, observation{status: 503, skip: true}
+		}
+	}
+	return nil, observation{status: 502}
+}
+
+func problem(w http.ResponseWriter, status int, until time.Time) {
+	kind := "api_error"
+	switch status {
+	case 400, 413:
+		kind = "invalid_request_error"
+	case 401:
+		kind = "authentication_error"
+	case 403:
+		kind = "permission_error"
+	case 404:
+		kind = "not_found_error"
+	case 429:
+		kind = "rate_limit_error"
+	case 529:
+		kind = "overloaded_error"
+	}
+	if until.After(time.Now()) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(time.Until(until).Seconds()))))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": "Claude gateway: " + http.StatusText(status)}})
+}
+
+func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	grant, ok := authorize(g.source, r)
+	if !ok {
+		problem(w, 401, time.Time{})
+		return
+	}
+	turn := r.URL.Path == "/v1/messages"
+	post := r.Method == "POST" && (turn || r.URL.Path == "/v1/messages/count_tokens")
+	if !post && !(r.Method == "GET" && r.URL.Path == "/v1/models") {
+		problem(w, 404, time.Time{})
+		return
+	}
+	select {
+	case g.slots <- struct{}{}:
+		defer func() { <-g.slots }()
+	case <-r.Context().Done():
+		return
+	}
+	var msg message
+	if post {
+		var err error
+		msg.raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+		if err != nil {
+			problem(w, 413, time.Time{})
+			return
+		}
+		if json.Unmarshal(msg.raw, &msg) != nil || msg.Model == "" {
+			problem(w, 400, time.Time{})
+			return
+		}
+	}
+	key := msg.route(r)
+	msg.family = key.family
+	tried := map[string]bool{}
+	last := 0
+	for r.Context().Err() == nil {
+		cfg, st, err := g.store.Load()
+		if err != nil || g.store.moving() {
+			problem(w, 503, time.Time{})
+			return
+		}
+		now := time.Now().UTC()
+		v := snapshot(cfg, st, now)
+		pin, strict := v.pin(grant, key.agent)
+		if strict && pin == "" {
+			problem(w, 403, time.Time{})
+			return
+		}
+		retry := v.retryAt(key.family, pin)
+		for i, a := range v.Accounts {
+			if tried[a.Name] {
+				v.Accounts[i].Enabled = false
+			}
+		}
+		distributed := !strict && grant.Mode == "distribute" && key.session != ""
+		name := v.Choose(key.family, v.Routes[key.family], pin)
+		if distributed {
+			name = g.branches.choose(v, key, now, turn)
+		}
+		if name == "" {
+			if last == 0 {
+				last = 503
+				if !retry.IsZero() {
+					last = 429
+				}
+			}
+			problem(w, last, retry)
+			return
+		}
+		// A branch reservation balances concurrent first turns. Release a
+		// failed attempt unless a later turn already renewed that assignment.
+		accepted := false
+		if distributed && turn {
+			defer func() {
+				if !accepted {
+					g.branches.release(key, assignment{name, now})
+				}
+			}()
+		}
+		tried[name] = true
+		resp, o := g.attempt(r, name, &msg)
+		if r.Context().Err() != nil {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return
+		}
+		if o.skip {
+			last = o.status
+			continue
+		}
+		err = g.store.record(name, o, time.Now().UTC())
+		if o.failover() {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if err != nil {
+				problem(w, 503, time.Time{})
+				return
+			}
+			last = o.status
+			continue
+		}
+		if resp == nil || o.status < 200 || o.status >= 300 {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if o.status < 400 || o.status > 599 {
+				o.status = 502
+			}
+			problem(w, o.status, time.Time{})
+			return
+		}
+		msg = message{}
+		// net/http keeps the original request reachable through resp.
+		resp.Request = nil
+		if relay(w, resp) && turn && err == nil {
+			accepted = true
+			_ = g.store.commit(name, key.family, st.Active, !strict && !distributed)
+		}
+		return
+	}
+}
+
+// Once headers are sent there is no path back to the retry loop. Observe
+// event names only, with a bounded tail even on huge, unbroken data lines.
+func relay(w http.ResponseWriter, resp *http.Response) bool {
+	defer resp.Body.Close()
+	for _, k := range []string{"Content-Type", "Request-Id", "X-Request-Id", "Retry-After"} {
+		if v := resp.Header.Get(k); v != "" {
+			w.Header().Set(k, v)
+		}
+	}
+	stream := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
+	w.WriteHeader(resp.StatusCode)
+	ctrl := http.NewResponseController(w)
+	buf := make([]byte, 32<<10)
+	var line []byte
+	stopped, failed := false, false
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			if stream {
+				for _, b := range buf[:n] {
+					if b == '\n' {
+						switch strings.TrimSpace(string(line)) {
+						case "event: message_stop", "event:message_stop":
+							stopped = true
+						case "event: error", "event:error":
+							failed = true
+						}
+						line = line[:0]
+					} else if len(line) < 64 {
+						line = append(line, b)
+					}
+				}
+			}
+			_ = ctrl.SetWriteDeadline(time.Now().Add(patience))
+			if _, e := w.Write(buf[:n]); e != nil || ctrl.Flush() != nil {
+				return false
+			}
+		}
+		if err != nil {
+			if err != io.EOF || stream && !stopped && !failed {
+				panic(http.ErrAbortHandler)
+			}
+			return !failed && (stopped || !stream)
+		}
+	}
+}

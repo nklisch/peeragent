@@ -78,7 +78,8 @@ Usage:
   peeragent codex-pool add|login|test|status|plan|enable|disable|priority|remove ...
                                   Codex accounts Codex jobs rotate across
                                   (peeragent codex-pool for its usage).
-  claude-pool status [--json]     Show Claude usage and routing previews.
+  claude-pool status [--json]     Show Claude usage and model routes.
+  claude-pool --help              Manage the optional local Claude gateway.
 
 Flags:
   --agent <codex|claude|gemini|zai>

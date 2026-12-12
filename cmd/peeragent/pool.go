@@ -34,7 +34,7 @@ func runPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
 		if err != nil {
 			return err
 		}
-		return claudeStatus(os.Stdout, store, pool.JSON)
+		return claudeCommand(ctx, os.Stdout, store, pool)
 	}
 	if pool.Provider == "codex" {
 		return runCodexPoolCommand(ctx, pool)
@@ -714,7 +714,11 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 	if asJSON {
 		return json.NewEncoder(out).Encode(v)
 	}
-	fmt.Fprintln(out, "Claude · routing preview")
+	if v.Gateway {
+		fmt.Fprintln(out, "Claude · gateway running")
+	} else {
+		fmt.Fprintln(out, "Claude · gateway off · routing preview")
+	}
 	if len(v.Accounts) == 0 {
 		fmt.Fprintln(out, "No accounts configured.")
 	}

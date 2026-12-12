@@ -1,5 +1,5 @@
 // Package claudepool manages independent Claude Code sign-ins and usage.
-// Only Claude Code opens its credential store.
+// Claude Code owns login and refresh in each private config directory.
 package claudepool
 
 import (

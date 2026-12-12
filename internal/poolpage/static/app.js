@@ -186,7 +186,16 @@ function render() {
     renderEvents($("codex-events"), view.codex.events || []);
   }
   $("claude-section").hidden = !view.claude;
-  if (view.claude) renderCards($("claude-cards"), view.claude, "claude");
+  if (view.claude) {
+    const { gateway, routes, served } = view.claude;
+    $("claude-mode").textContent = gateway ? "Gateway on · next automatic turn" : "Gateway off · routing preview";
+    $("claude-routes").textContent = view.claude.accounts.length
+      ? ["opus", "sonnet", "haiku", "fable"].map(key =>
+        key[0].toUpperCase() + key.slice(1) + " → " + (routes[key] || "unavailable") +
+        (gateway && served?.[key] && served[key] !== routes[key] ? " (last served by " + served[key] + ")" : "")).join("   ·   ")
+      : "";
+    renderCards($("claude-cards"), view.claude, "claude");
+  }
   renderStrip($("strip"), view);
   renderCards($("cards"), view, "agy");
   renderEvents($("events"), view.events || []);
@@ -439,7 +448,7 @@ function thresholdControls(provider, account) {
   const prefix = provider === "agy" ? "" : provider + "/";
   const base = "/api/" + prefix + "accounts/" + encodeURIComponent(account.name);
   return el("div", { class: "thresholds" }, Object.entries(limits)
-    .filter(([key]) => key !== "5h" || provider === "claude" || hasFiveHourWindow(provider, account))
+    .filter(([key]) => key !== "5h" || (provider === "claude" ? !account.skip_short : hasFiveHourWindow(provider, account)))
     .map(([key, value]) => thresholdSlider((WINDOW_NAMES[key] || key) + " limit",
       "Move automatic work to another account at this percentage used", value, (v, input) =>
         provider === "claude" ? act(base + "/limit", { window: key, limit: v }, input)
@@ -591,7 +600,12 @@ function claudeCard(pool, account) {
         .map(key => el("span", { class: "age" }, WINDOW_NAMES[key] + " usage not reported by Claude Code.")),
       q ? el("span", { class: "age" }, live(time(q.read_at), ms => "Read " + ago(ms))) : null),
     thresholdControls("claude", account),
-    el("p", { class: "section-sub" }, "These choices only affect the preview. Claude Code does not report reset offers here."),
+    account.cooldown_until ? el("p", { class: "section-sub" }, "Cooling until ", resetTime(account.cooldown_until)) : null,
+    Object.entries(account.holds || {}).map(([key, until]) =>
+      el("p", { class: "section-sub" }, (key === "claude" ? "All models" : key) + " on hold until ", resetTime(until))),
+    account.subagents ? el("p", { class: "section-sub" }, "Subagents use this account while enabled.") : null,
+    account.skip_short ? el("p", { class: "section-sub" }, "Five-hour limit check off. Provider holds still apply.") : null,
+    el("p", { class: "section-sub" }, pool.gateway ? "Choices apply on the next automatic turn. Pinned sessions keep their account." : "Preview only while the gateway is off."),
     el("div", { class: "foot" }, route("claude", "Use for general"), route("fable", "Use for Fable"),
       el("span", { class: "sp" }),
       el("button", { type: "button", onclick: () => claudeLogin(account.name, "login") }, "Sign in again"),

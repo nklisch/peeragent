@@ -1,79 +1,163 @@
 # Moving Claude Code sessions to peeragent
 
-## What works now
+The Linux gateway is a separate user service. Installing peeragent or
+restarting the [accounts page](http://127.0.0.1:4319/) leaves it off.
+Only the operator starts the cutover. Keep the old application, service
+unit and settings installed for rollback.
 
-The local accounts page owns an independent Claude pool. Add each subscription
-under a chosen label and complete Claude Code's browser login. Each gets a
-private `CLAUDE_CONFIG_DIR`. While the page is open, peeragent asks that CLI
-for `get_usage` over stream JSON, without a prompt, at most once every five
-minutes per enabled account. It skips transcript analysis. Only numerical
-windows, reset times and supported model categories enter quota history.
+## Settings and sessions
 
-The **routing preview** shows what this pool would choose. It cannot tell
-which account serves an existing Claude Code session. Neither signing in nor
-changing the preview moves a session. There is no connection to the existing
-proxy, import of its data, or new default for Claude jobs.
+The user-level `~/.claude/settings.json` environment points
+`ANTHROPIC_BASE_URL` at `http://127.0.0.1:4317` and supplies
+`ANTHROPIC_AUTH_TOKEN`. No project-level `.claude/settings*.json` routing
+override was found in the development checkouts or worktrees. **No
+settings change.** Keep both entries and leave `ANTHROPIC_API_KEY`
+unset. The switch changes which service owns that exact address.
+Peeragent compares local authorization against the existing local grant
+in place. The upstream receives only the selected account's authorization.
+Leave the local grant files installed. Never print settings, grants,
+credentials or the contents of the accounts page in a handback.
 
-Claude Code's experimental usage reply can omit an entire window, return a
-null percentage or omit a reset. Model rows can be absent on a cached reply
-or filtered by Claude Code. A missing Fable reading means unknown, never
-a measured zero. Selection falls back to shared limits when the model window
-is absent. A reading older than ten minutes stops qualifying. Claude Code
-does not expose reset grants through this control. The status line only
-supplies a subset of windows after a response. Keep manual claims with the
-provider until Claude Code exposes them. Never recover a missing field by
-opening the credential store.
+- Finish all in-flight turns and tool calls before stopping either service.
+  An open stream cannot transfer. Pause new turns and automated launches
+  during the gap. Check tool side effects before resuming interrupted work.
+- Idle Claude Code sessions on the shared grant can stay open. Their next
+  request connects to peeragent. A stale connection may need a retry.
+  Existing per-profile and distributed grants keep their original 30-day
+  expiry. A session pinned to an unsupported profile must finish first.
+  In-memory branch assignments and prompt caches do not migrate.
+- After cutover use plain `claude` and `claude --resume` from the original
+  project. They keep the usual home, transcripts, plugins and permissions.
+  Avoid `cu code` and `claude-unlimited code` while peeragent owns the port.
+  Those launchers expect the old control API and can try to start its daemon.
+  No new legacy session grants are issued. Resume an expired grant with
+  plain Claude Code for automatic routing.
+- Subagents share the session's authorization. An enabled forced subagent
+  account takes precedence. An explicit profile pin stays on its account,
+  including on a provider error. Distributed sessions balance separate
+  branches by session, agent and model family, keeping up to 512 recent
+  assignments for one hour of inactivity. Ordinary sessions follow the
+  model routes on the page. A cold prompt cache can increase usage.
+- Finish or redirect clients that need Codex translation, API-key profiles,
+  desktop integration, usage reset claims or the old dashboard. The listener
+  serves Claude subscription Messages, token counting and the model list.
+  It does not replace the other proxy features or launcher-specific model
+  and context overrides.
 
-## Feature coverage and remaining work
+## Switch on approval
 
-| Existing capability in claude-unlimited | Peeragent path |
-| --- | --- |
-| Subscriptions, refresh, reauthentication, enablement, priority and manual pins | Use native login and refresh in each isolated folder. Recreate labels and limits by hand. Add explicit launch pins and report authentication failures without account identity. |
-| Staggered idle and busy polls with persistent backoff, weekly-only subscriptions, optional five-hour check and manual reset grants | Extend page-driven reads to a resident scheduler with jitter and persistent provider backoff. Accept weekly-only readings. Support disabling the short check for uncapped plans. Keep unknowns visible. |
-| Separate short and weekly cutoffs, model-specific weekly limits and sticky rotation | Use the page limits, including independent model overrides. Keep the general account while eligible. On rotation filter by shared and requested-model capacity first. Prefer Fable-spent subscriptions for other work, then earliest model reset, falling back to weekly reset, then priority. |
-| Independent model routes, manual takeover of Fable or other models, branch and subagent pins | A Fable-only stop moves Fable alone. Keep that choice until unavailable or explicitly moved. Changing general leaves Fable where it was. Merge coincident choices, drop disabled ones, and keep explicit pins from moving automatic routes. Apply this per request only after the transport supports it. |
-| Local Messages proxy, native model aliases, context checks, streamed replies and retry | A launch wrapper can select an account per process. Mid-session rotation needs a supported Claude Code transport that preserves request and tool identifiers, cancellation, streaming and model changes. Test large inputs, bounded buffers, timeouts and disconnected clients. |
-| Provider errors and exhausted pools | Keep actual provider holds separate from configured limits. Expire each on its own reset. Respect Retry-After, cool down permission failures, request fresh login for invalid auth, and return the earliest recovery when all accounts are held. Never replay a partial stream or promote a failing account. |
-| Dashboard, current activity, history, costs, project totals, notifications and widgets | Track account and model on jobs, then compare routing events, live activity and quota history with native readings. Add cost and project summaries only where measurements support them. |
-| API keys, other gateways, Codex translation, catalog and pricing, speech, desktop integration, backups and updater | Leave these in the existing service for clients that need them. Peeragent's direct Codex pool does not replace protocol translation. Do not migrate secret bundles. |
+The disabled unit is installed with `peeragent claude-pool install-service`.
+It uses the stable `~/.local/bin/peeragent` launcher and finds Claude Code
+in `~/.local/bin`. The following steps assume the default user services and
+the same pool root as the page. Run them as the signed-in desktop user.
+Wait for the quiet point above. Stop on any failed command.
 
-## Cutover and rollback
+```sh
+systemctl --user daemon-reload &&
+systemctl --user disable --now claude-unlimited.service &&
+peeragent claude-pool import &&
+systemctl --user enable --now peeragent-claude-gateway.service
+```
 
-1. **Enroll separately.** Leave the existing daemon, launcher, environment
-   and settings alone. Add one account at a time. Confirm login isolation,
-   model windows and local reset times in Claude Code. A mistaken browser
-   choice can duplicate a subscription. Additional polls can hit provider
-   limits. Disable that row and investigate before adding more.
-2. **Compare choices without traffic.** Exercise weekly-only, missing,
-   stale and recovered readings, shared exhaustion, simultaneous model
-   limits, Fable-only takeover and independent reset, pins and disabled
-   accounts. Compare previews against user-observed behavior. No request
-   should run twice. Block rollout on unexplained mismatches.
-3. **Pilot fresh launches.** Build an opt-in launcher that picks the model's
-   account, sets its config directory for that child alone, removes inherited
-   proxy overrides and starts native Claude Code. Check project settings
-   for conflicting routing before launch. Try one disposable session. This
-   changes which local history and plugins the child sees. Resume a session
-   on its original account and launcher. A process-level choice cannot move
-   individual turns between accounts.
-4. **Require a transport decision before proxy parity.** A usage control
-   cannot forward Messages requests. Only pilot a peeragent loopback gateway
-   if an approved provider interface can serve authenticated requests
-   without handing subscription credentials to peeragent. Otherwise keep
-   claude-unlimited for seamless rotation. With that interface, use a new
-   port, point only a test child's `ANTHROPIC_BASE_URL` at the peeragent
-   listener and use a scoped local session grant. Verify native aliases,
-   long streams, cache affinity, model changes, retries and forced pins.
-   Commit route changes on successful turns only. A failed stream needs
-   human review before retrying tool work.
-5. **Switch new sessions gradually.** Once parity holds, change the user's
-   launch shortcut for new sessions only. Keep the old proxy running until
-   every old session and client has drained. Changing global settings or
-   restarting that daemon can strand active streams.
-6. **Switch back** on wrong-account selection, missing tools, unexpected
-   spend or lost streams. Stop admitting new sessions to the pilot. Restore
-   the previous launch shortcut and start fresh sessions with
-   `claude-unlimited code` and their original environment. Let existing
-   pilot turns finish on their original listener. Check tool side effects
-   before resuming interrupted work. Keep both sets of config folders
-   separate. Retire the old service only if no client needs its features.
+The last step points traffic at the new listener. Wait for the first
+staggered usage reads. Repeat the following check until the gateway reports
+fresh usage and a usable Opus route. It prints no labels or login data.
+
+```sh
+peeragent claude-pool check
+```
+
+Start a fresh session with `claude --model opus` and ask for a short
+reply without tools. Verify streaming and the account on the page. Verify
+a second turn in an idle or resumed session and a subagent before releasing
+queued work. If a Fable route is available, verify **Use for Fable** moves
+only that model. Roll back on an unexpected route, login prompt, persistent
+missing usage, dropped output or a local authorization failure.
+
+## Switch back
+
+After draining in-flight work, run one command.
+
+```sh
+peeragent claude-pool rollback
+```
+
+It disables and stops the gateway, reserves the address, converts the
+**current** native logins back to the original Linux store, removes those
+logins and imported rows from peeragent, then enables and starts
+`claude-unlimited.service`. Confirm a fresh turn. The old settings, profile
+labels and thresholds remain in place. Changes made to peeragent's limits
+do not transfer back. A later import reuses the marked folders.
+
+A refusal during import preflight moves no logins. If this was the first
+attempt, restore the untouched service with
+`systemctl --user enable --now claude-unlimited.service`. If the move was
+interrupted, keep both services stopped and repeat the interrupted command.
+The pending marker blocks probes and gateway startup. A matching pair left
+between writing and removing a record can be reconciled. A conflict, missing
+record or changed account identity requires investigation before restarting
+either service. Never restore a stale backup of a rotating refresh token.
+
+## Login ownership and routing
+
+Import first reserves the loopback port and checks the old daemon PID.
+It validates the entire subscription batch before moving any login.
+Linux disk records must contain a refreshable login. Keyring-only and
+pasted access-only records are unsupported. Duplicate grants, duplicate
+labels and unrelated destination folders stop the batch. Valid pool labels
+stay unchanged. Email-shaped or invalid labels get a stable private alias
+based on the local profile ID. The original label stays in the old config.
+Only subscription profiles move. Enabled, automatic, priority, forced
+subagent and five-hour check settings carry over. Fractional thresholds
+round down to a whole percentage.
+
+A private `CLAUDE_CONFIG_DIR` per account lives under
+`~/.config/peeragent/claude-pool/accounts` by default.
+`PEERAGENT_CLAUDE_POOL_DIR` overrides the pool root. The transfer writes
+the native login with mode 0600, syncs it, replaces the source with the
+old store's deletion marker and asks Secret Service to clear any mirror.
+The marker prevents fallback even if that optional clear fails. No export,
+backup or token enters pool state, quota history or command output.
+Claude Code owns refresh. The gateway reads the current native access
+token for each attempt. CLI login, usage and transfer operations share a
+lock. A rejected grant gets one native check and an unchanged rejection
+requires **Sign in again**. Revocation or expiry can still require user
+action. Reauthenticate only the same subscription on its row.
+
+The gateway polls enabled accounts through Claude Code's `get_usage`
+control while idle and busy. The page shares the five-minute probe clock.
+The control sends no prompt. Replies can omit windows and reset times.
+A missing model window falls back to shared capacity. Partial Messages
+headers update only the reported windows. Readings over ten minutes old
+stop qualifying for automatic routing. The page displays the next
+automatic account per family and the last completed account when different.
+With the gateway off it shows a preview.
+
+Automatic routing keeps an eligible account until a shared or model limit
+is reached. Other work favors subscriptions that have spent their Fable
+week, then the earliest model reset or weekly reset, then priority.
+Explicit pins bypass configured limits but respect provider holds.
+The gateway honors independent model holds, shared resets and Retry-After.
+Permission failures cool down with increasing delays. A bare rate limit,
+transport failure or transient server error gets up to three attempts on
+one account, with two- and four-second delays extended by Retry-After.
+A wait over 15 minutes moves to another eligible account without retrying
+early. When none can serve, the response reports the earliest known
+recovery. Request bodies are bounded at 128 MiB. The upstream socket
+timeout is 15 minutes per operation. Client cancellation ends the request.
+A partial stream is never replayed or promoted as a successful turn.
+
+## Offline rehearsal
+
+Run `go test ./internal/claudepool -run '^TestCutoverRehearsal$' -count=1`
+on Linux. It uses a throwaway home, three invented subscriptions, a fake
+Claude Code command, ephemeral loopback ports and a fake upstream.
+The same session received the first stream chunk before the response
+finished. The next Opus turn moved at 80% five-hour use. Fable took over
+on a third account and Sonnet kept the second. A pinned turn retained its
+account. The reverse move removed the imported accounts. The rest of the
+package tests cover returning a renewed grant, interrupted moves, live
+listener refusal, invalid authorization, provider errors, holds, retries,
+disconnection and truncated streams. This rehearsal exercises the transport
+and disk formats. Actual subscriptions, the installed CLI's refresh behavior
+and live session reconnection remain checks for the approved switch.

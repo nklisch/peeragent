@@ -41,6 +41,14 @@ func (s Store) Login(ctx context.Context, name string, add bool) error {
 	if !valid(name) {
 		return errors.New("choose a short label without an email address")
 	}
+	err := s.withLogin(func() error { return s.login(ctx, name, add) })
+	if err == nil {
+		_, _ = s.Probe(ctx, name)
+	}
+	return err
+}
+
+func (s Store) login(ctx context.Context, name string, add bool) error {
 	cfg, _, err := s.Load()
 	if err != nil {
 		return err
@@ -74,11 +82,7 @@ func (s Store) Login(ctx context.Context, name string, add bool) error {
 		st.Accounts[name] = accountpool.AccountState{}
 		return []accountpool.Event{{Kind: accountpool.EventSignedIn, At: now, Account: name}}, nil
 	})
-	if err != nil {
-		return err
-	}
-	_, _ = s.Probe(ctx, name)
-	return nil
+	return err
 }
 
 const interval = 5 * time.Minute
@@ -87,11 +91,21 @@ func (s Store) Probe(ctx context.Context, name string) (bool, error) {
 	if !valid(name) {
 		return false, errors.New("invalid label")
 	}
+	var ok bool
+	err := s.withLogin(func() error {
+		var err error
+		ok, err = s.probe(ctx, name)
+		return err
+	})
+	return ok, err
+}
+
+func (s Store) probe(ctx context.Context, name string) (bool, error) {
 	now := time.Now().UTC()
 	claimed := false
 	err := s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
 		acc, ok := cfg.Find(name)
-		if !ok || !acc.Enabled || now.Sub(st.Account(name).QuotaProbedAt) < interval {
+		if !ok || !acc.Enabled || st.Account(name).SignInBlocked() || st.Account(name).Cooling(now) || now.Sub(st.Account(name).QuotaProbedAt) < interval {
 			return nil, nil
 		}
 		*st = st.Clone()
@@ -104,16 +118,22 @@ func (s Store) Probe(ctx context.Context, name string) (bool, error) {
 	if err != nil || !claimed {
 		return false, err
 	}
-	windows, err := readUsage(ctx, s.ManagedAccountDir(name))
+	dir := s.ManagedAccountDir(name)
+	windows, err := readUsage(ctx, dir)
 	if err != nil {
+		if ctx.Err() == nil && missingLogin(dir) {
+			if e := s.record(name, observation{status: 401}, time.Now().UTC()); e != nil {
+				return false, e
+			}
+			return false, signIn
+		}
 		return false, err
 	}
 	return true, s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
 		if !st.Account(name).QuotaProbedAt.Equal(now) {
 			return nil, nil
 		}
-		*st = accountpool.ApplyQuota(spec, *st, name, accountpool.Readings{Groups: map[string]accountpool.GroupQuota{general: {Windows: windows}}}, accountpool.QuotaFromProbe, now)
-		remember(st, snapshot(*cfg, *st, now))
+		recordWindows(st, name, windows, accountpool.QuotaFromProbe, now)
 		return nil, nil
 	})
 }

@@ -61,7 +61,13 @@ const CodexPoolUsage = `Usage (codex-pool alone shows the status and the account
   peeragent codex-pool serve [--port N] [--open]
   peeragent codex-pool install-service [--port N] [--dry-run]`
 
-const ClaudePoolUsage = "Usage: peeragent claude-pool status [--json]"
+const ClaudePoolUsage = `Usage:
+  peeragent claude-pool status [--json]
+  peeragent claude-pool install-service [--dry-run]
+  peeragent claude-pool import
+  peeragent claude-pool check
+  peeragent claude-pool serve
+  peeragent claude-pool rollback`
 
 func parsePool(provider string, args []string) (Request, error) {
 	cmdName := "agy-pool"
@@ -100,8 +106,11 @@ func parsePool(provider string, args []string) (Request, error) {
 		allowed["add"] = append(allowed["add"], "--device-auth")
 		allowed["login"] = append(allowed["login"], "--device-auth")
 	}
+	if provider == "claude" {
+		allowed = map[string][]string{"status": {"--json", "--text"}, "import": {}, "check": {}, "serve": {}, "install-service": {"--dry-run"}, "rollback": {}}
+	}
 	options, known := allowed[pool.Command]
-	if !known || provider == "claude" && pool.Command != "status" {
+	if !known {
 		return Request{}, fmt.Errorf("unknown %s command %q\n%s", cmdName, pool.Command, usage)
 	}
 	for i := 1; i < len(args); i++ {
@@ -152,7 +161,7 @@ func parsePool(provider string, args []string) (Request, error) {
 	}
 	want := 1
 	switch pool.Command {
-	case "status", "plan", "serve", "install-service":
+	case "status", "plan", "serve", "install-service", "import", "check", "rollback":
 		want = 0
 	case "priority":
 		want = 2

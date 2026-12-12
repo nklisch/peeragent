@@ -415,7 +415,7 @@ group or an account needs signing in; `"notifications_off": true` in
 
 ### Accounts and usage limits
 
-Run `peeragent claude-pool status` for usage and routing previews or add `--json` for scripts.
+Run `peeragent claude-pool status` for usage and model routes or add `--json` for scripts.
 Open the [local accounts page](http://127.0.0.1:4319/) to see each account's
 state, model groups, remaining share and reset time. Expand a row for
 all windows, history, recent jobs, sign-in and available reset actions.
@@ -427,7 +427,7 @@ Existing Stop at and Reserve settings resolve to the lower of Stop at and
 at its limit, automatic placement waits. An explicit `--account NAME` can
 go beyond a configured limit while the provider still has room.
 
-### Claude routing preview
+### Claude Code gateway
 
 Choose **+ Add** under Claude, give the account a label and complete Claude
 Code's browser sign-in on the server machine. Each sign-in has its own
@@ -438,10 +438,13 @@ about every five minutes without sending a prompt. Missing windows and
 reset times are shown as unavailable. Reset grants are unavailable through
 this interface.
 
-Fable can use a separate account when its weekly limit is reached. The
-general and Fable choices preview this independent pool only. Existing
-Claude jobs and sessions keep their current routing. See the
-[Claude migration plan](docs/CLAUDE_POOL.md) for cutover and rollback.
+The optional Linux gateway can switch accounts between turns and keep
+Fable on its own account. The page previews routes until the gateway starts.
+Installing the gateway unit leaves it off. The gateway shares the page's
+usage reads, refreshes through Claude Code and honors provider holds.
+See the [Claude cutover and rollback instructions](docs/CLAUDE_POOL.md)
+before using `peeragent claude-pool import`. It moves refreshable logins
+out of the stopped local claude-unlimited store.
 
 ### Several Codex accounts
 
