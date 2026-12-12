@@ -421,11 +421,10 @@ state, model groups, remaining share and reset time. Expand a row for
 all windows, history, running and recent jobs, and sign-in controls.
 
 Each slider sets the share **used** before automatic placement moves on.
-Defaults are 90% for five hours and 98% weekly. Adjust a slider on the
+Unset limits allow 100% usage. Adjust a slider on the
 account row, then choose **Apply** to save that limit or **Cancel** to undo it.
-Existing Stop at and Reserve settings resolve to the lower of Stop at and
-100 minus Reserve. Editing that window replaces both. If every account is
-at its limit, automatic placement waits. An explicit `--account NAME` can
+A saved stop is the only usage limit. If every account is at its limit,
+automatic placement waits unless a planned reset restores room. An explicit `--account NAME` can
 go beyond a configured limit while the provider still has room.
 
 ### Claude Code gateway
@@ -459,6 +458,7 @@ peeragent codex-pool add NAME            # creates CODEX_HOME for NAME and start
 peeragent codex-pool add NAME --device-auth  # one-time code sign-in, for a browser on another machine
 peeragent codex-pool status              # per account: ready/spent/waiting/needs sign-in,
                                          # 5-hour & weekly usage with reset times, and reset offers
+peeragent codex-pool refresh [NAME]      # read one account or all accounts immediately
 peeragent codex-pool plan                # read-only staggered weekly slots and holds
 ```
 
@@ -472,6 +472,18 @@ grants an account a usage reset credit, a **Claim reset** button appears beside
 that account on the pool page. Review the credit count and expiration,
 then choose **Confirm reset** to spend one credit.
 
+**Plan reset** lets you check or uncheck individual credits. These choices
+survive restarts. Only a job blocked by a usage limit can trigger a planned
+reset. The pool checks usage again and tries other eligible accounts first,
+including accounts waiting for their ideal weekly start. If none has room,
+it spends the marked credit that expires first and reads usage again before
+retrying. The page activity and pool status identify the credit and job.
+
+**Refresh** reads usage immediately. While the page is visible it checks
+spent accounts and accounts with reset offers every few seconds. Codex can
+renew its own sign-in without a prompt. A failed read shows when it failed
+in place of the previous usage.
+
 On the page, **Add Codex account** and **Sign in again** start Codex's browser
 sign-in: the dialog shows a link to OpenAI's sign-in page, which hands the
 sign-in back to Codex on this machine (`http://localhost:1455`), and the dialog
@@ -483,7 +495,8 @@ and the one-time code as plain text with a Copy button. In a terminal,
 else (a pipe, a log, an agent's shell) it is plain text, without terminal color
 codes, as is every piece of Codex output peeragent shows.
 
-Hand-on follows the same rules as the Antigravity pool: the account whose
+Codex treats weekly start slots as preferences. An unused account starts
+early if no started account can take the job. The account whose
 weekly limit resets soonest goes first while both windows have room, then by priority,
 and a Codex job that meets one account's usage limit or sign-in error
 continues on the next enabled account automatically under the same job id.

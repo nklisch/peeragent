@@ -187,14 +187,18 @@ func TestTheActiveAccountMovesOnBeforeItRunsDry(t *testing.T) {
 		t.Skip("quota is read on Linux only")
 	}
 	cfg := three()
-	st := dryAt(quotaLimits.low/2, t0.Add(time.Hour), t0)
+	stop := 90
+	for i := range cfg.Accounts {
+		cfg.Accounts[i].Thresholds = &Thresholds{Stop5h: &stop}
+	}
+	st := dryAt(.05, t0.Add(time.Hour), t0)
 	st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
 	st, d := take(t, cfg, st, Request{Model: neon}, t0.Add(time.Minute))
 	if d.Account != "b" || d.Reason != ReasonNext || d.From != "a" || d.Why == "" {
 		t.Fatalf("low active kept: %+v", d)
 	}
 	// Control: above the threshold the active account stays.
-	ok := dryAt(quotaLimits.low*2, t0.Add(time.Hour), t0)
+	ok := dryAt(.20, t0.Add(time.Hour), t0)
 	ok.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
 	if d := Choose(cfg, ok, Request{Model: neon}, t0.Add(time.Minute)); d.Account != "a" {
 		t.Fatalf("roomy active left: %+v", d)
@@ -296,7 +300,9 @@ func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
 	if q == nil || len(q.Windows) != 2 || q.Windows[1].Fraction != 0.07 || !q.Windows[1].ResetAt.Equal(reset) || q.Source != QuotaFromProbe {
 		t.Fatalf("reading %+v", q)
 	}
-	// Below the threshold, the active account a gives way to b.
+	// Below the configured threshold, the active account a gives way to b.
+	stop := 90
+	cfg.Accounts[0].Thresholds = &Thresholds{Stop5h: &stop}
 	st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
 	if d := Choose(cfg, st, Request{Model: neon}, time.Now()); d.Account != "b" {
 		t.Fatalf("chose %+v", d)

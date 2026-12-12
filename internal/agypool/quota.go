@@ -25,8 +25,6 @@ var quotaLimits = struct {
 	jobEvery   time.Duration
 	probeEvery time.Duration
 	fresh      time.Duration
-	low        float64
-	lowWeekly  float64
 	ask, up    time.Duration
 	probe      time.Duration
 	choose     time.Duration
@@ -38,8 +36,6 @@ var quotaLimits = struct {
 	jobEvery:   time.Minute,
 	probeEvery: 10 * time.Minute,
 	fresh:      10 * time.Minute,
-	low:        0.10,
-	lowWeekly:  0.02,
 	ask:        3 * time.Second,
 	up:         8 * time.Second,
 	probe:      45 * time.Second,
@@ -55,8 +51,6 @@ func currentQuotaLimits() accountpool.QuotaLimits {
 		JobEvery:   quotaLimits.jobEvery,
 		ProbeEvery: quotaLimits.probeEvery,
 		Fresh:      quotaLimits.fresh,
-		Low:        quotaLimits.low,
-		LowWeekly:  quotaLimits.lowWeekly,
 		Ask:        quotaLimits.ask,
 		Up:         quotaLimits.up,
 		Probe:      quotaLimits.probe,

@@ -255,3 +255,15 @@ func TestCodexPoolAutoAdoptsExistingSignIn(t *testing.T) {
 		t.Fatalf("pool.json = %+v (err=%v), want Home=%s", cfg.Accounts, err, existing)
 	}
 }
+
+func TestCodexPoolRefreshOneAndAll(t *testing.T) {
+	codexPoolEnv(t)
+	codexPoolCLI(t, "add", "a")
+	codexPoolCLI(t, "add", "b")
+	if got := codexPoolCLI(t, "refresh", "b"); strings.TrimSpace(got) != "Refreshed b" {
+		t.Fatal("refresh did not select one account")
+	}
+	if got := codexPoolCLI(t, "refresh"); !strings.Contains(got, "Refreshed a") || !strings.Contains(got, "Refreshed b") {
+		t.Fatal("refresh did not visit both accounts")
+	}
+}

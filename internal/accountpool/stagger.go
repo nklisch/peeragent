@@ -69,6 +69,10 @@ func (a AccountState) WeeklyStart(spec *Spec, group string, now time.Time) (star
 // SlotHoldUntil returns when an unstarted enabled automatic account may start
 // a weekly window under the simulated stagger rule.
 func SlotHoldUntil(spec *Spec, cfg Config, st State, group, name string, now time.Time) time.Time {
+	return slotHoldUntil(spec, cfg, st, group, name, now, nil)
+}
+
+func slotHoldUntil(spec *Spec, cfg Config, st State, group, name string, now time.Time, tried map[string]bool) time.Time {
 	if !spec.quotaReadable() {
 		return time.Time{}
 	}
@@ -90,15 +94,21 @@ func SlotHoldUntil(spec *Spec, cfg Config, st State, group, name string, now tim
 		return time.Time{}
 	}
 	var latest time.Time
+	covered := false
 	for _, other := range enabled {
 		if other.Name == name {
 			continue
 		}
-		if start, _, running := st.Account(other.Name).WeeklyStart(spec, group, now); running && start.After(latest) {
-			latest = start
+		if start, _, running := st.Account(other.Name).WeeklyStart(spec, group, now); running {
+			if start.After(latest) {
+				latest = start
+			}
+			if spec.SoftSlots && !tried[other.Name] && st.Account(other.Name).AvailableFor(spec, other, group, now, true) {
+				covered = true
+			}
 		}
 	}
-	if latest.IsZero() {
+	if latest.IsZero() || (spec.SoftSlots && !covered) {
 		return time.Time{}
 	}
 	slot := latest.Add(slotSpacing(len(enabled))).UTC()
@@ -148,7 +158,7 @@ func PlanGroup(spec *Spec, cfg Config, st State, group string, now time.Time) Sl
 			ends:    end,
 			running: running,
 			readyAt: readyAt,
-			blocked: state.SignInBlocked(),
+			blocked: state.SignInBlocked() || spec.SoftSlots && !state.AvailableFor(spec, account, group, now, true),
 		})
 	}
 	slices.SortStableFunc(items, func(a, b entry) int {
@@ -176,11 +186,14 @@ func PlanGroup(spec *Spec, cfg Config, st State, group string, now time.Time) Sl
 				slot = spaced
 			}
 		}
+		actualHold := SlotHoldUntil(spec, cfg, st, group, item.account.Name, now)
+		if spec.SoftSlots && !item.running && !item.blocked && actualHold.IsZero() && i == 0 {
+			slot = now
+		}
 		hold := slot.Sub(item.readyAt)
 		if hold < 0 {
 			hold = 0
 		}
-		actualHold := SlotHoldUntil(spec, cfg, st, group, item.account.Name, now)
 		as := AccountSlot{
 			Account:     item.account.Name,
 			Priority:    item.account.Priority,
@@ -189,7 +202,7 @@ func PlanGroup(spec *Spec, cfg Config, st State, group string, now time.Time) Sl
 			NextSlot:    slot.UTC(),
 			Hold:        hold,
 			HeldUntil:   actualHold,
-			DueNow:      !item.running && actualHold.IsZero() && !slot.After(now),
+			DueNow:      !item.running && (!spec.SoftSlots || !item.blocked) && actualHold.IsZero() && !slot.After(now),
 		}
 		plan.Slots = append(plan.Slots, as)
 		if item.running {

@@ -75,7 +75,7 @@ func TestClaudeOverviewAndDetails(t *testing.T) {
 	}
 	v := get()
 	a := v.Accounts[0]
-	if a.Name != "blue" || v.Routes["fable"] != "blue" || a.Limits["5h"] != 90 || a.Limits["weekly"] != 98 || a.Groups[0].Quota.Windows[1].Fraction != .14 || v.Accounts[1].Groups[0].Quota != nil {
+	if a.Name != "blue" || v.Routes["fable"] != "blue" || a.Limits["5h"] != 100 || a.Limits["weekly"] != 100 || a.Groups[0].Quota.Windows[1].Fraction != .14 || v.Accounts[1].Groups[0].Quota != nil {
 		t.Fatal(v)
 	}
 	if code, _ := srv.testDo(t, "POST", "/api/claude/accounts/blue/limit", `{"window":"fable","limit":86}`); code != 200 {

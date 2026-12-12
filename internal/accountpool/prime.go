@@ -120,7 +120,7 @@ func PrimeDue(spec *Spec, cfg Config, st State, name, group string, now time.Tim
 		return false
 	}
 	state := st.Account(name)
-	if !state.Available(spec, group, now) || !state.Probing(now).IsZero() {
+	if !state.AvailableFor(spec, account, group, now, spec.SoftSlots) || !state.Probing(now).IsZero() {
 		return false
 	}
 	if _, _, running := state.WeeklyStart(spec, group, now); running {

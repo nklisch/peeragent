@@ -19,6 +19,7 @@ type RunningJob struct {
 
 // Status is what `<pool> status` shows, and what --json gives callers and the page.
 type Status struct {
+	ResetEvents   []Event         `json:"reset_events,omitempty"`
 	Root          string          `json:"root"`
 	Now           time.Time       `json:"now"`
 	QuotaReadable bool            `json:"quota_readable"`
@@ -53,6 +54,8 @@ type NextPrimeStatus struct {
 
 // AccountStatus is one account and its groups.
 type AccountStatus struct {
+	PlannedResets   map[string]bool      `json:"planned_resets,omitempty"`
+	UsageFailedAt   time.Time            `json:"usage_failed_at,omitzero"`
 	Name            string               `json:"name"`
 	Priority        int                  `json:"priority"`
 	Enabled         bool                 `json:"enabled"`
@@ -110,7 +113,7 @@ type QuotaView struct {
 func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now time.Time) Status {
 	readable := spec.quotaReadable()
 	pLimits := spec.pLimits()
-	status := Status{Now: now, Accounts: []AccountStatus{}, Groups: []GroupStatus{}, QuotaReadable: readable, QuotaLow: spec.limits().Low}
+	status := Status{Now: now, Accounts: []AccountStatus{}, Groups: []GroupStatus{}, QuotaReadable: readable}
 	if !status.QuotaReadable {
 		status.QuotaNote = spec.QuotaUnreadableNote
 	}
@@ -123,6 +126,8 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 	for _, account := range cfg.Accounts {
 		state := st.Account(account.Name)
 		view := AccountStatus{
+			PlannedResets: account.PlannedResets,
+			UsageFailedAt: state.UsageFailedAt,
 			Name:          account.Name,
 			Priority:      account.Priority,
 			Enabled:       account.Enabled,

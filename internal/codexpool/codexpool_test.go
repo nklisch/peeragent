@@ -178,7 +178,7 @@ func TestClaimResetOnlyOnExplicitCall(t *testing.T) {
 	_ = record
 }
 
-func TestPerAccountStopAndReserveThresholds(t *testing.T) {
+func TestPerAccountAbsoluteStops(t *testing.T) {
 	t0 := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	intPtr := func(v int) *int { return &v }
 	cfg := Config{
@@ -205,7 +205,7 @@ func TestPerAccountStopAndReserveThresholds(t *testing.T) {
 		At: t0,
 	}, QuotaFromProbe, t0)
 
-	// Default rules: weekly drains to 2% before handing on, so a stays active.
+	// With no stop, account a can use its entire allowance.
 	if d := Choose(cfg, st, Request{Model: "gpt-6-luna"}, t0.Add(time.Minute)); d.Account != "a" {
 		t.Fatalf("default weekly drain chose %q, want a", d.Account)
 	}
@@ -216,17 +216,15 @@ func TestPerAccountStopAndReserveThresholds(t *testing.T) {
 		t.Fatalf("stop_weekly=80 chose %+v, want next->b", d)
 	}
 
-	// Raising a's weekly reserve to 20% (15% left <= 20% reserve) holds a even
-	// when b is also unavailable (e.g. disabled), keeping the 20% reserve safe!
-	cfg.Accounts[0].Thresholds = &Thresholds{ReserveWeekly: intPtr(20)}
+	// Without another account the same visible stop explains the refusal.
 	cfg.Accounts[1].Enabled = false
 	d := Choose(cfg, st, Request{Model: "gpt-6-luna"}, t0.Add(time.Minute))
 	if d.Refusal == nil || d.Refusal.Kind != accountpool.KindQuota || !strings.Contains(d.Refusal.Message, "80% limit") {
-		t.Fatalf("reserve_weekly=20 expected refusal mentioning 80%% limit, got %+v", d)
+		t.Fatalf("stop_weekly=80 expected refusal mentioning 80%% limit, got %+v", d)
 	}
 	// Pinned --account a can still run while provider quota > 0.
 	if pinned := Choose(cfg, st, Request{Model: "gpt-6-luna", Only: "a"}, t0.Add(time.Minute)); pinned.Account != "a" {
-		t.Fatalf("pinned a with reserve should still run, got %+v", pinned)
+		t.Fatalf("pinned a with a stop should still run, got %+v", pinned)
 	}
 }
 

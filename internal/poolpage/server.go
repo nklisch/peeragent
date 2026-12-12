@@ -113,6 +113,7 @@ func New(opts Options, port int) (*Server, error) {
 		codexProbes:  newProber(opts.CodexProbe),
 		primer:       newPrimer(opts),
 	}
+	s.codexProbes.codex = true
 	mux := http.NewServeMux()
 	if opts.ClaudeStore != nil {
 		s.claudeProbes = newProber(opts.ClaudeStore.Probe)
@@ -429,21 +430,18 @@ func (s *Server) write(next http.HandlerFunc) http.HandlerFunc {
 }
 
 type accountRequest struct {
-	Priority      *int   `json:"priority"`
-	Confirm       string `json:"confirm"`
-	CreditID      string `json:"credit_id"`
-	Stop5h        *int   `json:"stop_5h"`
-	Reserve5h     *int   `json:"reserve_5h"`
-	StopWeekly    *int   `json:"stop_weekly"`
-	ReserveWeekly *int   `json:"reserve_weekly"`
+	Priority   *int   `json:"priority"`
+	Confirm    string `json:"confirm"`
+	Planned    *bool  `json:"planned"`
+	CreditID   string `json:"credit_id"`
+	Stop5h     *int   `json:"stop_5h"`
+	StopWeekly *int   `json:"stop_weekly"`
 }
 
 func (r accountRequest) thresholds() accountpool.Thresholds {
 	return accountpool.Thresholds{
-		Stop5h:        r.Stop5h,
-		Reserve5h:     r.Reserve5h,
-		StopWeekly:    r.StopWeekly,
-		ReserveWeekly: r.ReserveWeekly,
+		Stop5h:     r.Stop5h,
+		StopWeekly: r.StopWeekly,
 	}
 }
 
@@ -534,6 +532,19 @@ func (s *Server) codexAccount(w http.ResponseWriter, r *http.Request) {
 			} else {
 				said = store.TestedLine(name)
 			}
+		}
+	case "refresh":
+		err = store.Refresh(r.Context(), name)
+		said = "Usage refreshed"
+	case "plan-reset":
+		if req.Planned == nil {
+			writeError(w, http.StatusBadRequest, errors.New("choose whether to plan this credit"))
+			return
+		}
+		err = store.PlanReset(name, req.CreditID, *req.Planned)
+		said = "Automatic reset removed"
+		if *req.Planned {
+			said = "Reset planned for when no account has room"
 		}
 	case "reset":
 		said, err = store.ClaimReset(r.Context(), name, req.CreditID)

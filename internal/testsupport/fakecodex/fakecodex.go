@@ -121,8 +121,14 @@ func appServer() {
 	}
 	used5h := 20.0
 	used7d := 17.0
+	exists := func(file string) bool { _, err := os.Stat(filepath.Join(home, file)); return err == nil }
+	if exists("fake-spent") {
+		used7d = 100
+	}
 	resets := 2
+	consumed := ""
 	if data, err := os.ReadFile(filepath.Join(home, "fake-reset-consumed")); err == nil && len(data) > 0 {
+		consumed = string(data)
 		used5h = 0
 		used7d = 0
 		resets = 1
@@ -149,6 +155,9 @@ func appServer() {
 		case "initialize":
 			_ = enc.Encode(map[string]any{"id": *req.ID, "result": map[string]any{"codexHome": home}})
 		case "account/read":
+			if req.Params["refreshToken"] == true {
+				_ = os.WriteFile(filepath.Join(home, "fake-renewed"), []byte("yes"), 0600)
+			}
 			_ = enc.Encode(map[string]any{
 				"id": *req.ID,
 				"result": map[string]any{
@@ -161,6 +170,20 @@ func appServer() {
 				},
 			})
 		case "account/rateLimits/read":
+			if exists("fake-unauthorized") && !exists("fake-renewed") || exists("fake-revoked") {
+				_ = enc.Encode(map[string]any{"id": *req.ID, "error": map[string]any{"code": -1, "message": "401 Unauthorized"}})
+				continue
+			}
+			if exists("fake-failed") {
+				_ = enc.Encode(map[string]any{"id": *req.ID, "error": map[string]any{"code": -1, "message": "temporarily unavailable"}})
+				continue
+			}
+			var credits []map[string]any
+			for i, id := range []string{"rc_1", "rc_2"} {
+				if id != consumed {
+					credits = append(credits, map[string]any{"id": id, "resetType": "codexRateLimits", "status": "available", "grantedAt": time.Now().Add(-24 * time.Hour).Unix(), "expiresAt": exp - int64(i)*3600, "title": "Full reset", "description": "Free reset credit"})
+				}
+			}
 			_ = enc.Encode(map[string]any{
 				"id": *req.ID,
 				"result": map[string]any{
@@ -186,22 +209,16 @@ func appServer() {
 					},
 					"rateLimitResetCredits": map[string]any{
 						"availableCount": resets,
-						"credits": []map[string]any{
-							{
-								"id":          "rc_1",
-								"resetType":   "codexRateLimits",
-								"status":      "available",
-								"grantedAt":   time.Now().UTC().Add(-24 * time.Hour).Unix(),
-								"expiresAt":   exp,
-								"title":       "Full reset",
-								"description": "Free reset credit",
-							},
-						},
+						"credits":        credits,
 					},
 				},
 			})
 		case "account/rateLimitResetCredit/consume":
-			_ = os.WriteFile(filepath.Join(home, "fake-reset-consumed"), []byte("1"), 0o600)
+			id, _ := req.Params["creditId"].(string)
+			if id == "" {
+				id = "rc_1"
+			}
+			_ = os.WriteFile(filepath.Join(home, "fake-reset-consumed"), []byte(id), 0o600)
 			_ = enc.Encode(map[string]any{
 				"id":     *req.ID,
 				"result": map[string]any{"outcome": "reset"},

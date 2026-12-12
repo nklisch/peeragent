@@ -291,3 +291,8 @@ button.pri,a.button.pri{color:var(--card)}
 
 /* Let the browser lay out closed cards before the first expansion. */
 .account:not([open])::details-content{content-visibility:visible;visibility:hidden;block-size:0;overflow:clip}
+.read-age{display:flex;gap:4px;align-items:center;flex-wrap:wrap;flex-basis:100%;font-size:11px}
+.offer button.plan-reset{min-height:22px;padding:0 4px;font-size:12px;color:var(--acc)}
+.credit-choice{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 0;border-top:1px solid var(--line);cursor:pointer}
+.credit-choice input{accent-color:var(--acc);width:18px;height:18px}
+.reset-dialog strong{overflow-wrap:anywhere}

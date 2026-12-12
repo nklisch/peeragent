@@ -173,6 +173,8 @@ async function refresh() {
   try {
     const data = await api("/api/pool");
     if (request !== id) return;
+    // A restarted page service has a new write key. Renew the page once.
+    if (!data.identities) { location.reload(); return; }
     present(data);
     $("stale").hidden = true;
 
@@ -403,6 +405,7 @@ function quotaLine(poolView, provider, account, g) {
     return el("span", { class: "quota none", title: poolView.quota_note || "" }, "Quota is not read on this host.");
   }
   const q = g.quota;
+  if (account.usage_failed_at) return el("span", { class: "quota" }, readingAge(account));
   if (!q) {
     const probing = (account.running || []).length === 0 && account.enabled && account.sign_in === "signed_in";
     return el("span", { class: "quota none" }, probing && account.quota_probe_due ? "Usage not read yet: asking " + toolName + "…" : "Usage not read yet.");
@@ -448,7 +451,7 @@ function spendLine(group, s) {
 function hasFiveHourWindow(provider, account) {
   if (provider === "agy") return true;
   const t = account.thresholds || {};
-  if ((t.stop_5h !== undefined && t.stop_5h !== 90)) return true;
+  if ((t.stop_5h !== undefined && t.stop_5h !== 100)) return true;
   let sawQuota = false;
   for (const g of account.groups || []) {
     if (g.quota && (g.quota.windows || []).length > 0) {
@@ -576,6 +579,17 @@ function modelStrip(provider, windows, account) {
   return points;
 }
 
+function readingAge(account) {
+  const failed = account.usage_failed_at;
+  const stamp = time(failed || account.groups?.[0]?.quota?.read_at);
+  if (!stamp) return "Usage not read";
+  return el("span", { class: failed ? "bad" : "", title: new Date(stamp).toLocaleString() },
+    failed ? "Read failed " : "Read ", live(stamp, ms => {
+      const seconds = Math.max(0, Math.floor((now() - ms) / 1000));
+      return seconds < 60 ? seconds + "s ago" : ago(ms);
+    }));
+}
+
 function overview(pool, provider, a) {
   const groups = a.groups || [];
   const windows = groups.flatMap(g => (g.quota?.windows || []).map(w => ({ ...w, group: g.group, stale: g.quota.stale })));
@@ -597,7 +611,10 @@ function overview(pool, provider, a) {
   else if (a.running?.length) extra = a.running.length + " running";
   const reset = tight && (WINDOW_NAMES[tight.window] || tight.window);
   return el("summary", { class: "overview" },
-    el("span", { class: "identity" }, el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null, roles.length ? el("small", {}, roles.join(" + ")) : null),
+    el("span", { class: "identity" }, el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null, roles.length ? el("small", {}, roles.join(" + ")) : null,
+      provider === "codex" ? el("span", { class: "read-age" }, readingAge(a),
+        el("button", { type: "button", class: "link", onclick: e =>
+          act("/api/codex/accounts/" + encodeURIComponent(a.name) + "/refresh", {}, e.target) }, "Refresh")) : null),
     el("span", { class: "pill " + tone }, word),
     el("span", { class: "balance" }, modelStrip(provider, windows, a)),
     el("span", { class: "extra" }, provider === "codex" && a.reset_options?.available_resets ? resetOffer(a) : extra),
@@ -625,6 +642,7 @@ function accountRow(pool, provider, account, row) {
     const jobs = runningJobs(account.running, expanded);
     if (jobs) body.querySelector(".foot").before(jobs);
     syncChildren(row, [overview(pool, provider, account), body, history]);
+    row.querySelector(".offer")?._syncPlans(account);
     row._state = state;
   }
   if (row.open) historyBlock(provider, account.name, row.querySelector(".history"));
@@ -685,9 +703,46 @@ function resetOffer(account) {
     el("div", { class: "expiry" }, dates.length ? ["Expires",
       el("span", {}, dates.map(date => resetTime(new Date(date).toISOString())))] : "Expiry unknown."),
     el("div", { class: "reset-actions" }, cancel, confirm));
-  const offer = el("span", { class: "offer" }, start, el("small", {}, count + " free"), prompt);
+  const plans = (credits || []).filter(c => c.id && (!c.status || c.status === "available"));
+  const planned = plans.filter(c => account.planned_resets?.[c.id]).length;
+  const plan = el("button", { type: "button", class: "link plan-reset", "aria-haspopup": "dialog",
+    onclick: () => settings.showModal() }, planned ? planned + " planned" : "Plan reset");
+  const settings = el("dialog", { class: "reset-dialog", "aria-label": "Plan reset" },
+    el("strong", {}, "Plan resets for " + account.identity),
+    el("p", {}, "Use a checked credit only if a job hits this account’s limit and no other account has room. The earliest expiration goes first."),
+    plans.map((credit, i) => {
+      const checked = Boolean(account.planned_resets?.[credit.id]);
+      const input = el("input", { type: "checkbox", checked, onchange: async e => {
+        const box = e.target;
+        box.disabled = true;
+        try {
+          await api("/api/codex/accounts/" + encodeURIComponent(account.name) + "/plan-reset",
+            { credit_id: credit.id, planned: box.checked });
+          setText(plan, settings.querySelectorAll("input:checked").length ?
+            settings.querySelectorAll("input:checked").length + " planned" : "Plan reset");
+        } catch (err) {
+          box.checked = !box.checked;
+          setText(settings.querySelector(".bad"), err.message);
+        } finally { box.disabled = false; refresh(); }
+      } });
+      return el("label", { class: "credit-choice" }, input, "Credit " + (i + 1),
+        credit.expires_at ? [" · expires ", resetTime(credit.expires_at)] : " · expiry unknown");
+    }),
+    el("div", { class: "bad", role: "alert" }),
+    el("div", { class: "reset-actions" }, el("button", { type: "button", onclick: () => settings.close() }, "Done")));
+  const offer = el("span", { class: "offer" }, start, el("small", {}, count + " free"), prompt,
+    plans.length ? [plan, settings] : null);
   offer._key = account.identity + JSON.stringify(account.reset_options.reset_credits) + count;
+  // Keep an open dialog and its keyboard focus during background reads.
   offer._static = true;
+  offer._syncPlans = account => {
+    if (settings.open) return;
+    const n = plans.filter(c => account.planned_resets?.[c.id]).length;
+    setText(plan, n ? n + " planned" : "Plan reset");
+    settings.querySelectorAll("input").forEach((input, i) => {
+      input.checked = Boolean(account.planned_resets?.[plans[i].id]);
+    });
+  };
   return offer;
 }
 

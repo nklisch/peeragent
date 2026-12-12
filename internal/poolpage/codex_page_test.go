@@ -98,13 +98,13 @@ func TestPoolPageShowsCodexAccountsAndThresholdsAndManualReset(t *testing.T) {
 	}
 
 	// Apply saves the selected threshold for either provider.
-	if code, body := do("POST", "/api/accounts/agy-one/thresholds", `{"stop_5h":80,"reserve_weekly":15}`, false); code != http.StatusForbidden {
+	if code, body := do("POST", "/api/accounts/agy-one/thresholds", `{"stop_5h":80}`, false); code != http.StatusForbidden {
 		t.Fatalf("expected 403 without CSRF, got %d %s", code, body)
 	}
-	if code, body := do("POST", "/api/accounts/agy-one/thresholds", `{"stop_5h":80,"reserve_weekly":15}`, true); code != http.StatusOK {
+	if code, body := do("POST", "/api/accounts/agy-one/thresholds", `{"stop_5h":80}`, true); code != http.StatusOK {
 		t.Fatalf("agy thresholds: %d %s", code, body)
 	}
-	if code, body := do("POST", "/api/codex/accounts/default/thresholds", `{"stop_weekly":85,"reserve_5h":10}`, true); code != http.StatusOK {
+	if code, body := do("POST", "/api/codex/accounts/default/thresholds", `{"stop_weekly":85}`, true); code != http.StatusOK {
 		t.Fatalf("codex thresholds: %d %s", code, body)
 	}
 
@@ -113,10 +113,10 @@ func TestPoolPageShowsCodexAccountsAndThresholdsAndManualReset(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &pv); err != nil {
 		t.Fatal(err)
 	}
-	if pv.Accounts[0].Thresholds.Stop5h != 80 || pv.Accounts[0].Thresholds.StopWeekly != 85 {
+	if pv.Accounts[0].Thresholds.Stop5h != 80 || pv.Accounts[0].Thresholds.StopWeekly != 100 {
 		t.Fatalf("agy thresholds not reflected: %+v", pv.Accounts[0].Thresholds)
 	}
-	if pv.Codex.Accounts[0].Thresholds.StopWeekly != 85 || pv.Codex.Accounts[0].Thresholds.Stop5h != 90 {
+	if pv.Codex.Accounts[0].Thresholds.StopWeekly != 85 || pv.Codex.Accounts[0].Thresholds.Stop5h != 100 {
 		t.Fatalf("codex thresholds not reflected: %+v", pv.Codex.Accounts[0].Thresholds)
 	}
 
@@ -253,5 +253,46 @@ func TestCodexBrowserSignInIsDefaultAndOneAtATime(t *testing.T) {
 	_, _, s = waitCodexSignIn(t, srv, started.ID, "failed")
 	if !strings.Contains(s.Message, "Error: the sign-in was refused") || strings.ContainsRune(s.Message, 0x1b) {
 		t.Fatalf("failed sign-in says %q", s.Message)
+	}
+}
+
+func TestPlanResetAndRefreshOnPage(t *testing.T) {
+	fakecodex.Install(t)
+	s := codexpool.Store{Root: t.TempDir()}
+	if _, err := s.Add(t.Context(), codexpool.SignInIO{}, codexpool.AddOptions{Name: "blue"}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := New(Options{Store: agypool.Store{Root: t.TempDir()}, CodexStore: &s}, testPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := page.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	post := func(action, body string) {
+		t.Helper()
+		if code, _ := page.testDo(t, "POST", "/api/codex/accounts/blue/"+action, body); code != 200 {
+			t.Fatal(action, code)
+		}
+	}
+	post("plan-reset", `{"credit_id":"rc_2","planned":true}`)
+	if !page.cached.Load().Codex.Accounts[0].PlannedResets["rc_2"] {
+		t.Fatal("mark missing from poll")
+	}
+	post("plan-reset", `{"credit_id":"rc_2","planned":false}`)
+	if page.cached.Load().Codex.Accounts[0].PlannedResets["rc_2"] {
+		t.Fatal("mark survived unmark")
+	}
+	if err := os.WriteFile(filepath.Join(s.AccountDir("blue"), "fake-spent"), []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	post("refresh", "{}")
+	if page.cached.Load().Codex.Groups[0].Spent != 1 {
+		t.Fatal("manual read missed stop")
+	}
+	post("reset", "{}")
+	a := page.cached.Load().Codex.Accounts[0]
+	if a.ResetOptions.AvailableResets != 1 || a.Groups[0].State != "ready" {
+		t.Fatal("claim did not refresh cached account")
 	}
 }

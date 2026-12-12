@@ -103,6 +103,30 @@ func runCodexPoolCommand(ctx context.Context, pool *input.PoolRequest) error {
 		return codexPoolAdd(ctx, out, store, pool)
 	case "login":
 		return codexPoolSignIn(ctx, out, store, pool.Name, pool.NoBrowser || pool.DeviceAuth)
+	case "refresh":
+		if _, err := store.EnsureAdopted(); err != nil {
+			return err
+		}
+		names := []string{pool.Name}
+		if pool.Name == "" {
+			cfg, _, err := store.Load()
+			if err != nil {
+				return err
+			}
+			names = nil
+			for _, a := range cfg.Accounts {
+				names = append(names, a.Name)
+			}
+		}
+		var failures []error
+		for _, name := range names {
+			if err := store.Refresh(ctx, name); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			fmt.Fprintln(out, "Refreshed", name)
+		}
+		return errors.Join(failures...)
 	case "test":
 		outcome, err := store.Test(ctx, pool.Name)
 		if err != nil {
@@ -458,9 +482,18 @@ func renderPoolStatus(out io.Writer, spec *accountpool.Spec, root string, snapsh
 		for _, line := range codexpool.FormatResetSummary(account.ResetOptions, status.Now) {
 			fmt.Fprintf(table, "  \t%s\n", line)
 		}
+		if !account.UsageFailedAt.IsZero() {
+			fmt.Fprintf(table, "  \tUsage read failed %s ago\n", status.Now.Sub(account.UsageFailedAt).Round(time.Second))
+		}
+		for id := range account.PlannedResets {
+			fmt.Fprintf(table, "  \tPlanned reset credit %s\n", id)
+		}
 		for _, job := range account.Running {
 			fmt.Fprintf(table, "  running\t%s %s (%s)\n", job.JobID, job.Model, job.CWD)
 		}
+	}
+	for _, e := range status.ResetEvents {
+		fmt.Fprintf(table, "%s\t%s %s\n", e.At.Local().Format(time.RFC3339), e.Account, e.Text)
 	}
 	err = table.Flush()
 	fmt.Fprintln(out)

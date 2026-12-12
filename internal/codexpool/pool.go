@@ -138,6 +138,7 @@ var primeLimits = accountpool.DefaultPrimeLimits()
 // Spec is the Codex pool's provider specification.
 var Spec = &accountpool.Spec{
 	Provider:        "codex",
+	SoftSlots:       true,
 	DisplayName:     "Codex",
 	CommandName:     "codex-pool",
 	Agent:           "codex",

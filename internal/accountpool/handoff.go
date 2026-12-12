@@ -82,6 +82,8 @@ func ContinuationPrompt(provider string, handoff Handoff, lastWords, prompt stri
 
 // JobPort connects a job's attempts to a Store.
 type JobPort struct {
+	// Recover gets one chance to refresh a refused request outside pool.lock.
+	Recover  func(context.Context, Ask) (Ask, error)
 	Store    Store
 	OnChoose func(account string) error
 	Probe    func(ctx context.Context, account string, groups []string) (bool, error)
@@ -109,6 +111,14 @@ func (p JobPort) Next(ctx context.Context, ask Ask) (AccountTarget, *Refusal, er
 	for {
 		p.probeBeforeChoice(preflight, ask, probed)
 		account, refusal, probing, err := p.next(ask)
+		if err == nil && refusal != nil && refusal.Kind != KindFailed && p.Recover != nil {
+			ask, err = p.Recover(ctx, ask)
+			if err != nil {
+				return AccountTarget{}, nil, err
+			}
+			p.Recover = nil
+			continue
+		}
 		if err != nil || probing.IsZero() {
 			return account, refusal, err
 		}
@@ -137,7 +147,7 @@ func (p JobPort) next(ask Ask) (AccountTarget, *Refusal, time.Time, error) {
 		}
 		group := p.Store.Spec.groupOf(ask.Model)
 		if decision.Refusal != nil {
-			if decision.Refusal.Kind != KindQuota || decision.Refusal.Scope != ScopePool {
+			if p.Recover != nil || decision.Refusal.Kind != KindQuota || decision.Refusal.Scope != ScopePool {
 				return nil, nil
 			}
 			return []Event{{At: now, Kind: EventPoolSpent, Group: group, Model: ask.Model, Job: ask.Job, Until: decision.Refusal.ResetsAt, Text: decision.Refusal.Message}}, nil

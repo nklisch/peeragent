@@ -60,7 +60,11 @@ func Choose(spec *Spec, cfg Config, st State, req Request, now time.Time) Decisi
 		return refuse(KindFailed, fmt.Sprintf("the account pool has no enabled automatic account; enable one with `peeragent %s enable NAME`, or pin a job with --account NAME", spec.CommandName), ScopePool)
 	}
 	if req.Prefer != "" {
-		for _, account := range scope {
+		preferred := scope
+		if spec.SoftSlots {
+			preferred = candidates
+		}
+		for _, account := range preferred {
 			if account.Name == req.Prefer && available(account, true) {
 				return Decision{Account: account.Name, Reason: ReasonResumed}
 			}
@@ -90,7 +94,7 @@ func AutomaticCandidates(spec *Spec, cfg Config, st State, group string, tried m
 	for _, account := range cfg.Accounts {
 		if account.Enabled && account.Automatic {
 			scope = append(scope, account)
-			if !tried[account.Name] && st.Account(account.Name).AvailableFor(spec, account, group, now, true) && SlotHoldUntil(spec, cfg, st, group, account.Name, now).IsZero() {
+			if !tried[account.Name] && st.Account(account.Name).AvailableFor(spec, account, group, now, true) && slotHoldUntil(spec, cfg, st, group, account.Name, now, tried).IsZero() {
 				candidates = append(candidates, account)
 			}
 		}
@@ -232,7 +236,7 @@ func refusal(spec *Spec, cfg Config, st State, accounts []Account, group string,
 // FirstBack is the earliest time an account takes the group again.
 func FirstBack(spec *Spec, cfg Config, st State, accounts []Account, group string, now time.Time, countSlots bool) (time.Time, string) {
 	var plan SlotPlan
-	if countSlots && spec.quotaReadable() {
+	if countSlots && !spec.SoftSlots && spec.quotaReadable() {
 		plan = PlanGroup(spec, cfg, st, group, now)
 	}
 	var at time.Time
@@ -244,7 +248,7 @@ func FirstBack(spec *Spec, cfg Config, st State, accounts []Account, group strin
 				continue
 			}
 			back := state.HoldUntilFor(spec, account, group, now, countSlots)
-			if countSlots {
+			if countSlots && !spec.SoftSlots {
 				if slot := SlotHoldUntil(spec, cfg, st, group, account.Name, now); slot.After(back) {
 					back = slot
 				}

@@ -55,13 +55,10 @@ func (c Config) WithEmail(email string) (Account, bool) {
 	return Account{}, false
 }
 
-// Thresholds stores usage limits in pool.json. Older files can also
-// specify a reserve, equivalent to a limit of 100 minus the reserve.
+// Thresholds stores only the visible stops. Unset windows use the full allowance.
 type Thresholds struct {
-	Stop5h        *int `json:"stop_5h,omitempty"`
-	Reserve5h     *int `json:"reserve_5h,omitempty"`
-	StopWeekly    *int `json:"stop_weekly,omitempty"`
-	ReserveWeekly *int `json:"reserve_weekly,omitempty"`
+	Stop5h     *int `json:"stop_5h,omitempty"`
+	StopWeekly *int `json:"stop_weekly,omitempty"`
 }
 
 // ResolvedThresholds are the effective 0-100% thresholds for an account.
@@ -70,44 +67,26 @@ type ResolvedThresholds struct {
 	StopWeekly int `json:"stop_weekly"`
 }
 
-func ResolveThresholds(spec *Spec, account Account) ResolvedThresholds {
-	limits := spec.limits()
+func ResolveThresholds(_ *Spec, account Account) ResolvedThresholds {
 	t := account.Thresholds
 	if t == nil {
 		t = &Thresholds{}
 	}
-	return ResolvedThresholds{
-		Stop5h:     usageLimit(t.Stop5h, t.Reserve5h, limits.Low),
-		StopWeekly: usageLimit(t.StopWeekly, t.ReserveWeekly, limits.LowWeekly),
+	limit := func(stop *int) int {
+		if stop == nil {
+			return 100
+		}
+		return min(100, max(0, *stop))
 	}
-}
-
-func usageLimit(stop, reserve *int, low float64) int {
-	limit := clampPct(int(100 - low*100 + 0.5))
-	if stop != nil {
-		limit = clampPct(*stop)
-	}
-	if reserve != nil {
-		limit = min(limit, 100-clampPct(*reserve))
-	}
-	return limit
-}
-
-func clampPct(v int) int {
-	if v < 0 {
-		return 0
-	}
-	if v > 100 {
-		return 100
-	}
-	return v
+	return ResolvedThresholds{Stop5h: limit(t.Stop5h), StopWeekly: limit(t.StopWeekly)}
 }
 
 // Account is one account in pool.json.
 type Account struct {
-	Name     string `json:"name"`
-	Priority int    `json:"priority"`
-	Enabled  bool   `json:"enabled"`
+	PlannedResets map[string]bool `json:"planned_resets,omitempty"`
+	Name          string          `json:"name"`
+	Priority      int             `json:"priority"`
+	Enabled       bool            `json:"enabled"`
 	// Automatic accounts are chosen for unpinned jobs; a manual one only by
 	// --account.
 	Automatic  bool   `json:"automatic"`
@@ -165,6 +144,7 @@ type State struct {
 // AccountState is what is known of one account. Every time in it is an
 // instant compared with now: a hold or a cooldown past its time is none.
 type AccountState struct {
+	UsageFailedAt     time.Time     `json:"usage_failed_at,omitzero"`
 	NeedsSignIn       time.Time     `json:"needs_sign_in,omitzero"`
 	NeedsVerification *Verification `json:"needs_verification,omitempty"`
 	CooldownUntil     time.Time     `json:"cooldown_until,omitzero"`

@@ -253,7 +253,7 @@ func (s Store) SetPriority(name string, priority int) (string, error) {
 	return s.base().SetPriority(name, priority)
 }
 
-// SetThresholds updates the account's per-window stop and reserve thresholds.
+// SetThresholds updates the account's per-window usage limits.
 func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 	return s.base().SetThresholds(name, patch)
 }

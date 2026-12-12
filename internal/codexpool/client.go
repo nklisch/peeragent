@@ -134,6 +134,17 @@ func ProbeAccount(ctx context.Context, codexHome string) (ProbeResult, error) {
 	}
 	began := time.Now().UTC()
 	res, err := probeViaAppServer(ctx, path, codexHome, began)
+	if err == nil && res.Outcome.Kind == accountpool.KindSignIn {
+		// Wait for Codex to finish renewing before starting another usage read.
+		// Sending these two requests together races the old sign-in.
+		_, renewErr := runAppServerSession(ctx, path, codexHome, []map[string]any{
+			{"jsonrpc": "2.0", "id": 2, "method": "account/read", "params": map[string]any{"refreshToken": true}},
+		})
+		if renewErr != nil {
+			return failedUsage(), errors.New("Codex could not check sign-in renewal")
+		}
+		return probeViaAppServer(ctx, path, codexHome, time.Now().UTC())
+	}
 	if err == nil {
 		return res, nil
 	}
@@ -147,7 +158,7 @@ func ProbeAccount(ctx context.Context, codexHome string) (ProbeResult, error) {
 	} else if errors.Is(statusErr, errNotLoggedIn) {
 		return ProbeResult{Outcome: accountpool.Outcome{Kind: accountpool.KindSignIn, Message: "not signed in"}}, nil
 	}
-	return ProbeResult{Outcome: accountpool.Outcome{Kind: accountpool.KindFailed, Message: err.Error()}}, err
+	return ProbeResult{Outcome: accountpool.Outcome{Kind: accountpool.KindFailed, Message: "Codex usage unavailable"}}, errors.New("Codex usage unavailable")
 }
 
 var errNotLoggedIn = errors.New("not logged in")
@@ -209,8 +220,7 @@ func runAppServerSession(ctx context.Context, codexPath, codexHome string, reque
 	if err != nil {
 		return nil, err
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd.Stderr = io.Discard
 	owned, err := executil.StartOwned(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("start codex app-server: %w", err)
@@ -266,7 +276,7 @@ func runAppServerSession(ctx context.Context, codexPath, codexHome string, reque
 			if id == 1 && !initializedSent {
 				initializedSent = true
 				if env.Error != nil {
-					done <- readResult{got, fmt.Errorf("initialize failed: %s", env.Error.Message)}
+					done <- readResult{got, errors.New("codex app-server initialization failed")}
 					return
 				}
 				if err := writeMsg(map[string]any{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}}); err != nil {
@@ -296,11 +306,7 @@ func runAppServerSession(ctx context.Context, codexPath, codexHome string, reque
 			done <- readResult{got, err}
 			return
 		}
-		msg := strings.TrimSpace(termtext.Strip(stderr.String()))
-		if msg == "" {
-			msg = "codex app-server exited before answering"
-		}
-		done <- readResult{got, errors.New(msg)}
+		done <- readResult{got, errors.New("codex app-server exited before answering")}
 	}()
 
 	select {
@@ -312,6 +318,10 @@ func runAppServerSession(ctx context.Context, codexPath, codexHome string, reque
 	}
 }
 
+func failedUsage() ProbeResult {
+	return ProbeResult{Outcome: accountpool.Outcome{Kind: accountpool.KindFailed, Message: "Codex usage read failed"}}
+}
+
 func probeViaAppServer(ctx context.Context, codexPath, codexHome string, began time.Time) (ProbeResult, error) {
 	reqs := []map[string]any{
 		{"jsonrpc": "2.0", "id": 2, "method": "account/read", "params": map[string]any{}},
@@ -319,14 +329,14 @@ func probeViaAppServer(ctx context.Context, codexPath, codexHome string, began t
 	}
 	resps, err := runAppServerSession(ctx, codexPath, codexHome, reqs)
 	if err != nil {
-		return ProbeResult{}, err
+		return failedUsage(), err
 	}
 	out := ProbeResult{Outcome: accountpool.Outcome{Kind: accountpool.KindSuccess}}
 
 	if accResp, ok := resps[2]; ok {
 		if accResp.Error != nil {
-			if isAuthError(accResp.Error.Message) {
-				out.Outcome = accountpool.Outcome{Kind: accountpool.KindSignIn, Message: accResp.Error.Message}
+			if accResp.Error.Code == 401 || isAuthError(accResp.Error.Message) {
+				out.Outcome = accountpool.Outcome{Kind: accountpool.KindSignIn, Message: "Codex sign-in required"}
 				return out, nil
 			}
 		} else {
@@ -344,16 +354,19 @@ func probeViaAppServer(ctx context.Context, codexPath, codexHome string, began t
 
 	if rlResp, ok := resps[3]; ok {
 		if rlResp.Error != nil {
-			if isAuthError(rlResp.Error.Message) {
-				out.Outcome = accountpool.Outcome{Kind: accountpool.KindSignIn, Message: rlResp.Error.Message}
+			if rlResp.Error.Code == 401 || isAuthError(rlResp.Error.Message) {
+				out.Outcome = accountpool.Outcome{Kind: accountpool.KindSignIn, Message: "Codex sign-in required"}
 				return out, nil
 			}
-		} else if readings, err := ParseRateLimitsResponse(rlResp.Result, began); err == nil {
+		} else if readings, err := ParseRateLimitsResponse(rlResp.Result, began); err == nil && len(readings.Groups[QuotaGroupCodex].Windows) > 0 {
 			if readings.ResetOptions != nil && readings.ResetOptions.PlanType == "" && out.PlanType != "" {
 				readings.ResetOptions.PlanType = out.PlanType
 			}
 			out.Readings = &readings
 		}
+	}
+	if out.Readings == nil {
+		out.Outcome = failedUsage().Outcome
 	}
 	return out, nil
 }
@@ -364,7 +377,7 @@ func isAuthError(msg string) bool {
 		strings.Contains(lower, "not logged in") ||
 		strings.Contains(lower, "token_revoked") ||
 		strings.Contains(lower, "sign in") ||
-		strings.Contains(lower, "unauthorized")
+		strings.Contains(lower, "unauthorized") || strings.Contains(lower, "401")
 }
 
 // ParseAccountResponse decodes `account/read`'s JSON result.
@@ -548,8 +561,7 @@ type ResetOutcome struct {
 
 // ConsumeResetCredit redeems one granted Codex rate-limit reset credit via the
 // official `account/rateLimitResetCredit/consume` RPC on `codex app-server`.
-// It is invoked ONLY on explicit user action from the pool page, never
-// automatically.
+// Automatic claims always supply the exact approved credit ID.
 func ConsumeResetCredit(ctx context.Context, codexHome, creditID string) (ResetOutcome, error) {
 	path, err := lookPath("codex")
 	if err != nil {
@@ -571,7 +583,7 @@ func ConsumeResetCredit(ctx context.Context, codexHome, creditID string) (ResetO
 		return ResetOutcome{}, errors.New("codex app-server gave no answer to rateLimitResetCredit/consume")
 	}
 	if resp.Error != nil {
-		return ResetOutcome{}, errors.New(resp.Error.Message)
+		return ResetOutcome{}, errors.New("Codex declined the reset request")
 	}
 	var decoded struct {
 		Outcome string `json:"outcome"`

@@ -256,17 +256,20 @@ func TestAResumeKeepsItsAccountWhileItHasRoom(t *testing.T) {
 	if !QuotaReadable() {
 		t.Skip("quota is read on Linux only")
 	}
+	cfg := three()
+	stop := 90
+	cfg.Accounts[0].Thresholds = &Thresholds{Stop5h: &stop}
 	st := dryAt(0.07, t0.Add(time.Hour), t0)
 	st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
 	now := t0.Add(time.Minute)
-	if d := Choose(three(), st, Request{Model: neon, Prefer: "a"}, now); d.Account == "a" || d.Refusal != nil {
+	if d := Choose(cfg, st, Request{Model: neon, Prefer: "a"}, now); d.Account == "a" || d.Refusal != nil {
 		t.Fatalf("resume ignored limit: %+v", d)
 	}
-	if d := Choose(three(), st, Request{Model: neon}, now); d.Account == "a" {
+	if d := Choose(cfg, st, Request{Model: neon}, now); d.Account == "a" {
 		t.Fatalf("control: a new job stayed on a low account: %+v", d)
 	}
 	empty := dryAt(0, t0.Add(time.Hour), t0)
-	if d := Choose(three(), empty, Request{Model: neon, Prefer: "a"}, now); d.Account == "a" {
+	if d := Choose(cfg, empty, Request{Model: neon, Prefer: "a"}, now); d.Account == "a" {
 		t.Fatalf("a resume took an empty account: %+v", d)
 	}
 }

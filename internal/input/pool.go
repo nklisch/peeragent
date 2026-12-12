@@ -53,6 +53,7 @@ const CodexPoolUsage = `Usage (codex-pool alone shows the status and the account
   peeragent codex-pool add [NAME] [--priority N] [--manual] [--no-browser] [--device-auth]
   peeragent codex-pool login NAME [--no-browser] [--device-auth]
   peeragent codex-pool test NAME
+  peeragent codex-pool refresh [NAME]
   peeragent codex-pool status [--json]
   peeragent codex-pool plan [--json] [--compare]
   peeragent codex-pool enable|disable NAME
@@ -103,6 +104,7 @@ func parsePool(provider string, args []string) (Request, error) {
 		"install-service": {"--port", "--dry-run"},
 	}
 	if provider == "codex" {
+		allowed["refresh"] = nil
 		allowed["add"] = append(allowed["add"], "--device-auth")
 		allowed["login"] = append(allowed["login"], "--device-auth")
 	}
@@ -165,8 +167,7 @@ func parsePool(provider string, args []string) (Request, error) {
 		want = 0
 	case "priority":
 		want = 2
-	case "add":
-		// Without a name the account is named by its email after sign-in.
+	case "add", "refresh":
 		want = min(len(positionals), 1)
 	}
 	if len(positionals) != want {

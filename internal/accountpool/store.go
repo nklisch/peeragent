@@ -532,7 +532,7 @@ func (s Store) SetPriority(name string, priority int) (string, error) {
 	})
 }
 
-// SetThresholds updates an account's per-window stop and reserve thresholds
+// SetThresholds updates an account's per-window usage limits
 // (0-100%) in pool.json. Unspecified (nil) fields retain their existing values.
 func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 	for _, pair := range []struct {
@@ -540,9 +540,7 @@ func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 		val   *int
 	}{
 		{"stop_5h", patch.Stop5h},
-		{"reserve_5h", patch.Reserve5h},
 		{"stop_weekly", patch.StopWeekly},
-		{"reserve_weekly", patch.ReserveWeekly},
 	} {
 		if pair.val != nil && (*pair.val < 0 || *pair.val > 100) {
 			return "", fmt.Errorf("%s must be between 0 and 100", pair.label)
@@ -560,20 +558,10 @@ func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 				if patch.Stop5h != nil {
 					v := *patch.Stop5h
 					cur.Stop5h = &v
-					cur.Reserve5h = nil
-				}
-				if patch.Reserve5h != nil {
-					v := *patch.Reserve5h
-					cur.Reserve5h = &v
 				}
 				if patch.StopWeekly != nil {
 					v := *patch.StopWeekly
 					cur.StopWeekly = &v
-					cur.ReserveWeekly = nil
-				}
-				if patch.ReserveWeekly != nil {
-					v := *patch.ReserveWeekly
-					cur.ReserveWeekly = &v
 				}
 				cfg.Accounts[i].Thresholds = cur
 				resolved = ResolveThresholds(s.Spec, cfg.Accounts[i])

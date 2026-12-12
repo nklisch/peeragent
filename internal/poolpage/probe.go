@@ -5,13 +5,14 @@ import (
 	"sync"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
+	"github.com/nklisch/peeragent/internal/codexpool"
 )
 
-// prober reads idle accounts' quota while the page is open: each poll asks
-// for the accounts that have no job running and no reading that counts, one
-// probe per account at a time, in the background. The store keeps each
-// account to its own rate, whoever asks.
+// prober runs at most one background read per account while the page is
+// open. Codex can report live usage alongside a job. Other providers use
+// their idle probe schedule.
 type prober struct {
+	codex bool
 	probe func(ctx context.Context, account string) (bool, error)
 
 	mu       sync.Mutex
@@ -54,7 +55,16 @@ func (p *prober) idle(status accountpool.Status) {
 		return
 	}
 	for _, account := range status.Accounts {
-		if !account.Enabled || account.SignIn != "signed_in" || len(account.Running) > 0 || p.inFlight[account.Name] || !account.QuotaProbeDue {
+		due := account.QuotaProbeDue && len(account.Running) == 0
+		if p.codex && len(account.Groups) > 0 {
+			g := account.Groups[0]
+			last := account.QuotaProbedAt
+			if g.Quota != nil && g.Quota.ReadAt.After(last) {
+				last = g.Quota.ReadAt
+			}
+			due = codexpool.PageReadDue(last, account.ResetOptions, g.State == "spent", !account.UsageFailedAt.IsZero(), status.Now)
+		}
+		if !account.Enabled || account.SignIn != "signed_in" || p.inFlight[account.Name] || !due {
 			continue
 		}
 		name, ctx := account.Name, p.ctx

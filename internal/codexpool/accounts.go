@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -158,6 +159,9 @@ func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInRes
 		}
 		for i := range cfg.Accounts {
 			if cfg.Accounts[i].Name == name && probed.Email != "" {
+				if cfg.Accounts[i].Email != probed.Email {
+					cfg.Accounts[i].PlannedResets = nil
+				}
 				cfg.Accounts[i].Email = probed.Email
 			}
 		}
@@ -191,75 +195,66 @@ func (s Store) Test(ctx context.Context, name string) (Outcome, error) {
 	return probed.Outcome, err
 }
 
-// ClaimReset redeems one granted Codex rate-limit reset credit for name on
-// explicit designer action (triggered from the pool page button, never
-// automatically). When the reset succeeds, the account's quota and holds are
-// refreshed immediately.
-func (s Store) ClaimReset(ctx context.Context, name, creditID string) (string, error) {
-	_, _ = s.EnsureAdopted()
+// Refresh bypasses the idle reader's interval, even for a running account.
+func (s Store) Refresh(ctx context.Context, name string) error {
 	if err := s.base().Require(name); err != nil {
-		return "", err
+		return err
 	}
-	dir := s.AccountDir(name)
-	resetCtx, cancel := context.WithTimeout(ctx, quotaLimits.Probe)
+	readCtx, cancel := context.WithTimeout(ctx, quotaLimits.Probe)
 	defer cancel()
-	res, err := resetCodex(resetCtx, dir, creditID)
-	if err != nil {
-		return "", fmt.Errorf("claim reset on %s: %w", name, err)
+	_, err := s.readUsage(readCtx, name, s.AccountDir(name), QuotaFromProbe, false)
+	return err
+}
+
+// Keep a failed attempt distinct from an old successful reading. Its timestamp
+// also prevents a concurrent older probe from undoing a reset.
+func recordUsage(st *State, name string, r *Readings, source string, began, now time.Time) {
+	a := st.Account(name)
+	g := a.Groups[QuotaGroupCodex]
+	if g.NewestRead.After(began) {
+		return
 	}
-	switch res.Outcome {
-	case "nothingToReset":
-		return fmt.Sprintf("No rate-limit window on %s is currently eligible for a reset (no credit spent)", name), nil
-	case "noCredit":
-		return "", fmt.Errorf("%s has no rate-limit reset credits available", name)
-	case "alreadyRedeemed":
-		return fmt.Sprintf("Reset for %s was already redeemed", name), nil
-	case "reset":
-		probeCtx, probeCancel := context.WithTimeout(ctx, quotaLimits.Probe)
-		defer probeCancel()
-		probed, _ := probeCodex(probeCtx, dir)
-		now := s.now()
-		if err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
-			if !cfg.Has(name) {
-				return nil, nil
-			}
-			*st = st.Clone()
-			acc := st.Account(name)
-			if gs, ok := acc.Groups[QuotaGroupCodex]; ok {
-				gs.HeldUntil, gs.Stop, gs.Model = time.Time{}, "", ""
-				acc.Groups[QuotaGroupCodex] = gs
-			}
-			st.Accounts[name] = acc
-			if probed.Readings != nil {
-				*st = ApplyQuota(*st, name, *probed.Readings, QuotaFromProbe, now)
-				acc = st.Account(name)
-				acc.QuotaProbedAt = now
-				st.Accounts[name] = acc
-			}
-			return []Event{{At: now, Kind: EventReset, Account: name, Group: QuotaGroupCodex, Text: "claimed a Codex usage reset credit"}}, nil
-		}); err != nil {
-			return "", err
+	if r == nil {
+		g.Quota, g.NewestRead = nil, began
+		a.UsageFailedAt, a.ResetOptions = now, nil
+		a.Groups[QuotaGroupCodex] = g
+		st.Accounts[name] = a
+		return
+	}
+	// A lagging usage endpoint can still report room immediately after an
+	// explicit stop. Only a refill can override that stop.
+	refilled := false
+	for _, w := range r.Groups[QuotaGroupCodex].Windows {
+		if g.Quota == nil {
+			refilled = refilled || w.Fraction == 1
+			continue
 		}
-		line := fmt.Sprintf("Claimed a usage reset credit on %s", name)
-		if _, st, err := s.Load(); err == nil {
-			if q := QuotaLine(st, name, s.now()); q != "" {
-				line += ". " + q
+		for _, old := range g.Quota.Windows {
+			if old.Window == w.Window && w.Fraction > old.Fraction {
+				refilled = true
 			}
 		}
-		return line, nil
-	default:
-		return fmt.Sprintf("Reset on %s returned %s", name, res.Outcome), nil
 	}
+	a.UsageFailedAt = time.Time{}
+	a.ResetOptions = nil
+	st.Accounts[name] = a
+	*st = ApplyQuota(*st, name, *r, source, now)
+	a = st.Account(name)
+	// A fresh provider reading with room supersedes a previous usage stop.
+	if refilled && a.DryUntil(Spec, QuotaGroupCodex, now).IsZero() {
+		g = a.Groups[QuotaGroupCodex]
+		g.HeldUntil, g.Stop, g.Model = time.Time{}, "", ""
+		a.Groups[QuotaGroupCodex] = g
+	}
+	st.Accounts[name] = a
 }
 
 func recordTest(st *State, name string, outcome Outcome, readings *Readings, now time.Time) []Event {
 	events := recordProbe(st, name, outcome, now)
-	if readings != nil {
-		*st = ApplyQuota(*st, name, *readings, QuotaFromProbe, now)
-		account := st.Account(name)
-		account.QuotaProbedAt = now
-		st.Accounts[name] = account
-	}
+	recordUsage(st, name, readings, QuotaFromProbe, now, now)
+	account := st.Account(name)
+	account.QuotaProbedAt = now
+	st.Accounts[name] = account
 	return events
 }
 
@@ -306,9 +301,35 @@ func (s Store) TestedLine(name string) string {
 	return line
 }
 
-// ProbeQuota probes an idle account's rate limits and reset credits.
+// ProbeQuota serves page polls. The app-server can read alongside a job.
+// Recheck the interval against the store in case the snapshot is behind.
 func (s Store) ProbeQuota(ctx context.Context, name string) (bool, error) {
-	return s.ProbeQuotaFor(ctx, name, Groups)
+	cfg, st, err := s.Load()
+	if err != nil {
+		return false, err
+	}
+	a, ok := cfg.Find(name)
+	state := st.Account(name)
+	now := s.now()
+	if !ok || !a.Enabled || state.SignInBlocked() || !state.Probing(now).IsZero() {
+		return false, nil
+	}
+	last := state.QuotaProbedAt
+	if newest := state.Groups[QuotaGroupCodex].NewestRead; newest.After(last) {
+		last = newest
+	}
+	if !PageReadDue(last, state.ResetOptions, state.HeldFor(Spec, a, QuotaGroupCodex, now, true), !state.UsageFailedAt.IsZero(), now) {
+		return false, nil
+	}
+	return true, s.Refresh(ctx, name)
+}
+
+func PageReadDue(last time.Time, offers *ResetOptions, spent, failed bool, now time.Time) bool {
+	interval := time.Minute
+	if spent || failed || offers != nil && offers.AvailableResets > 0 {
+		interval = 5 * time.Second
+	}
+	return now.Sub(last) >= interval
 }
 
 // ProbeQuotaFor probes an idle account when one of groups lacks a fresh reading.
@@ -348,62 +369,80 @@ func (s Store) ProbeQuotaFor(ctx context.Context, name string, groups []string) 
 	}
 	probeCtx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
-	probed, readErr := probeCodex(probeCtx, accountDir)
-	now = s.now()
-	err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+	_, err = s.readUsage(probeCtx, name, accountDir, QuotaFromProbe, true)
+	return true, err
+}
+
+func (s Store) readUsage(ctx context.Context, name, dir, source string, reserved bool) (*Readings, error) {
+	began := s.now()
+	probed, _ := probeCodex(ctx, dir)
+	now := s.now()
+	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		if !cfg.Has(name) {
 			return nil, nil
 		}
-		*st = st.Clone()
-		account := st.Account(name)
-		account.QuotaProbing = time.Time{}
-		st.Accounts[name] = account
-		if probed.Email != "" {
-			for i := range cfg.Accounts {
-				if cfg.Accounts[i].Name == name && cfg.Accounts[i].Email == "" {
-					cfg.Accounts[i].Email = probed.Email
-				}
-			}
+		a := st.Account(name)
+		if reserved {
+			a.QuotaProbing = time.Time{}
 		}
+		st.Accounts[name] = a
+		if a.Groups[QuotaGroupCodex].NewestRead.After(began) {
+			return nil, nil
+		}
+		if source == QuotaFromJob {
+			a.QuotaAskedAt = now
+		} else {
+			a.QuotaProbedAt = now
+		}
+		st.Accounts[name] = a
+		recordUsage(st, name, probed.Readings, source, began, now)
 		if probed.Outcome.Kind == accountpool.KindSignIn {
 			return recordProbe(st, name, probed.Outcome, now), nil
 		}
 		if probed.Readings != nil {
-			*st = ApplyQuota(*st, name, *probed.Readings, QuotaFromProbe, now)
+			if a.SignInBlocked() {
+				*st = SignedIn(*st, name)
+			}
+			for i := range cfg.Accounts {
+				acc := &cfg.Accounts[i]
+				if acc.Name != name {
+					continue
+				}
+				if probed.Email != "" {
+					if acc.Email != "" && acc.Email != probed.Email {
+						acc.PlannedResets = nil
+					}
+					acc.Email = probed.Email
+				}
+				for id := range acc.PlannedResets {
+					if !slices.ContainsFunc(availableCredits(st.Account(name), now), func(c ResetCredit) bool { return c.ID == id }) {
+						delete(acc.PlannedResets, id)
+					}
+				}
+			}
 		}
 		return nil, nil
 	})
-	if err == nil && readErr != nil && probed.Outcome.Kind != accountpool.KindSignIn {
-		err = fmt.Errorf("read %s's usage: %w", name, readErr)
+	if err != nil {
+		return nil, err
 	}
-	return true, err
+	if probed.Readings == nil {
+		if probed.Outcome.Kind == accountpool.KindSignIn {
+			return nil, ProbeError(name, probed.Outcome)
+		}
+		return nil, fmt.Errorf("usage read failed for %s", name)
+	}
+	return probed.Readings, nil
 }
 
-// RefreshAfterJob reads an account's latest rate limits right after a job
-// attempt ends and persists them under QuotaFromJob.
 func (s Store) RefreshAfterJob(ctx context.Context, name string) *Readings {
 	if ctx.Err() != nil {
 		return nil
 	}
-	dir := s.AccountDir(name)
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, quotaLimits.Probe)
 	defer cancel()
-	probed, err := probeCodex(probeCtx, dir)
-	if err != nil || probed.Readings == nil {
-		return nil
-	}
-	now := s.now()
-	_ = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
-		if !cfg.Has(name) {
-			return nil, nil
-		}
-		*st = ApplyQuota(*st, name, *probed.Readings, QuotaFromJob, now)
-		acc := st.Account(name)
-		acc.QuotaAskedAt = now
-		st.Accounts[name] = acc
-		return nil, nil
-	})
-	return probed.Readings
+	readings, _ := s.readUsage(probeCtx, name, s.AccountDir(name), QuotaFromJob, false)
+	return readings
 }
 
 // SetEnabled enables or disables an account.
@@ -418,7 +457,7 @@ func (s Store) SetPriority(name string, priority int) (string, error) {
 	return s.base().SetPriority(name, priority)
 }
 
-// SetThresholds updates an account's per-window stop and reserve thresholds.
+// SetThresholds updates an account's per-window usage limits.
 func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 	_, _ = s.EnsureAdopted()
 	return s.base().SetThresholds(name, patch)
@@ -436,7 +475,17 @@ func (s Store) Remove(name string) (externalHome bool, err error) {
 // default sign-in is adopted).
 func (s Store) Snapshot(now time.Time) (Status, error) {
 	_, _ = s.EnsureAdopted()
-	return s.base().Snapshot(now)
+	status, err := s.base().Snapshot(now)
+	if err != nil {
+		return status, err
+	}
+	events, err := s.base().RecentEvents(100)
+	for _, e := range events {
+		if e.Kind == EventReset {
+			status.ResetEvents = append(status.ResetEvents, e)
+		}
+	}
+	return status, err
 }
 
 // JobPort connects a Codex job's attempts to Store.
@@ -458,7 +507,9 @@ func (p JobPort) base() accountpool.JobPort {
 
 // Next chooses the account for a Codex attempt.
 func (p JobPort) Next(ctx context.Context, ask accountpool.Ask) (accountpool.AccountTarget, *accountpool.Refusal, error) {
-	return p.base().Next(ctx, ask)
+	port := p.base()
+	port.Recover = p.Store.recoverRefusal
+	return port.Next(ctx, ask)
 }
 
 // Record updates the pool from an attempt's outcome and refreshes live usage.

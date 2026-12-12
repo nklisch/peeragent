@@ -63,6 +63,9 @@ esac
 	if ok, err := store.Probe(context.Background(), "blue"); err != nil || ok {
 		t.Fatal("probe not throttled")
 	}
+	if err := store.Limit("blue", "fable", 98); err != nil {
+		t.Fatal(err)
+	}
 	v, err := store.Snapshot(time.Now())
 	if err != nil || v.Routes[general] != "blue" || v.Routes["fable"] != "" {
 		t.Fatalf("%+v %v", v, err)
@@ -81,7 +84,7 @@ func TestFableSplitAndAffinity(t *testing.T) {
 	var cfg accountpool.Config
 	var st accountpool.State
 	for i, n := range []string{"a", "b", "c"} {
-		cfg.Accounts = append(cfg.Accounts, accountpool.Account{Name: n, Enabled: true, Automatic: true})
+		cfg.Accounts = append(cfg.Accounts, accountpool.Account{Name: n, Enabled: true, Automatic: true, WindowLimits: map[string]int{"fable": 98}})
 		w := []accountpool.Window{{Window: "weekly", Fraction: .9, ResetAt: now.Add(time.Duration(i+1) * time.Hour)}, {Window: "fable", Fraction: []float64{.02, .6, .8}[i], ResetAt: now.Add(time.Duration(4-i) * time.Hour)}}
 		st = accountpool.ApplyQuota(spec, st, n, accountpool.Readings{Groups: map[string]accountpool.GroupQuota{general: {Windows: w}}}, accountpool.QuotaFromProbe, now)
 	}
