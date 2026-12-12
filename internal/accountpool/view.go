@@ -113,7 +113,7 @@ type QuotaView struct {
 func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now time.Time) Status {
 	readable := spec.quotaReadable()
 	pLimits := spec.pLimits()
-	status := Status{Now: now, Accounts: []AccountStatus{}, Groups: []GroupStatus{}, QuotaReadable: readable}
+	status := Status{Now: now, Accounts: []AccountStatus{}, Groups: []GroupStatus{}, QuotaReadable: readable, QuotaLow: spec.limits().Low}
 	if !status.QuotaReadable {
 		status.QuotaNote = spec.QuotaUnreadableNote
 	}

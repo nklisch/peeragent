@@ -108,6 +108,29 @@ func (s Store) load(db *sql.DB) (Config, State, error) {
 	if err := readJSON(s.Path("pool.json"), &cfg); err != nil {
 		return cfg, st, err
 	}
+	// Translate old reserves before exposing the configuration to routing or
+	// the page. Read-only commands leave the files alone. The next update
+	// persists only the resulting stops, even if no other setting changes.
+	for _, a := range cfg.Accounts {
+		t := a.Thresholds
+		if t == nil || t.Reserve5h == nil && t.ReserveWeekly == nil {
+			continue
+		}
+		limits := ResolveThresholds(s.Spec, a)
+		fold := func(stop int, reserve *int) *int {
+			v := min(stop, 100-min(100, max(0, *reserve)))
+			return &v
+		}
+		if t.Reserve5h != nil {
+			t.Stop5h = fold(limits.Stop5h, t.Reserve5h)
+			t.Reserve5h = nil
+		}
+		if t.ReserveWeekly != nil {
+			t.StopWeekly = fold(limits.StopWeekly, t.ReserveWeekly)
+			t.ReserveWeekly = nil
+		}
+		cfg.migratedLimits = true
+	}
 	if err := readJSON(s.Path("state.json"), &st); err != nil {
 		return cfg, st, err
 	}
@@ -356,7 +379,7 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 				return err
 			}
 		}
-		if after, _ := json.Marshal(cfg); !bytes.Equal(before, after) {
+		if after, _ := json.Marshal(cfg); cfg.migratedLimits || !bytes.Equal(before, after) {
 			if err := writeJSON(s.Path("pool.json"), cfg); err != nil {
 				return err
 			}

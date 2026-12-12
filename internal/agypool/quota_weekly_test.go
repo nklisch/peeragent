@@ -70,7 +70,7 @@ func TestAFiveHourLimitOnlyStepsAroundAnAccount(t *testing.T) {
 		want string
 	}{
 		{"a's 5-hour limit empty", 0, "b"},
-		{"a's 5-hour limit still has room without a stop", .05, "a"},
+		{"a's 5-hour limit below the threshold", quotaLimits.low / 2, "b"},
 		{"control: a's 5-hour limit has room", 0.5, "a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -159,7 +159,7 @@ func TestAWeeklyLimitIsDrainedBeforeTheAccountHandsOn(t *testing.T) {
 	}{
 		{"a's weekly limit nearly spent, its 5-hour limit roomy: a is drained", 0.05, 0.9, "a"},
 		{"a's weekly limit spent: b", 0, 0.9, "b"},
-		{"control: a's 5-hour limit has 5% left without a stop", 0.6, .05, "a"},
+		{"control: a's 5-hour limit below the threshold: b", 0.6, quotaLimits.low / 2, "b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := readAs(State{}, "a", limits(tc.weekly, t0.Add(2*day), tc.five, t0.Add(4*time.Hour)), t0)

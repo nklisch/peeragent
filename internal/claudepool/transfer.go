@@ -102,7 +102,7 @@ func (p profile) account() (accountpool.Account, error) {
 	if p.Priority != nil {
 		a.Priority = *p.Priority
 	}
-	short, week := 100, 100
+	short, week := 98, 98
 	for _, n := range []*float64{p.Short, p.Weekly} {
 		if n != nil && (*n < 0 || *n > 100) {
 			return a, invalidStore

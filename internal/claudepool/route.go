@@ -165,7 +165,7 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 				}
 				g.Quota.Windows = append(g.Quota.Windows, w)
 				if _, ok := limits[w.Window]; !ok {
-					limits[w.Window] = 100
+					limits[w.Window] = t.StopWeekly
 				}
 				if limit, ok := acc.WindowLimits[w.Window]; ok {
 					limits[w.Window] = limit

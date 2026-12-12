@@ -315,9 +315,8 @@ func TestNoResponseCarriesACredential(t *testing.T) {
 func mixedPool(t *testing.T, store agypool.Store, now time.Time) {
 	t.Helper()
 	if err := store.Update(now, func(cfg *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
-		stop := 90
 		cfg.Accounts = []agypool.Account{
-			{Name: "a", Priority: 0, Enabled: true, Automatic: true, Thresholds: &agypool.Thresholds{Stop5h: &stop}, T3Instance: "antigravity-a"},
+			{Name: "a", Priority: 0, Enabled: true, Automatic: true, T3Instance: "antigravity-a"},
 			{Name: "b", Priority: 1, Enabled: true, Automatic: true},
 			{Name: "c", Priority: 2, Enabled: true, Automatic: true},
 		}

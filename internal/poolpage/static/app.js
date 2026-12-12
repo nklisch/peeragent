@@ -451,7 +451,7 @@ function spendLine(group, s) {
 function hasFiveHourWindow(provider, account) {
   if (provider === "agy") return true;
   const t = account.thresholds || {};
-  if ((t.stop_5h !== undefined && t.stop_5h !== 100)) return true;
+  if ((t.stop_5h !== undefined && t.stop_5h !== 90)) return true;
   let sawQuota = false;
   for (const g of account.groups || []) {
     if (g.quota && (g.quota.windows || []).length > 0) {

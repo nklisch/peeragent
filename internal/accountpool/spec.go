@@ -67,6 +67,8 @@ type QuotaLimits struct {
 	JobEvery   time.Duration
 	ProbeEvery time.Duration
 	Fresh      time.Duration
+	Low        float64
+	LowWeekly  float64
 	Ask        time.Duration
 	Up         time.Duration
 	Probe      time.Duration
@@ -83,6 +85,8 @@ func DefaultQuotaLimits() QuotaLimits {
 		JobEvery:   time.Minute,
 		ProbeEvery: 10 * time.Minute,
 		Fresh:      10 * time.Minute,
+		Low:        0.10,
+		LowWeekly:  0.02,
 		Ask:        3 * time.Second,
 		Up:         8 * time.Second,
 		Probe:      45 * time.Second,

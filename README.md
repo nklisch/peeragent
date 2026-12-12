@@ -421,9 +421,10 @@ state, model groups, remaining share and reset time. Expand a row for
 all windows, history, running and recent jobs, and sign-in controls.
 
 Each slider sets the share **used** before automatic placement moves on.
-Unset limits allow 100% usage. Adjust a slider on the
+The defaults are 90% for five hours and 98% weekly. Adjust a slider on the
 account row, then choose **Apply** to save that limit or **Cancel** to undo it.
-A saved stop is the only usage limit. If every account is at its limit,
+Older reserves are folded into the visible stop once. The slider then sets
+the entire limit. If every account is at its limit,
 automatic placement waits unless a planned reset restores room. An explicit `--account NAME` can
 go beyond a configured limit while the provider still has room.
 

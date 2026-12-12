@@ -55,10 +55,12 @@ func (c Config) WithEmail(email string) (Account, bool) {
 	return Account{}, false
 }
 
-// Thresholds stores only the visible stops. Unset windows use the full allowance.
+// Thresholds stores only the visible stops. Unset windows use the provider defaults.
 type Thresholds struct {
-	Stop5h     *int `json:"stop_5h,omitempty"`
-	StopWeekly *int `json:"stop_weekly,omitempty"`
+	Reserve5h     *int `json:"reserve_5h,omitempty"` // Legacy input only.
+	ReserveWeekly *int `json:"reserve_weekly,omitempty"`
+	Stop5h        *int `json:"stop_5h,omitempty"`
+	StopWeekly    *int `json:"stop_weekly,omitempty"`
 }
 
 // ResolvedThresholds are the effective 0-100% thresholds for an account.
@@ -67,18 +69,19 @@ type ResolvedThresholds struct {
 	StopWeekly int `json:"stop_weekly"`
 }
 
-func ResolveThresholds(_ *Spec, account Account) ResolvedThresholds {
+func ResolveThresholds(spec *Spec, account Account) ResolvedThresholds {
+	defaults := spec.limits()
 	t := account.Thresholds
 	if t == nil {
 		t = &Thresholds{}
 	}
-	limit := func(stop *int) int {
+	limit := func(stop *int, low float64) int {
 		if stop == nil {
-			return 100
+			return int(100 - low*100 + .5)
 		}
 		return min(100, max(0, *stop))
 	}
-	return ResolvedThresholds{Stop5h: limit(t.Stop5h), StopWeekly: limit(t.StopWeekly)}
+	return ResolvedThresholds{Stop5h: limit(t.Stop5h, defaults.Low), StopWeekly: limit(t.StopWeekly, defaults.LowWeekly)}
 }
 
 // Account is one account in pool.json.
@@ -113,7 +116,8 @@ type ClaudeOptions struct {
 
 // Config is pool.json: the accounts the designer set up.
 type Config struct {
-	Accounts []Account `json:"accounts"`
+	migratedLimits bool
+	Accounts       []Account `json:"accounts"`
 	// NotificationsOff stops the desktop notifications.
 	NotificationsOff bool `json:"notifications_off,omitempty"`
 }
