@@ -418,10 +418,11 @@ group or an account needs signing in; `"notifications_off": true` in
 Run `peeragent claude-pool status` for usage and model routes or add `--json` for scripts.
 Open the [local accounts page](http://127.0.0.1:4319/) to see each account's
 state, model groups, remaining share and reset time. Expand a row for
-all windows, history, recent jobs, sign-in and available reset actions.
+all windows, history, running and recent jobs, and sign-in controls.
 
 Each slider sets the share **used** before automatic placement moves on.
-Defaults are 90% for five hours and 98% weekly. Changes save immediately.
+Defaults are 90% for five hours and 98% weekly. Adjust a slider on the
+account row, then choose **Apply** to save that limit or **Cancel** to undo it.
 Existing Stop at and Reserve settings resolve to the lower of Stop at and
 100 minus Reserve. Editing that window replaces both. If every account is
 at its limit, automatic placement waits. An explicit `--account NAME` can
@@ -468,7 +469,8 @@ OpenAI-granted usage reset credits on offer) is read through `codex app-server`
 and shown in `peeragent codex-pool status` as well as on the local accounts
 page (`http://127.0.0.1:4319/`) beside the Antigravity accounts. When OpenAI
 grants an account a usage reset credit, a **Claim reset** button appears beside
-that account on the pool page; resets are never claimed automatically.
+that account on the pool page. Review the credit count and expiration,
+then choose **Confirm reset** to spend one credit.
 
 On the page, **Add Codex account** and **Sign in again** start Codex's browser
 sign-in: the dialog shows a link to OpenAI's sign-in page, which hands the

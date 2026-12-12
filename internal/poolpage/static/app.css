@@ -53,8 +53,6 @@ main{max-width:1100px;margin:0 auto;padding:16px}
 .prime.bad-text{color:var(--bad)}
 .spend{flex-basis:100%;color:var(--mute);font-size:12px}
 .active{font-size:11px;color:var(--acc);border:1px solid var(--acc);border-radius:999px;padding:0 6px}
-.jobs{margin:8px 0 4px;display:flex;flex-wrap:wrap;gap:6px}
-.job{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid var(--line);border-radius:6px;padding:1px 6px;overflow-wrap:anywhere}
 .foot{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-top:8px;padding-top:6px;border-top:1px solid var(--line);font-size:12px;color:var(--mute)}
 .switch{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
 .events{margin-top:14px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
@@ -86,17 +84,6 @@ main{max-width:1100px;margin:0 auto;padding:16px}
 .quota .fill.bad{background:var(--bad)}
 .quota .age{color:var(--mute)}
 .banked{font-size:12px;color:var(--mute);margin-top:4px}
-.reset-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:6px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:12px}
-.reset-bar .reset-info{flex:1;min-width:160px;color:var(--ink)}
-.reset-bar .reset-exp{color:var(--mute)}
-.thresholds{margin-top:8px;padding-top:6px;border-top:1px dashed var(--line);display:flex;flex-direction:column;gap:5px;font-size:12px}
-.thresh-win{display:flex;flex-direction:column;gap:3px}
-.thresh-title{color:var(--mute);font-weight:550;font-size:11px;text-transform:uppercase;letter-spacing:.03em}
-.thresh-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px}
-.thresh-ctl{display:flex;flex-direction:column;gap:2px}
-.thresh-head{display:flex;justify-content:space-between;align-items:baseline;color:var(--mute);font-size:11px}
-.thresh-val{color:var(--ink);font-variant-numeric:tabular-nums;font-weight:600}
-.thresh-ctl input[type="range"]{width:100%;margin:0;accent-color:var(--acc);cursor:pointer}
 
 /* Provider lists share a column grid so the limiting windows line up. */
 :root{color-scheme:light dark}
@@ -131,9 +118,6 @@ progress::-webkit-progress-value{background:var(--acc);border-radius:4px}
 .help[open]{flex-basis:100%}
 .help p{font-size:13px;max-width:80ch}
 .card{border:0;padding:16px 20px}
-.thresholds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:14px;padding:12px 0 6px}
-.thresh-head{font-size:13px}
-.thresh-ctl input[type=range]{height:24px}
 .history{margin-top:12px;border-top:1px solid var(--line);font-size:12px;color:var(--mute)}
 .history h3{font-size:13px;color:var(--ink);margin:10px 0 4px}
 .series{display:grid;grid-template-columns:minmax(112px,150px) 1fr;align-items:center;gap:4px}
@@ -248,4 +232,35 @@ button.pri,a.button.pri{color:var(--card)}
 @media(max-width:375px){
  .point{flex-basis:40%}
  .reset{white-space:normal;max-width:152px}
+}
+
+.history{margin:0 20px 14px}
+.jobs{display:grid;grid-template-columns:1fr auto;align-items:center;margin:12px 0;font-size:13px}
+.jobs h3{font-size:inherit;margin:4px 0}
+.jobs ul{grid-column:1/-1;list-style:none;padding:0;margin:0}
+.jobs li{display:grid;grid-template-columns:7em 1fr 7ch;gap:10px;align-items:baseline;border-top:1px solid var(--line);padding:7px 0;overflow-wrap:anywhere}
+.jobs strong{color:var(--acc);font-weight:600}
+.jobs button[aria-expanded=false] + ul li:nth-child(n+4){display:none}
+.elapsed{text-align:right;color:var(--mute);white-space:nowrap}
+.pool-section{font-variant-numeric:tabular-nums}
+.countdown{display:inline-block;min-width:11ch;text-align:left}
+.point strong{min-width:4ch;text-align:right}
+.thresholds{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 28px}
+.thresh-ctl,.confirm:not([hidden]){display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.thresh-ctl input{width:clamp(90px,13vw,160px);height:22px;accent-color:var(--acc);margin:0;cursor:pointer}
+.thresh-val{color:var(--ink);font-weight:600;width:4ch;text-align:right}
+.confirm button{padding:3px 7px}
+.extra:has(.offer .confirm:not([hidden])){grid-column:1/-1;grid-row:4;text-align:left}
+@media(min-width:981px){
+ .overview::after{grid-column:6;grid-row:1}
+ .reset{grid-column:5;grid-row:1}
+}
+@media(max-width:560px){
+ .history{margin:0 12px 12px}
+ .jobs li{grid-template-columns:1fr auto;gap:2px 8px}
+ .jobs li>span:nth-child(2){grid-column:1/-1;grid-row:2}
+ .thresh-ctl{width:100%}
+ .thresh-ctl .confirm{flex-basis:100%;justify-content:flex-end}
+ .thresh-ctl input{flex:1;min-width:80px}
+ .thresholds{margin-top:3px}
 }

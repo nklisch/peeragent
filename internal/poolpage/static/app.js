@@ -13,9 +13,9 @@ const GROUP_TITLES = { "gemini": "Gemini models", "non-google": "Non-Google mode
 let view = null;
 let clockOffset = 0; // server time minus this browser's time
 let pollTimer = null;
-let dialog = null; // {kind: "signin"|"codex-signin"|"codex-add"|"remove"|"codex-reset", ...}
+let dialog = null; // {kind: "signin"|"codex-signin"|"codex-add"|"remove", ...}
 let note = null;
-let sliderDragging = false;
+
 
 const $ = (id) => document.getElementById(id);
 
@@ -24,7 +24,7 @@ function el(tag, attrs, ...children) {
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value === undefined || value === null || value === false) continue;
     if (key === "class") node.className = value;
-    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key.startsWith("on")) node[key] = value;
     else if (key === "dataset") Object.assign(node.dataset, value);
     else node.setAttribute(key, value === true ? "" : value);
   }
@@ -33,6 +33,54 @@ function el(tag, attrs, ...children) {
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   return node;
+}
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+// Keep existing nodes (including focus and active animations) on each poll.
+// Repeated siblings have stable keys. Other fields match by tag and role.
+function syncChildren(parent, next) {
+  const buckets = new Map();
+  const key = node => node._key ?? node.nodeName + "." + (node.classList?.[0] || "");
+  for (const child of parent.childNodes) {
+    const k = key(child);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(child);
+  }
+  const matches = next.map(node => buckets.get(key(node))?.shift());
+  for (const unused of buckets.values()) for (const child of unused) child.remove();
+  let cursor = parent.firstChild;
+  for (const [i, fresh] of next.entries()) {
+    const current = matches[i];
+    const child = current || fresh;
+    if (current && current !== fresh && !current._static) {
+      if (current.nodeType === Node.TEXT_NODE) {
+        if (current.data !== fresh.data) current.data = fresh.data;
+      } else {
+        for (const name of current.getAttributeNames()) {
+          if (!fresh.hasAttribute(name)) current.removeAttribute(name);
+        }
+        for (const { name, value } of fresh.attributes) {
+          if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+        }
+        if (current instanceof HTMLInputElement) {
+          current.checked = fresh.checked;
+          if (current.value !== fresh.value) current.value = fresh.value;
+        }
+        current.onclick = fresh.onclick;
+        current.onchange = fresh.onchange;
+        current._render = fresh._render;
+        syncChildren(current, Array.from(fresh.childNodes));
+      }
+    }
+    if (child !== cursor) {
+      if (current && parent.moveBefore) parent.moveBefore(child, cursor);
+      else parent.insertBefore(child, cursor);
+    }
+    cursor = child.nextSibling;
+  }
 }
 
 function now() { return Date.now() + clockOffset; }
@@ -62,9 +110,13 @@ function countdown(ms) {
   return left < 60000 ? "in <1m" : "in " + span(left);
 }
 
+function remaining(ms) {
+  return "(" + countdown(ms) + ")";
+}
+
 function resetTime(iso) {
   const ms = time(iso);
-  return el("span", { class: "reset-time" }, at(ms), " (", live(ms, countdown), ")");
+  return el("span", { class: "reset-time" }, at(ms), " ", live(ms, remaining));
 }
 
 function ago(ms) {
@@ -75,18 +127,19 @@ function ago(ms) {
 
 function live(ms, render) {
   const node = el("span");
-  return onTick(node, () => { node.textContent = render(ms); });
+  if (render === countdown || render === remaining) node.className = "countdown";
+  return onTick(node, target => setText(target, render(ms)));
 }
 
 function onTick(node, update) {
   node.classList.add("live");
   node._render = update;
-  node._render();
+  node._render(node);
   return node;
 }
 
 function tick() {
-  for (const node of document.querySelectorAll(".live")) node._render && node._render();
+  for (const node of document.querySelectorAll(".live")) node._render && node._render(node);
 }
 
 async function api(path, body) {
@@ -108,7 +161,7 @@ function present(data) {
   clockOffset = time(data.now) - Date.now();
   view = data;
   const content = JSON.stringify(data, (key, value) => key === "now" ? undefined : value);
-  if (!sliderDragging && content !== previousContent) {
+  if (content !== previousContent) {
     render();
     previousContent = content;
   }
@@ -176,7 +229,6 @@ async function act(path, body, busy) {
 // ---- rendering ----
 
 function render() {
-  renderNote();
   const hasCodex = Boolean(view && view.codex);
   $("codex-section").hidden = !hasCodex;
   $("add-codex").hidden = !hasCodex;
@@ -188,12 +240,12 @@ function render() {
   $("claude-section").hidden = !view.claude;
   if (view.claude) {
     const { gateway, routes, served } = view.claude;
-    $("claude-mode").textContent = gateway ? "Gateway on · next automatic turn" : "Gateway off · routing preview";
-    $("claude-routes").textContent = view.claude.accounts.length
+    setText($("claude-mode"), gateway ? "Gateway on · next automatic turn" : "Gateway off · routing preview");
+    setText($("claude-routes"), view.claude.accounts.length
       ? ["opus", "sonnet", "haiku", "fable"].map(key =>
         key[0].toUpperCase() + key.slice(1) + " → " + (routes[key] || "unavailable") +
         (gateway && served?.[key] && served[key] !== routes[key] ? " (last served by " + served[key] + ")" : "")).join("   ·   ")
-      : "";
+      : "");
     renderCards($("claude-cards"), view.claude, "claude");
   }
   renderStrip($("strip"), view);
@@ -224,7 +276,7 @@ function renderStrip(container, poolView) {
         : g.cooling > 0 && g.spent === 0 && waiting === 0 ? "all cooling"
         : "none ready";
       parts.push(el("span", { class: "pill bad" }, what));
-      if (g.first_back) parts.push(" first back ", at(time(g.first_back)), " (", live(time(g.first_back), countdown), ")");
+      if (g.first_back) parts.push(" first back ", at(time(g.first_back)), " ", live(time(g.first_back), remaining));
       else if (g.needs_sign_in > 0) parts.push(" " + g.needs_sign_in + " need sign-in");
     } else {
       parts.push(g.ready + " of " + total + " ready");
@@ -248,7 +300,7 @@ function renderStrip(container, poolView) {
       } else if (g.next_prime.due) {
         prime.push("Next priming: ", el("b", {}, g.next_prime.account), " due now");
       } else if (g.next_prime.at) {
-        prime.push("Next priming: ", el("b", {}, g.next_prime.account), " at ", at(time(g.next_prime.at)), " (", live(time(g.next_prime.at), countdown), ")");
+        prime.push("Next priming: ", el("b", {}, g.next_prime.account), " at ", at(time(g.next_prime.at)), " ", live(time(g.next_prime.at), remaining));
       }
     }
     return el("div", { class: "tile" },
@@ -256,7 +308,7 @@ function renderStrip(container, poolView) {
       el("div", { class: "v" }, parts),
       prime.length ? el("div", { class: "v" }, prime) : null);
   });
-  container.replaceChildren(...tiles);
+  syncChildren(container, tiles);
 }
 
 function shortModel(id) {
@@ -280,12 +332,12 @@ function slotLine(g) {
   if (g.state === "waiting" && g.slot_hold_until) {
     const holdMs = time(g.slot_hold_until);
     if (slotMs <= holdMs) return null;
-    return el("span", { class: "slot" }, "Projected weekly slot: ", at(slotMs), " (", live(slotMs, countdown), ")");
+    return el("span", { class: "slot" }, "Projected weekly slot: ", at(slotMs), " ", live(slotMs, remaining));
   }
   if (slotMs <= now()) {
     return el("span", { class: "slot" }, "Weekly slot: due now");
   }
-  return el("span", { class: "slot" }, "Next weekly slot: ", at(slotMs), " (", live(slotMs, countdown), ")");
+  return el("span", { class: "slot" }, "Next weekly slot: ", at(slotMs), " ", live(slotMs, remaining));
 }
 
 function primeLine(g) {
@@ -413,33 +465,32 @@ function hasFiveHourWindow(provider, account) {
   return !sawQuota;
 }
 
-function thresholdSlider(label, title, value, onSave) {
-  const valNode = el("span", { class: "thresh-val" }, value + "%");
+// Keep the draft and its handlers together until the saved setting changes.
+function thresholdSlider(label, value, onSave) {
+  const output = el("span", { class: "thresh-val" }, value + "%");
   const input = el("input", {
-    type: "range",
-    min: "0",
-    max: "100",
-    step: "1",
-    value: String(value),
-    "aria-label": label,
-    onpointerdown: () => { sliderDragging = true; },
-    onpointercancel: () => { sliderDragging = false; },
-    onpointerup: () => { sliderDragging = false; },
-    onblur: () => { sliderDragging = false; },
-    oninput: (e) => {
-      sliderDragging = true;
-      valNode.textContent = e.target.value + "%";
-    },
-    onchange: (e) => {
-      sliderDragging = false;
-      const v = Number(e.target.value);
-      valNode.textContent = v + "%";
-      onSave(v, e.target);
+    type: "range", min: 0, max: 100, value, "aria-label": label,
+    oninput: () => {
+      setText(output, input.value + "%");
+      actions.hidden = Number(input.value) === value;
     },
   });
-  return el("label", { class: "thresh-ctl", title },
-    el("span", { class: "thresh-head" }, label, valNode),
-    input);
+  const cancel = () => {
+    input.value = value;
+    input.oninput();
+    input.focus();
+  };
+  const apply = el("button", { type: "button", class: "pri", onclick: async () => {
+    input.disabled = true;
+    await onSave(Number(input.value), apply);
+    input.disabled = false;
+  } }, "Apply");
+  const actions = el("span", { class: "confirm", hidden: true }, apply,
+    el("button", { type: "button", class: "link", onclick: cancel }, "Cancel"));
+  const control = el("span", { class: "thresh-ctl" }, label, input, output, actions);
+  control._key = label + value;
+  control._static = true;
+  return control;
 }
 
 function thresholdControls(provider, account) {
@@ -447,19 +498,18 @@ function thresholdControls(provider, account) {
   const limits = account.limits || { "5h": t.stop_5h, weekly: t.stop_weekly };
   const prefix = provider === "agy" ? "" : provider + "/";
   const base = "/api/" + prefix + "accounts/" + encodeURIComponent(account.name);
-  return el("div", { class: "thresholds" }, Object.entries(limits)
+  return el("span", { class: "thresholds" }, Object.entries(limits)
     .filter(([key]) => key !== "5h" || (provider === "claude" ? !account.skip_short : hasFiveHourWindow(provider, account)))
     .map(([key, value]) => thresholdSlider((WINDOW_NAMES[key] || key) + " limit",
-      "Move automatic work to another account at this percentage used", value, (v, input) =>
+      value, (v, input) =>
         provider === "claude" ? act(base + "/limit", { window: key, limit: v }, input)
           : act(base + "/thresholds", { ["stop_" + key]: v }, input))));
 }
 
-const detailCache = new Map();
-
-function historyBlock(provider, account) {
-  const key = provider + "/" + encodeURIComponent(account.name);
-  const block = el("div", { class: "history" });
+function historyBlock(provider, name, block) {
+  const key = provider + "/" + encodeURIComponent(name);
+  if (block._loading || Date.now() - block._updated < 30000) return;
+  block._loading = true;
   function show(data) {
     const series = new Map();
     for (const entry of data.history || []) {
@@ -473,21 +523,21 @@ function historyBlock(provider, account) {
         series.get(label).unshift(bar);
       }
     }
-    block.replaceChildren(...[el("h3", {}, "Usage history"),
+    syncChildren(block, [el("h3", {}, "Usage history"),
       series.size ? "Remaining share · newest on the right" : null,
       series.size ? Array.from(series, ([label, bars]) =>
         el("div", { class: "series" }, label, el("span", { class: "samples" }, bars))) : "No readings yet.",
       el("h3", {}, "Recent jobs"),
-      data.jobs?.length ? data.jobs.map(j => el("div", { class: "ev" },
-        at(time(j.at)), " · ", shortModel(j.model), " · ", j.status, " · ", j.id)) : "No completed jobs recorded."].flat().filter(Boolean));
+      data.jobs?.length ? data.jobs.map(j => el("div", { class: "ev", title: j.id },
+        at(time(j.at)), " · ", shortModel(j.model), " · ", j.status)) : "No completed jobs recorded."]
+      .flat().filter(Boolean).map(x => typeof x === "string" ? document.createTextNode(x) : x));
   }
-  let cached = detailCache.get(key);
-  if (!cached || Date.now() - cached.at > 30000) {
-    cached = { at: Date.now(), request: api("/api/detail/" + key) };
-    detailCache.set(key, cached);
-  }
-  cached.request.then(show, () => { block.textContent = "History unavailable."; });
-  return block;
+  api("/api/detail/" + key).then(show, () => {
+    if (!block.hasChildNodes()) setText(block, "History unavailable.");
+  }).finally(() => {
+    block._updated = Date.now();
+    block._loading = false;
+  });
 }
 
 function percent(w) {
@@ -526,12 +576,15 @@ function modelStrip(provider, groups, windows, account) {
     const point = el("span", { class: "point" + (secondary ? " secondary" : "") + (w.stale ? " old" : "") },
       el("span", {}, label, w.stale ? " · stale" : ""),
       el("strong", { class: pct <= 100 - limit ? "at-limit" : "" }, pct + "%"), meter);
-    const update = () => {
-      point.title = title();
-      progress.setAttribute("aria-label", point.title);
+    const update = target => {
+      const text = title();
+      if (target.title !== text) {
+        target.title = text;
+        target.querySelector("progress").setAttribute("aria-label", text);
+      }
     };
     if (reset) return onTick(point, update);
-    update();
+    update(point);
     return point;
   });
 }
@@ -560,22 +613,35 @@ function overview(pool, provider, a) {
     el("span", { class: "identity" }, el("b", {}, a.name), roles.length ? el("small", {}, roles.join(" + ")) : null),
     el("span", { class: "pill " + tone }, word),
     el("span", { class: "balance" }, modelStrip(provider, groups, windows, a)),
-    el("span", { class: "extra" }, extra),
-    el("span", { class: "reset" }, tight?.reset_at ? [reset + " resets ", resetTime(tight.reset_at)] : "No reset reported"));
+    el("span", { class: "extra" }, provider === "codex" && a.reset_options?.available_resets ? resetOffer(a) : extra),
+    el("span", { class: "reset" }, tight?.reset_at ? [reset + " resets ", resetTime(tight.reset_at)] : "No reset reported"),
+    thresholdControls(provider, a));
 }
 
-function accountRow(pool, provider, account) {
-  const row = el("details", { class: "account" }, overview(pool, provider, account));
-  row.dataset.name = account.name;
-  const fill = () => {
-    if (row.open && !row.querySelector(".card")) {
-      const body = provider === "claude" ? claudeCard(pool, account) : card(pool, provider, account);
-      body.append(historyBlock(provider, account));
-      row.append(body);
-      sizeBars();
-    }
-  };
-  row.addEventListener("toggle", fill);
+function accountRow(pool, provider, account, row) {
+  const state = JSON.stringify([account, pool.routes, pool.gateway, pool.quota_readable,
+    pool.quota_note, pool.spend?.[account.name], pool.sign_ins?.filter(s => s.account === account.name)]);
+  if (!row) {
+    row = el("details", { class: "account" });
+    row.dataset.name = account.name;
+    row._key = account.name;
+    // Build the card while closed. Warm the separate history request on intent.
+    const load = () => historyBlock(provider, account.name, row.querySelector(".history"));
+    row.onpointerenter = load;
+    row.addEventListener("focusin", load);
+    row.ontoggle = () => { if (row.open) load(); };
+  }
+  if (row._state !== state) {
+    const body = provider === "claude" ? claudeCard(pool, account) : card(pool, provider, account);
+    for (const fill of body.querySelectorAll(".bar .fill")) fill.style.width = fill.dataset.w + "%";
+    const history = row.querySelector(".history") || el("div", { class: "history" });
+    const expanded = row.querySelector(".jobs button")?.getAttribute("aria-expanded") === "true";
+    const jobs = runningJobs(account.running, expanded);
+    if (jobs) body.querySelector(".foot").before(jobs);
+    syncChildren(row, [overview(pool, provider, account), body, history]);
+    row._state = state;
+  }
+  if (row.open) historyBlock(provider, account.name, row.querySelector(".history"));
   return row;
 }
 
@@ -599,7 +665,6 @@ function claudeCard(pool, account) {
       ["5h", "weekly", "fable"].filter(key => !q?.windows?.some(w => w.window === key))
         .map(key => el("span", { class: "age" }, WINDOW_NAMES[key] + " usage not reported by Claude Code.")),
       q ? el("span", { class: "age" }, live(time(q.read_at), ms => "Read " + ago(ms))) : null),
-    thresholdControls("claude", account),
     account.cooldown_until ? el("p", { class: "section-sub" }, "Cooling until ", resetTime(account.cooldown_until)) : null,
     Object.entries(account.holds || {}).map(([key, until]) =>
       el("p", { class: "section-sub" }, (key === "claude" ? "All models" : key) + " on hold until ", resetTime(until))),
@@ -613,28 +678,40 @@ function claudeCard(pool, account) {
         account.enabled ? "Disable" : "Enable")));
 }
 
+function resetOffer(account) {
+  const { available_resets: count, reset_credits: credits } = account.reset_options;
+  const dates = (credits || []).filter(c => !c.status || c.status === "available").map(c => time(c.expires_at)).filter(Boolean).sort((a, b) => a - b);
+  const start = el("button", { type: "button", class: "link", onclick: () => {
+    start.hidden = true;
+    prompt.hidden = false;
+    cancel.focus();
+  } }, "Claim reset");
+  const cancel = el("button", { type: "button", class: "link", onclick: () => {
+    prompt.hidden = true;
+    start.hidden = false;
+    start.focus();
+  } }, "Cancel");
+  const confirm = el("button", { type: "button", class: "pri", onclick: async () => {
+    cancel.disabled = true;
+    await act("/api/codex/accounts/" + encodeURIComponent(account.name) + "/reset", {}, confirm);
+    cancel.disabled = false;
+    cancel.click();
+  } }, "Confirm reset");
+  const prompt = el("span", { class: "confirm", hidden: true },
+    "Use 1 of " + count + " free credits to reset eligible Codex limits for " + account.name + "? ",
+    dates.length ? el("span", {}, "Expires ", dates.map((date, i) =>
+      [i ? ", " : "", resetTime(new Date(date).toISOString())])) : "Expiry unknown. ",
+    confirm, cancel);
+  const offer = el("span", { class: "offer" }, start, prompt);
+  offer._key = JSON.stringify(account.reset_options.reset_credits) + count;
+  offer._static = true;
+  return offer;
+}
+
 function codexResetOptionsBlock(account) {
   const ro = account.reset_options;
   if (!ro) return null;
   const parts = [];
-  if (ro.available_resets > 0) {
-    let soonest = 0;
-    for (const c of ro.reset_credits || []) {
-      const exp = time(c.expires_at);
-      if (exp && (!soonest || exp < soonest)) soonest = exp;
-    }
-    const countText = ro.available_resets + (ro.available_resets === 1 ? " free usage reset on offer" : " free usage resets on offer");
-    const info = [countText];
-    if (soonest) info.push(" · ", el("span", { class: "reset-exp" }, "expires " + at(soonest) + " (", live(soonest, countdown), ")"));
-    parts.push(el("div", { class: "reset-bar" },
-      el("span", { class: "reset-info" }, info),
-      el("button", {
-        class: "pri sm",
-        type: "button",
-        title: "Claim one OpenAI-granted reset credit for " + account.name + " (only on your click)",
-        onclick: () => openCodexReset(account),
-      }, "Claim reset")));
-  }
   if (ro.credits && (ro.credits.unlimited || (ro.credits.has_credits && ro.credits.balance))) {
     const bal = ro.credits.unlimited ? "unlimited" : trimBalance(ro.credits.balance) + " available";
     parts.push(el("div", { class: "banked" }, "Credits: " + bal));
@@ -668,9 +745,6 @@ function card(poolView, provider, account) {
     provider === "agy" && account.banked_resets
       ? el("div", { class: "banked", title: "peeragent never claims one" }, account.banked_resets + (account.banked_resets === 1 ? " banked reset" : " banked resets") + " you can claim in the desktop app") : null,
     provider === "codex" ? codexResetOptionsBlock(account) : null,
-    thresholdControls(provider, account),
-    (account.running || []).length ? el("div", { class: "jobs" }, account.running.map((j) =>
-      el("span", { class: "job", title: j.cwd }, j.job_id + " " + shortModel(j.model || "") + " · " + folderName(j.cwd)))) : null,
     el("div", { class: "foot" },
       el("span", {}, account.last_used_at ? "last used " : "never used", account.last_used_at ? live(time(account.last_used_at), ago) : null),
       el("span", { class: "sp" }),
@@ -691,46 +765,62 @@ function card(poolView, provider, account) {
       el("button", { class: "link danger", type: "button", onclick: () => openRemove(provider, account) }, "Remove")));
 }
 
-function folderName(path) {
-  const parts = (path || "").split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] || path;
+function workName(path) {
+  const folder = (path || "").split(/[\\/]/).filter(Boolean).pop() || "";
+  const words = folder.replace(/^native-port-(?=.)/, "").replace(/[-_]+/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : "Unnamed task";
 }
 
-function sizeBars() {
-  for (const fill of document.querySelectorAll(".bar .fill")) fill.style.width = fill.dataset.w + "%";
+function elapsed(start) {
+  const ms = Math.max(0, now() - start);
+  return ms < 60000 ? Math.floor(ms / 1000) + "s" : span(ms);
+}
+
+function runningJobs(jobs, expanded) {
+  if (!jobs?.length) return null;
+  const rows = [...jobs].sort((a, b) => time(b.started_at) - time(a.started_at)).map(j => {
+    const start = time(j.started_at);
+    const row = el("li", { title: j.job_id },
+      el("strong", {}, shortModel(j.model || "") || groupName(j.group) || "Default"),
+      el("span", { title: j.cwd }, workName(j.cwd)),
+      el("span", { class: "elapsed" }, start ? live(start, elapsed) : "—"));
+    row._key = j.job_id;
+    return row;
+  });
+  const label = open => open ? "Show fewer" : "Show all " + jobs.length;
+  const toggle = jobs.length > 3 ? el("button", {
+    class: "link", type: "button", "aria-expanded": String(expanded),
+    onclick: e => {
+      const button = e.currentTarget;
+      const open = button.getAttribute("aria-expanded") !== "true";
+      button.setAttribute("aria-expanded", String(open));
+      setText(button, label(open));
+    },
+  }, label(expanded)) : null;
+  return el("section", { class: "jobs" }, el("h3", {}, "Running jobs"), toggle, el("ul", {}, rows));
 }
 
 function renderCards(container, poolView, provider) {
   const accounts = poolView.accounts || [];
   if (accounts.length === 0) {
     if (provider === "claude") {
-      container.replaceChildren(el("div", { class: "empty" }, "Add a separate Claude Code sign-in to see usage. Existing sessions stay where they are."));
+      syncChildren(container, [el("div", { class: "empty" }, "Add a separate Claude Code sign-in to see usage. Existing sessions stay where they are.")]);
       return;
     }
     const emptyText = provider === "codex"
       ? "No Codex accounts yet: Codex jobs run on codex's own sign-in. "
       : "No accounts yet: Gemini jobs run on Antigravity's own sign-in. ";
-    container.replaceChildren(el("div", { class: "empty" },
+    syncChildren(container, [el("div", { class: "empty" },
       emptyText,
       el("button", {
         class: "link",
         type: "button",
         onclick: () => provider === "codex" ? openCodexAdd() : startSignIn(""),
-      }, "Add an account")));
+      }, "Add an account"))]);
     return;
   }
-  const open = new Set(Array.from(container.querySelectorAll("details[open]"), row => row.dataset.name));
-  const focused = document.activeElement;
-  const controls = "summary, button, input";
-  const position = Array.from(container.querySelectorAll(controls)).indexOf(focused);
-  const rows = accounts.map(a => {
-    const row = accountRow(poolView, provider, a);
-    if (open.has(a.name)) row.open = true;
-    return row;
-  });
-  container.replaceChildren(...rows);
-  rows.filter(row => row.open).forEach(row => row.dispatchEvent(new Event("toggle")));
-  if (position >= 0) container.querySelectorAll(controls)[position]?.focus({ preventScroll: true });
+  const existing = new Map(Array.from(container.children, row => [row.dataset.name, row]));
+  syncChildren(container, accounts.map(a => accountRow(poolView, provider, a, existing.get(a.name))));
 }
 
 function eventLine(e) {
@@ -763,10 +853,10 @@ function eventLine(e) {
 
 function renderEvents(container, events) {
   if (!events || events.length === 0) {
-    container.replaceChildren(el("div", { class: "ev" }, "Nothing yet."));
+    syncChildren(container, [el("div", { class: "ev" }, "Nothing yet.")]);
     return;
   }
-  container.replaceChildren(...events.map((e) => el("div", { class: "ev" }, at(time(e.at)) + " · ", eventLine(e))));
+  syncChildren(container, events.map((e) => el("div", { class: "ev" }, at(time(e.at)) + " · ", eventLine(e))));
 }
 
 // ---- dialogs ----
@@ -816,11 +906,6 @@ function openRemove(provider, account) {
   renderDialog();
 }
 
-function openCodexReset(account) {
-  dialog = { kind: "codex-reset", account };
-  renderDialog();
-}
-
 function closeDialog() {
   dialog = null;
   renderDialog();
@@ -849,7 +934,6 @@ function renderDialog() {
   if (dialog.kind === "remove") return renderRemove();
   if (dialog.kind === "codex-add") return renderCodexAdd();
   if (dialog.kind === "codex-signin") return renderCodexSignIn();
-  if (dialog.kind === "codex-reset") return renderCodexReset();
   const s = view && (view.sign_ins || []).find((x) => x.id === dialog.id);
   if (!s) return;
   if (dialog.renderedPhase === s.phase && dialog.renderedLink === s.link) return;
@@ -965,31 +1049,6 @@ function renderCodexSignIn() {
   $("dlg-acts").replaceChildren(...acts);
 }
 
-function renderCodexReset() {
-  if (dialog.rendered) return;
-  dialog.rendered = true;
-  const account = dialog.account;
-  const ro = account.reset_options || {};
-  const count = ro.available_resets || 0;
-  let soonest = 0;
-  for (const c of ro.reset_credits || []) {
-    const exp = time(c.expires_at);
-    if (exp && (!soonest || exp < soonest)) soonest = exp;
-  }
-  $("dlg-title").textContent = "Claim usage reset for " + account.name;
-  const claim = el("button", { class: "pri", type: "button", onclick: async () => {
-    claim.disabled = true;
-    await act(`/api/codex/accounts/${encodeURIComponent(account.name)}/reset`, {});
-    closeDialog();
-  } }, "Claim reset");
-  const details = [
-    el("p", {}, "This claims ", el("b", {}, "1 free Codex reset credit"), " (", count, " available", soonest ? ", earliest expires " + at(soonest) : "", ") on ", el("b", {}, account.name), " through Codex CLI to reset its eligible rate-limit windows now."),
-    el("p", { class: "status" }, "Cost: 1 granted reset credit. peeragent never claims usage resets automatically."),
-  ];
-  $("dlg-body").replaceChildren(...details);
-  $("dlg-acts").replaceChildren(el("button", { type: "button", onclick: closeDialog }, "Cancel"), claim);
-}
-
 async function copyText(text, box, button) {
   try {
     await navigator.clipboard.writeText(text);
@@ -1057,7 +1116,7 @@ function renderRemove() {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && dialog && (dialog.kind === "remove" || dialog.kind === "claude-add" || dialog.kind === "codex-add" || dialog.kind === "codex-reset")) closeDialog();
+  if (e.key === "Escape" && dialog && (dialog.kind === "remove" || dialog.kind === "claude-add" || dialog.kind === "codex-add")) closeDialog();
 });
 
 $("add-claude").addEventListener("click", () => {
