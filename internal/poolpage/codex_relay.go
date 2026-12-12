@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -15,17 +14,22 @@ import (
 )
 
 // CodexSignInView is a Codex sign-in in flight or recently finished, as the
-// page shows it. It holds only the public verification link and one-time user
-// code printed by `codex login --device-auth`, never any credential or token.
+// page shows it. It holds only the sign-in address and, for a device sign-in,
+// the one-time code `codex login` printed, read as plain text; never any
+// credential or token.
 type CodexSignInView struct {
-	ID       string `json:"id"`
-	Account  string `json:"account,omitempty"`
-	Adding   bool   `json:"adding"`
-	Phase    string `json:"phase"`
-	Link     string `json:"link,omitempty"`
-	UserCode string `json:"user_code,omitempty"`
-	Message  string `json:"message,omitempty"`
-	Works    bool   `json:"works,omitempty"`
+	ID      string `json:"id"`
+	Account string `json:"account,omitempty"`
+	Adding  bool   `json:"adding"`
+	// Device is a device-code sign-in; otherwise the browser sign-in, whose
+	// page calls back to Codex's login server on this machine.
+	Device       bool   `json:"device"`
+	Phase        string `json:"phase"`
+	Link         string `json:"link,omitempty"`
+	LinkWithCode string `json:"link_with_code,omitempty"`
+	UserCode     string `json:"user_code,omitempty"`
+	Message      string `json:"message,omitempty"`
+	Works        bool   `json:"works,omitempty"`
 }
 
 type codexRelay struct {
@@ -48,12 +52,11 @@ func newCodexRelay(store *codexpool.Store, openLink func(string) error) *codexRe
 	return &codexRelay{store: store, openLink: openLink, active: map[string]*codexSignIn{}}
 }
 
-var (
-	codexURLPattern  = regexp.MustCompile(`https://[^\s)>"]+`)
-	codexCodePattern = regexp.MustCompile(`\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b`)
-)
-
-func (r *codexRelay) start(account, explicitName string) (CodexSignInView, error) {
+// start begins a sign-in for account, or adds a new account (named
+// explicitName, if given) when account is empty. device picks the device-code
+// flow; otherwise the browser flow, of which one runs at a time because
+// Codex's login server always listens on the same local port.
+func (r *codexRelay) start(account, explicitName string, device bool) (CodexSignInView, error) {
 	if r.store == nil {
 		return CodexSignInView{}, errors.New("Codex account pool is not enabled on this server")
 	}
@@ -87,12 +90,21 @@ func (r *codexRelay) start(account, explicitName string) (CodexSignInView, error
 
 	r.mu.Lock()
 	for _, existing := range r.active {
-		if existing.view.Phase != "done" && existing.view.Phase != "failed" {
-			if existing.view.Adding == adding && existing.view.Account == account {
-				view := existing.view
-				r.mu.Unlock()
-				return view, nil
+		if existing.view.Phase == "done" || existing.view.Phase == "failed" {
+			continue
+		}
+		if existing.view.Adding == adding && existing.view.Account == account && existing.view.Device == device {
+			view := existing.view
+			r.mu.Unlock()
+			return view, nil
+		}
+		if !device && !existing.view.Device {
+			who := existing.view.Account
+			if who == "" {
+				who = "the new account"
 			}
+			r.mu.Unlock()
+			return CodexSignInView{}, fmt.Errorf("finish or cancel the browser sign-in for %s first: Codex runs one browser sign-in at a time (or use a device code)", who)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
@@ -101,7 +113,7 @@ func (r *codexRelay) start(account, explicitName string) (CodexSignInView, error
 		displayAccount = explicitName
 	}
 	s := &codexSignIn{
-		view:   CodexSignInView{ID: id, Account: displayAccount, Adding: adding, Phase: "starting"},
+		view:   CodexSignInView{ID: id, Account: displayAccount, Adding: adding, Device: device, Phase: "starting"},
 		cancel: cancel,
 		done:   make(chan struct{}),
 	}
@@ -120,9 +132,10 @@ func (r *codexRelay) run(ctx context.Context, s *codexSignIn, account, explicitN
 	defer s.cancel()
 
 	via := codexpool.SignInIO{
-		DeviceAuth: true,
-		OnLine: func(line string) {
-			r.observeLine(s, line)
+		DeviceAuth:        s.view.Device,
+		KeepBrowserClosed: true,
+		OnPrompt: func(prompt codexpool.SignInPrompt) {
+			r.observePrompt(s, prompt)
 		},
 	}
 
@@ -136,6 +149,9 @@ func (r *codexRelay) run(ctx context.Context, s *codexSignIn, account, explicitN
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if s.view.Phase == "failed" {
+		return // cancelled: keep saying so
+	}
 	if err != nil {
 		s.view.Phase = "failed"
 		s.view.Message = err.Error()
@@ -171,26 +187,28 @@ func (r *codexRelay) run(ctx context.Context, s *codexSignIn, account, explicitN
 	}
 }
 
-func (r *codexRelay) observeLine(s *codexSignIn, line string) {
-	link := codexURLPattern.FindString(line)
-	code := codexCodePattern.FindString(line)
-	if link == "" && code == "" {
-		return
-	}
+func (r *codexRelay) observePrompt(s *codexSignIn, prompt codexpool.SignInPrompt) {
 	var open string
 	r.mu.Lock()
-	if link != "" && s.view.Link == "" {
-		s.view.Link = link
+	if s.view.Link == "" && prompt.Link != "" {
+		s.view.Link = prompt.Link
+	}
+	if s.view.LinkWithCode == "" && prompt.LinkWithCode != "" {
+		s.view.LinkWithCode = prompt.LinkWithCode
+	}
+	if s.view.UserCode == "" && prompt.UserCode != "" {
+		s.view.UserCode = prompt.UserCode
+	}
+	ready := codexpool.SignInPrompt{Device: s.view.Device, Link: s.view.Link, UserCode: s.view.UserCode}.Ready()
+	if s.view.Phase == "starting" && ready {
+		s.view.Phase = "waiting_for_login"
 		if !s.opened && r.openLink != nil {
 			s.opened = true
-			open = link
+			open = s.view.Link
+			if s.view.LinkWithCode != "" {
+				open = s.view.LinkWithCode
+			}
 		}
-	}
-	if code != "" && s.view.UserCode == "" {
-		s.view.UserCode = code
-	}
-	if s.view.Phase == "starting" && (s.view.Link != "" || s.view.UserCode != "") {
-		s.view.Phase = "waiting_for_login"
 	}
 	r.mu.Unlock()
 	if open != "" {

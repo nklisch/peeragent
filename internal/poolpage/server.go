@@ -435,6 +435,9 @@ func (s *Server) codexAccount(w http.ResponseWriter, r *http.Request) {
 type codexSignInRequest struct {
 	Account string `json:"account"`
 	Name    string `json:"name"`
+	// Device asks for a device-code sign-in, for a browser on another
+	// machine; the default is the browser sign-in.
+	Device bool `json:"device"`
 }
 
 func (s *Server) startCodexSignIn(w http.ResponseWriter, r *http.Request) {
@@ -443,7 +446,7 @@ func (s *Server) startCodexSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	view, err := s.codexSignIns.start(strings.TrimSpace(req.Account), strings.TrimSpace(req.Name))
+	view, err := s.codexSignIns.start(strings.TrimSpace(req.Account), strings.TrimSpace(req.Name), req.Device)
 	if err != nil {
 		writeError(w, http.StatusConflict, err)
 		return

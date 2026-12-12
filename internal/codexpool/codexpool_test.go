@@ -12,185 +12,16 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
+	"github.com/nklisch/peeragent/internal/testsupport/fakecodex"
 )
 
 func TestMain(m *testing.M) {
-	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "codex" {
-		fakeCodexMain()
+	if fakecodex.IsCodex() {
+		fakecodex.Main()
 		return
 	}
 	Notifier = nil
 	os.Exit(m.Run())
-}
-
-// fakeCodexMain is a stand-in `codex` binary that records its arguments and
-// CODEX_HOME, handles `login`, `login status`, and `app-server --listen stdio://`
-// (account/read, account/rateLimits/read, account/rateLimitResetCredit/consume).
-func fakeCodexMain() {
-	recordPath := os.Getenv("FAKE_CODEX_RECORD")
-	if recordPath != "" {
-		rec := map[string]any{
-			"args":       os.Args[1:],
-			"codex_home": os.Getenv("CODEX_HOME"),
-		}
-		line, _ := json.Marshal(rec)
-		f, err := os.OpenFile(recordPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, _ = f.Write(append(line, '\n'))
-			_ = f.Close()
-		}
-	}
-	if len(os.Args) < 2 {
-		os.Exit(2)
-	}
-	switch os.Args[1] {
-	case "login":
-		if len(os.Args) >= 3 && os.Args[2] == "status" {
-			if _, err := os.Stat(filepath.Join(os.Getenv("CODEX_HOME"), "auth.json")); err == nil {
-				_, _ = os.Stdout.WriteString("Logged in using ChatGPT\n")
-				os.Exit(0)
-			}
-			_, _ = os.Stdout.WriteString("Not logged in\n")
-			os.Exit(1)
-		}
-		// Simulate `codex login` writing auth.json inside CODEX_HOME.
-		home := os.Getenv("CODEX_HOME")
-		if home != "" {
-			_ = os.MkdirAll(home, 0o700)
-			_ = os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"fake":"ok"}`+"\n"), 0o600)
-		}
-		_, _ = os.Stdout.WriteString("Visit https://auth.openai.com/codex/device and enter code ABCD-1234\n")
-		os.Exit(0)
-	case "app-server":
-		fakeAppServer()
-	default:
-		os.Exit(0)
-	}
-}
-
-func fakeAppServer() {
-	home := os.Getenv("CODEX_HOME")
-	email := os.Getenv("FAKE_CODEX_EMAIL")
-	if email == "" {
-		email = filepath.Base(home) + "@example.com"
-	}
-	used5h := 20.0
-	used7d := 17.0
-	resets := 2
-	if data, err := os.ReadFile(filepath.Join(home, "fake-reset-consumed")); err == nil && len(data) > 0 {
-		used5h = 0
-		used7d = 0
-		resets = 1
-	}
-	reset5h := time.Now().UTC().Add(3 * time.Hour).Unix()
-	reset7d := time.Now().UTC().Add(5 * 24 * time.Hour).Unix()
-	exp := time.Now().UTC().Add(48 * time.Hour).Unix()
-
-	dec := json.NewDecoder(os.Stdin)
-	enc := json.NewEncoder(os.Stdout)
-	for {
-		var req struct {
-			ID     *int           `json:"id"`
-			Method string         `json:"method"`
-			Params map[string]any `json:"params"`
-		}
-		if err := dec.Decode(&req); err != nil {
-			os.Exit(0)
-		}
-		if req.ID == nil {
-			continue
-		}
-		switch req.Method {
-		case "initialize":
-			_ = enc.Encode(map[string]any{"id": *req.ID, "result": map[string]any{"codexHome": home}})
-		case "account/read":
-			_ = enc.Encode(map[string]any{
-				"id": *req.ID,
-				"result": map[string]any{
-					"account": map[string]any{
-						"type":     "chatgpt",
-						"email":    email,
-						"planType": "pro",
-					},
-					"requiresOpenaiAuth": true,
-				},
-			})
-		case "account/rateLimits/read":
-			_ = enc.Encode(map[string]any{
-				"id": *req.ID,
-				"result": map[string]any{
-					"ordinaryUsageAllowed": true,
-					"rateLimits": map[string]any{
-						"limitId": "codex",
-						"primary": map[string]any{
-							"usedPercent":        used5h,
-							"windowDurationMins": 300,
-							"resetsAt":           reset5h,
-						},
-						"secondary": map[string]any{
-							"usedPercent":        used7d,
-							"windowDurationMins": 10080,
-							"resetsAt":           reset7d,
-						},
-						"credits": map[string]any{
-							"hasCredits": true,
-							"unlimited":  false,
-							"balance":    "120.5000",
-						},
-						"planType": "pro",
-					},
-					"rateLimitResetCredits": map[string]any{
-						"availableCount": resets,
-						"credits": []map[string]any{
-							{
-								"id":          "rc_1",
-								"resetType":   "codexRateLimits",
-								"status":      "available",
-								"grantedAt":   time.Now().UTC().Add(-24 * time.Hour).Unix(),
-								"expiresAt":   exp,
-								"title":       "Full reset",
-								"description": "Free reset credit",
-							},
-						},
-					},
-				},
-			})
-		case "account/rateLimitResetCredit/consume":
-			_ = os.WriteFile(filepath.Join(home, "fake-reset-consumed"), []byte("1"), 0o600)
-			_ = enc.Encode(map[string]any{
-				"id":     *req.ID,
-				"result": map[string]any{"outcome": "reset"},
-			})
-		default:
-			_ = enc.Encode(map[string]any{"id": *req.ID, "error": map[string]any{"code": -32601, "message": "unknown method"}})
-		}
-	}
-}
-
-func installFakeCodex(t *testing.T) (binDir, recordPath string) {
-	t.Helper()
-	dir := t.TempDir()
-	binDir = filepath.Join(dir, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	name := "codex"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	bin, err := os.ReadFile(os.Args[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(binDir, name), bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	recordPath = filepath.Join(dir, "calls.jsonl")
-	t.Setenv("FAKE_CODEX_RECORD", recordPath)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("CODEX_HOME", filepath.Join(dir, "empty-default-home"))
-	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(dir, "state"))
-	return binDir, recordPath
 }
 
 func readCalls(t *testing.T, recordPath string) []struct {
@@ -223,7 +54,7 @@ func readCalls(t *testing.T, recordPath string) []struct {
 }
 
 func TestAddCreatesHomeAndRunsCodexLogin(t *testing.T) {
-	_, record := installFakeCodex(t)
+	_, record := fakecodex.Install(t)
 	store := Store{Root: t.TempDir()}
 
 	var out bytes.Buffer
@@ -272,7 +103,7 @@ func TestAddCreatesHomeAndRunsCodexLogin(t *testing.T) {
 }
 
 func TestAdoptExistingSingleSignInAndPreserveOnRemove(t *testing.T) {
-	installFakeCodex(t)
+	fakecodex.Install(t)
 	existing := t.TempDir()
 	authPath := filepath.Join(existing, "auth.json")
 	if err := os.WriteFile(authPath, []byte(`{"token":"untouched"}`+"\n"), 0o600); err != nil {
@@ -311,7 +142,7 @@ func TestAdoptExistingSingleSignInAndPreserveOnRemove(t *testing.T) {
 }
 
 func TestClaimResetOnlyOnExplicitCall(t *testing.T) {
-	_, record := installFakeCodex(t)
+	_, record := fakecodex.Install(t)
 	store := Store{Root: t.TempDir()}
 	if _, err := store.Add(context.Background(), SignInIO{}, AddOptions{Name: "a"}); err != nil {
 		t.Fatal(err)

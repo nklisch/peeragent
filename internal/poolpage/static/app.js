@@ -500,7 +500,7 @@ function card(poolView, provider, account) {
         class: needsSignIn ? "pri" : "link",
         type: "button",
         disabled: busy,
-        onclick: () => provider === "codex" ? startCodexSignIn(name, "") : startSignIn(name),
+        onclick: () => provider === "codex" ? startCodexSignIn(name, "", false) : startSignIn(name),
       }, busy ? "Signing in…" : "Sign in again"),
       el("label", { class: "switch", title: account.enabled ? "Jobs can take this account" : "Jobs skip this account" },
         el("input", { type: "checkbox", checked: account.enabled, onchange: (e) => act(`${apiPrefix}${encodeURIComponent(name)}/${e.target.checked ? "enable" : "disable"}`, {}, e.target) }),
@@ -594,16 +594,27 @@ function openCodexAdd() {
   renderDialog();
 }
 
-async function startCodexSignIn(account, name) {
+// startCodexSignIn signs account in again, or adds an account (named name,
+// if given) when account is empty. The browser sign-in is the default: OpenAI's
+// page calls back to Codex on this machine. device picks the one-time code,
+// for a browser on another machine.
+async function startCodexSignIn(account, name, device) {
   try {
-    const started = await api("/api/codex/sign-in", { account, name });
+    const started = await api("/api/codex/sign-in", { account, name, device: Boolean(device) });
     dialog = { kind: "codex-signin", id: started.id };
     if (view && view.codex) view.codex.sign_ins.push(started);
     renderDialog();
   } catch (err) {
     say(err.message, true);
+    if (dialog && dialog.kind === "codex-add") closeDialog();
   }
   refresh();
+}
+
+// switchCodexToDevice cancels a browser sign-in and starts a device one.
+async function switchCodexToDevice(s) {
+  try { await api(`/api/codex/sign-in/${s.id}/cancel`, {}); } catch (_) { /* gone already */ }
+  startCodexSignIn(s.adding ? "" : s.account, s.adding ? s.account || "" : "", true);
 }
 
 function openRemove(provider, account) {
@@ -675,51 +686,70 @@ function renderCodexAdd() {
   dialog.rendered = true;
   $("dlg-title").textContent = "Add a Codex account";
   const nameInput = el("input", { placeholder: "Pool name (optional — defaults to email prefix)", autocomplete: "off", spellcheck: "false", "aria-label": "Pool name" });
-  const go = el("button", { class: "pri", type: "button", onclick: () => {
+  const begin = (device) => {
     go.disabled = true;
-    startCodexSignIn("", nameInput.value.trim());
-  } }, "Start sign-in");
+    viaCode.disabled = true;
+    startCodexSignIn("", nameInput.value.trim(), device);
+  };
+  const go = el("button", { class: "pri", type: "button", onclick: () => begin(false) }, "Sign in in this browser");
+  const viaCode = el("button", { type: "button", onclick: () => begin(true) }, "Use a device code");
   nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
   $("dlg-body").replaceChildren(
-    el("p", {}, "Creates an isolated Codex home and runs ", el("b", {}, "codex login --device-auth"), ". Or run ", el("b", {}, "peeragent codex-pool add NAME"), " in a terminal."),
+    el("p", {}, "Creates an isolated Codex home and signs it in through OpenAI's page in this browser. ",
+      "If this browser is on another machine than peeragent, use a device code instead. ",
+      "Or run ", el("b", {}, "peeragent codex-pool add NAME"), " in a terminal."),
     nameInput);
-  $("dlg-acts").replaceChildren(el("button", { type: "button", onclick: closeDialog }, "Cancel"), go);
+  $("dlg-acts").replaceChildren(el("button", { type: "button", onclick: closeDialog }, "Cancel"), viaCode, go);
   setTimeout(() => nameInput.focus(), 0);
+}
+
+// signInLink is an address to open, as a link and a box to copy it from.
+function signInLink(label, link) {
+  const box = el("input", { readonly: true, value: link, "aria-label": label + " address" });
+  return [
+    el("p", {},
+      el("a", { class: "button pri", href: link, target: "_blank", rel: "noopener noreferrer" }, label),
+      el("button", { class: "link", type: "button", onclick: (e) => copyText(link, box, e.target) }, "Copy link")),
+    box,
+  ];
 }
 
 function renderCodexSignIn() {
   const s = view && view.codex && (view.codex.sign_ins || []).find((x) => x.id === dialog.id);
   if (!s) return;
-  if (dialog.renderedPhase === s.phase && dialog.renderedLink === s.link && dialog.renderedCode === s.user_code) return;
-  dialog.renderedPhase = s.phase;
-  dialog.renderedLink = s.link;
-  dialog.renderedCode = s.user_code;
+  const shown = [s.phase, s.link, s.link_with_code, s.user_code, s.message].join("\n");
+  if (dialog.rendered === shown) return;
+  dialog.rendered = shown;
   $("dlg-title").textContent = s.adding ? "Add a Codex account" : "Sign " + s.account + " in again";
   const body = [];
   const acts = [];
   if (s.phase === "starting") {
-    body.push(el("p", { class: "status" }, "Starting Codex device sign-in…"));
+    body.push(el("p", { class: "status" }, s.device ? "Starting Codex's device sign-in…" : "Starting Codex's sign-in…"));
+    acts.push(el("button", { type: "button", onclick: () => cancelCodexSignIn(s.id) }, "Cancel"));
+  } else if (s.phase === "waiting_for_login" && s.device) {
+    body.push(el("p", {}, "1. Open OpenAI's device page and sign in", s.adding ? " with the account to add." : " with " + s.account + "'s account."));
+    body.push(...signInLink("Open OpenAI's device page", s.link_with_code || s.link));
+    body.push(el("p", {}, s.link_with_code ? "2. Check the page shows this one-time code:" : "2. Enter this one-time code there:"),
+      el("div", { class: "code-box" },
+        el("span", { class: "user-code" }, s.user_code),
+        el("button", { class: "link sm", type: "button", onclick: (e) => copyText(s.user_code, null, e.target) }, "Copy")));
+    body.push(el("p", { class: "status" }, "Waiting for you to finish signing in… The code works for 15 minutes."));
     acts.push(el("button", { type: "button", onclick: () => cancelCodexSignIn(s.id) }, "Cancel"));
   } else if (s.phase === "waiting_for_login") {
-    const steps = [];
-    if (s.link) {
-      const linkBox = el("input", { readonly: true, value: s.link, "aria-label": "Codex sign-in link" });
-      steps.push(el("li", {}, "Open OpenAI's sign-in page. ",
-        el("button", { class: "link", type: "button", onclick: () => window.open(s.link, "_blank", "noopener") }, "Open it"),
-        el("button", { class: "link", type: "button", onclick: (e) => copyText(s.link, linkBox, e.target) }, "Copy link")));
-      body.push(el("ol", {}, ...steps), linkBox);
-    }
-    if (s.user_code) {
-      body.push(el("p", {}, "Enter this one-time code in your browser:"),
-        el("div", { class: "code-box" },
-          s.user_code,
-          el("button", { class: "link sm", type: "button", onclick: (e) => copyText(s.user_code, null, e.target) }, "Copy")));
-    }
+    body.push(el("p", {}, "Open OpenAI's sign-in page and sign in", s.adding ? " with the account to add." : " with " + s.account + "'s account.",
+      " The page then hands the sign-in back to Codex on this machine, and this dialog updates."));
+    body.push(...signInLink("Open OpenAI's sign-in page", s.link));
     body.push(el("p", { class: "status" }, "Waiting for you to finish signing in…"));
+    body.push(el("p", { class: "status" }, "Is this browser on another machine than peeragent? ",
+      el("button", { class: "link", type: "button", onclick: () => switchCodexToDevice(s) }, "Use a device code instead")));
     acts.push(el("button", { type: "button", onclick: () => cancelCodexSignIn(s.id) }, "Cancel"));
   } else {
-    body.push(el("p", { class: "status " + (s.works ? "ok" : "bad") }, s.message || (s.phase === "done" ? "Done." : "Sign-in did not finish.")));
-    acts.push(el("button", { class: "pri", type: "button", onclick: closeDialog }, "Close"));
+    const ok = s.phase === "done" && s.works;
+    body.push(el("p", { class: "status " + (ok ? "ok" : "bad") }, s.message || (s.phase === "done" ? "Signed in." : "Sign-in did not finish.")));
+    acts.push(el("button", { class: s.phase === "failed" ? "" : "pri", type: "button", onclick: closeDialog }, "Close"));
+    if (s.phase === "failed") {
+      acts.push(el("button", { class: "pri", type: "button", onclick: () => { closeDialog(); startCodexSignIn(s.adding ? "" : s.account, s.adding ? s.account || "" : "", s.device); } }, "Try again"));
+    }
   }
   $("dlg-body").replaceChildren(...body);
   $("dlg-acts").replaceChildren(...acts);

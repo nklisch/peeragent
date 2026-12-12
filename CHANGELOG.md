@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.20.1
+
+### Fixed
+- Signing a Codex account in from the accounts page works. Codex prints its sign-in address and one-time code in
+  terminal colors even into a pipe, so the page read the address with a color code stuck to its end and never found
+  the code, leaving nothing clean to open or copy. Codex's sign-in output is now read as plain text: the page shows
+  the address as a link and the device code as plain text with a Copy button, then says whether the sign-in finished
+  or failed (with Codex's reason) and updates the account.
+- Every piece of Codex output peeragent shows is plain text, without terminal color codes: `codex-pool add` and
+  `login` written anywhere but a terminal (a pipe, a log, an agent's shell), a Codex job's stderr, usage-read errors
+  and priming failures. In a terminal, `codex-pool add` and `login` pass Codex's own output through as it is.
+
+### Changed
+- The page's Codex sign-in is the browser sign-in by default: the link opens OpenAI's sign-in page, which hands the
+  sign-in back to Codex on this machine, with no code to copy. One browser sign-in runs at a time, since Codex's
+  login server takes one local port. **Use a device code** keeps the one-time code flow for a browser on another
+  machine.
+
+## v0.20.0
+
+### Added
+- A Codex account pool (`peeragent codex-pool`) with usage tracking, reset claims, and per-account threshold sliders.
+
 ## v0.19.12
 
 ### Changed

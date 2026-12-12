@@ -16,6 +16,7 @@ import (
 
 	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/result"
+	"github.com/nklisch/peeragent/internal/termtext"
 )
 
 // PrimePrompt is the tiny prompt a priming job sends to start an account's
@@ -486,6 +487,7 @@ func FormatPrimeFailure(res result.Result, err error, stderr string) string {
 // ShortPrimeError collapses an error to one bounded line (160 runes) and
 // avoids copying verification URLs into priming records or events.
 func ShortPrimeError(text string) string {
+	text = termtext.Strip(text)
 	lower := strings.ToLower(text)
 	if (strings.Contains(lower, "verif") || strings.Contains(lower, "validation_required")) && primeURLPattern.MatchString(text) {
 		return "needs verifying"

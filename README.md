@@ -423,7 +423,7 @@ or moving its files. Add another account in one command:
 
 ```sh
 peeragent codex-pool add NAME            # creates CODEX_HOME for NAME and starts `codex login`
-peeragent codex-pool add NAME --device-auth  # device-code sign-in for headless machines
+peeragent codex-pool add NAME --device-auth  # one-time code sign-in, for a browser on another machine
 peeragent codex-pool status              # per account: ready/spent/waiting/needs sign-in,
                                          # 5-hour & weekly usage with reset times, and reset offers
 peeragent codex-pool plan                # read-only staggered weekly slots and holds
@@ -437,6 +437,17 @@ and shown in `peeragent codex-pool status` as well as on the local accounts
 page (`http://127.0.0.1:4319/`) beside the Antigravity accounts. When OpenAI
 grants an account a usage reset credit, a **Claim reset** button appears beside
 that account on the pool page; resets are never claimed automatically.
+
+On the page, **Add Codex account** and **Sign in again** start Codex's browser
+sign-in: the dialog shows a link to OpenAI's sign-in page, which hands the
+sign-in back to Codex on this machine (`http://localhost:1455`), and the dialog
+then says whether it finished. That port takes one browser sign-in at a time.
+For a browser on another machine (a page reached through an SSH tunnel),
+choose **Use a device code**: the dialog shows OpenAI's device page as a link
+and the one-time code as plain text with a Copy button. In a terminal,
+`codex-pool add` and `login` show Codex's own output as it is; written anywhere
+else (a pipe, a log, an agent's shell) it is plain text, without terminal color
+codes, as is every piece of Codex output peeragent shows.
 
 Hand-on follows the same rules as the Antigravity pool: the account whose
 weekly limit resets soonest goes first (draining a weekly limit before handing

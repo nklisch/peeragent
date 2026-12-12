@@ -7,12 +7,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/codexpool"
 	"github.com/nklisch/peeragent/internal/result"
+	"github.com/nklisch/peeragent/internal/testsupport/fakecodex"
 )
 
 func fakeCodexPoolMain() {
@@ -38,9 +40,12 @@ func fakeCodexPoolMain() {
 			fmt.Println("Not logged in")
 			os.Exit(1)
 		}
+		if slices.Contains(os.Args[2:], "--device-auth") {
+			fmt.Print(fakecodex.DeviceOutput)
+		}
 		_ = os.MkdirAll(home, 0o700)
 		_ = os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"fake":"token"}`+"\n"), 0o600)
-		fmt.Println("Logged in successfully")
+		fmt.Println("\x1b[32mLogged in successfully\x1b[0m")
 		os.Exit(0)
 	case "app-server":
 		fakeCodexPoolAppServer(home)
@@ -208,6 +213,24 @@ func TestCodexPoolAddStatusAndHandOn(t *testing.T) {
 	}
 	if strings.Contains(res.Metadata.Account, "@") || strings.Contains(res.Metadata.Account, "/") {
 		t.Fatalf("metadata.account leaked non-pool identifier: %q", res.Metadata.Account)
+	}
+}
+
+// Run where its output is no terminal (a pipe, a log, an agent's shell),
+// `codex-pool add` and `login` print Codex's sign-in address and code as plain
+// lines, with no terminal escapes.
+func TestCodexPoolDeviceSignInPrintsPlainText(t *testing.T) {
+	codexPoolEnv(t)
+	for _, args := range [][]string{{"add", "c", "--device-auth"}, {"login", "c", "--device-auth"}} {
+		out := codexPoolCLI(t, args...)
+		if strings.ContainsRune(out, 0x1b) || strings.Contains(out, "[0m") {
+			t.Fatalf("codex-pool %v printed terminal escapes:\n%q", args, out)
+		}
+		for _, line := range []string{"   " + fakecodex.DeviceLink + "\n", "   " + fakecodex.UserCode + "\n", "Logged in successfully\n", "c: signed in and working."} {
+			if !strings.Contains(out, line) {
+				t.Fatalf("codex-pool %v lacks %q:\n%s", args, line, out)
+			}
+		}
 	}
 }
 

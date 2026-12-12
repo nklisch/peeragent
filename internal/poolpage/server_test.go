@@ -16,6 +16,7 @@ import (
 	"github.com/nklisch/peeragent/internal/gemini"
 	"github.com/nklisch/peeragent/internal/testsupport/agystore"
 	"github.com/nklisch/peeragent/internal/testsupport/fakeagy"
+	"github.com/nklisch/peeragent/internal/testsupport/fakecodex"
 )
 
 const testPort = 4319
@@ -23,6 +24,10 @@ const testPort = 4319
 func TestMain(m *testing.M) {
 	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "agy" {
 		fakeagy.Main()
+		return
+	}
+	if fakecodex.IsCodex() {
+		fakecodex.Main()
 		return
 	}
 	agypool.Notifier = nil

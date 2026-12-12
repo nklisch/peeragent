@@ -18,6 +18,7 @@ import (
 
 	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/executil"
+	"github.com/nklisch/peeragent/internal/termtext"
 )
 
 // Test seams.
@@ -33,11 +34,18 @@ var (
 type LoginOptions struct {
 	CodexHome  string
 	DeviceAuth bool
-	Stdin      io.Reader
-	Output     io.Writer
-	// OnLine is called for each line printed by `codex login` when non-nil
-	// (used by the pool page relay to extract the sign-in URL / device code).
-	OnLine func(line string)
+	// KeepBrowserClosed stops codex from opening a browser itself; the
+	// caller shows the sign-in address instead (the pool page does).
+	KeepBrowserClosed bool
+	Stdin             io.Reader
+	// Output gets what `codex login` prints, as plain text unless Passthrough.
+	Output io.Writer
+	// Passthrough hands Output Codex's bytes untouched, colors included: for
+	// an interactive terminal only.
+	Passthrough bool
+	// OnPrompt is called each time the sign-in address or code is read from
+	// Codex's output, with every field read so far.
+	OnPrompt func(SignInPrompt)
 }
 
 // Login runs `codex login` (or `codex login --device-auth`) with CODEX_HOME
@@ -53,22 +61,16 @@ func Login(ctx context.Context, opts LoginOptions) error {
 	}
 	cmd := exec.Command(path, args...)
 	cmd.Env = CodexEnv(os.Environ(), opts.CodexHome)
+	if opts.KeepBrowserClosed && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		// Codex opens the browser through $BROWSER first; `true` opens nothing.
+		cmd.Env = append(cmd.Env, "BROWSER=true")
+	}
 	if opts.Stdin != nil {
 		cmd.Stdin = opts.Stdin
 	}
-	output := opts.Output
-	if output == nil {
-		output = io.Discard
-	}
-	var lw *lineWriter
-	if opts.OnLine != nil {
-		lw = &lineWriter{dst: output, onLine: opts.OnLine}
-		cmd.Stdout = lw
-		cmd.Stderr = lw
-	} else {
-		cmd.Stdout = output
-		cmd.Stderr = output
-	}
+	reader := newPromptReader(opts.Output, opts.Passthrough, opts.DeviceAuth, opts.OnPrompt)
+	cmd.Stdout = reader
+	cmd.Stderr = reader
 	owned, err := executil.StartOwned(cmd)
 	if err != nil {
 		return fmt.Errorf("start codex login: %w", err)
@@ -79,51 +81,17 @@ func Login(ctx context.Context, opts LoginOptions) error {
 		_ = owned.Stop()
 	}
 	reapErr := owned.Reap()
-	if lw != nil {
-		lw.flush()
-	}
+	reader.flush()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if reapErr != nil {
+		if line := reader.failureLine(); line != "" {
+			return fmt.Errorf("codex login did not finish: %s (%w)", line, reapErr)
+		}
 		return fmt.Errorf("codex login did not finish: %w", reapErr)
 	}
 	return nil
-}
-
-type lineWriter struct {
-	dst    io.Writer
-	onLine func(string)
-	buf    bytes.Buffer
-}
-
-func (w *lineWriter) Write(p []byte) (int, error) {
-	n, err := w.dst.Write(p)
-	w.buf.Write(p)
-	for {
-		data := w.buf.Bytes()
-		idx := bytes.IndexAny(data, "\r\n")
-		if idx < 0 {
-			break
-		}
-		line := strings.TrimSpace(string(data[:idx]))
-		next := idx + 1
-		if next < len(data) && data[idx] == '\r' && data[next] == '\n' {
-			next++
-		}
-		w.buf.Next(next)
-		if line != "" {
-			w.onLine(line)
-		}
-	}
-	return n, err
-}
-
-func (w *lineWriter) flush() {
-	if line := strings.TrimSpace(w.buf.String()); line != "" {
-		w.onLine(line)
-	}
-	w.buf.Reset()
 }
 
 // CodexEnv returns base with CODEX_HOME set to codexHome and ambient
@@ -207,7 +175,7 @@ func checkLoginStatus(ctx context.Context, codexHome string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	text := strings.ToLower(strings.TrimSpace(out.String()))
+	text := strings.ToLower(strings.TrimSpace(termtext.Strip(out.String())))
 	if reapErr == nil {
 		if strings.Contains(text, "not logged in") {
 			return errNotLoggedIn
@@ -328,7 +296,7 @@ func runAppServerSession(ctx context.Context, codexPath, codexHome string, reque
 			done <- readResult{got, err}
 			return
 		}
-		msg := strings.TrimSpace(stderr.String())
+		msg := strings.TrimSpace(termtext.Strip(stderr.String()))
 		if msg == "" {
 			msg = "codex app-server exited before answering"
 		}

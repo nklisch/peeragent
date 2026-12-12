@@ -11,6 +11,8 @@ header h1{font-size:16px;margin:0}
 button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;padding:5px 10px;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
 button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+a.button{display:inline-block;text-decoration:none;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;padding:5px 10px;margin-right:6px}
+a.button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
 button.link{border:0;background:none;color:var(--acc);padding:2px 5px}
 button.danger{color:var(--bad)}
 button.sm{font-size:12px;padding:3px 8px}

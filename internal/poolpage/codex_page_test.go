@@ -4,13 +4,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/agypool"
 	"github.com/nklisch/peeragent/internal/codexpool"
+	"github.com/nklisch/peeragent/internal/testsupport/fakecodex"
 )
 
 func TestPoolPageShowsCodexAccountsAndThresholdsAndManualReset(t *testing.T) {
@@ -110,5 +113,134 @@ func TestPoolPageShowsCodexAccountsAndThresholdsAndManualReset(t *testing.T) {
 	code, t3Body := do("GET", "/t3/quota.json", "", false)
 	if code != http.StatusOK || !strings.Contains(t3Body, "Codex · default") {
 		t.Fatalf("GET /t3/quota.json: %d %s", code, t3Body)
+	}
+}
+
+// codexSignInPage is a page over a Codex pool holding one account, work, that
+// needs signing in, with the stand-in codex on PATH holding each sign-in at
+// its prompt until gate exists.
+func codexSignInPage(t *testing.T) (srv *Server, gate string) {
+	t.Helper()
+	fakecodex.Install(t)
+	root := t.TempDir()
+	gate = filepath.Join(root, "finish-sign-in")
+	t.Setenv(fakecodex.GateEnv, gate)
+	agyStore := agypool.Store{Root: filepath.Join(root, "agy-pool")}
+	codexStore := codexpool.Store{Root: filepath.Join(root, "codex-pool")}
+	now := time.Now().UTC()
+	if err := codexStore.Update(now, func(cfg *codexpool.Config, st *codexpool.State) ([]codexpool.Event, error) {
+		cfg.Accounts = []codexpool.Account{{Name: "work", Enabled: true, Automatic: true}, {Name: "spare", Priority: 1, Enabled: true, Automatic: true}}
+		*st, _ = codexpool.Observe(*st, "work", "", codexpool.Outcome{Kind: accountpool.KindSignIn, Message: "not signed in"}, "", now)
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{Store: agyStore, CodexStore: &codexStore}, testPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.codexSignIns.stopAll)
+	return srv, gate
+}
+
+func (s *Server) testDo(t *testing.T, method, path, body string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest(method, "http://127.0.0.1:4319"+path, strings.NewReader(body))
+	req.Header.Set(csrfHeader, s.csrf)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	return w.Code, w.Body.String()
+}
+
+// waitCodexSignIn polls the page's JSON, as the page does, until the sign-in
+// id reaches phase, and returns the whole answer and the sign-in.
+func waitCodexSignIn(t *testing.T, srv *Server, id, phase string) (string, PoolView, CodexSignInView) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, body := srv.testDo(t, "GET", "/api/pool", "")
+		var pv PoolView
+		if err := json.Unmarshal([]byte(body), &pv); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range pv.Codex.SignIns {
+			if s.ID == id && s.Phase == phase {
+				return body, pv, s
+			}
+			if s.ID == id && time.Now().After(deadline) {
+				t.Fatalf("sign-in %s stayed %+v, want phase %s", id, s, phase)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no sign-in %s on the page: %s", id, body)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Signing in with a device code shows OpenAI's address and the one-time code
+// as plain text, with no terminal escape anywhere on the page, then says the
+// sign-in finished and shows the account signed in.
+func TestCodexDeviceSignInShowsPlainAddressAndCode(t *testing.T) {
+	srv, gate := codexSignInPage(t)
+	code, body := srv.testDo(t, "POST", "/api/codex/sign-in", `{"account":"work","device":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	var started CodexSignInView
+	if err := json.Unmarshal([]byte(body), &started); err != nil {
+		t.Fatal(err)
+	}
+	body, pv, s := waitCodexSignIn(t, srv, started.ID, "waiting_for_login")
+	if pv.Codex.Accounts[0].SignIn != "needs_sign_in" {
+		t.Fatalf("account before sign-in = %q", pv.Codex.Accounts[0].SignIn)
+	}
+	if strings.Contains(body, `\u001b`) || strings.ContainsRune(body, 0x1b) || strings.Contains(body, "[0m") {
+		t.Fatalf("the page's answer carries terminal escapes: %s", body)
+	}
+	if !s.Device || s.Link != fakecodex.DeviceLink || s.UserCode != fakecodex.UserCode {
+		t.Fatalf("sign-in shows %+v, want the device address and code", s)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, pv, s = waitCodexSignIn(t, srv, started.ID, "done")
+	if !s.Works || s.Message != "work: signed in and working." {
+		t.Fatalf("finished sign-in = %+v", s)
+	}
+	if pv.Codex.Accounts[0].Name != "work" || pv.Codex.Accounts[0].SignIn != "signed_in" {
+		t.Fatalf("account after sign-in = %+v", pv.Codex.Accounts[0])
+	}
+}
+
+// The browser sign-in is the page's default; one runs at a time, since
+// Codex's login server takes one local port, and a failure says why.
+func TestCodexBrowserSignInIsDefaultAndOneAtATime(t *testing.T) {
+	srv, _ := codexSignInPage(t)
+	t.Setenv(fakecodex.FailEnv, "Error: the sign-in was refused")
+	code, body := srv.testDo(t, "POST", "/api/codex/sign-in", `{"account":"work"}`)
+	if code != http.StatusOK {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	var started CodexSignInView
+	if err := json.Unmarshal([]byte(body), &started); err != nil {
+		t.Fatal(err)
+	}
+	_, _, s := waitCodexSignIn(t, srv, started.ID, "waiting_for_login")
+	if s.Device || s.Link != fakecodex.BrowserLink || s.UserCode != "" {
+		t.Fatalf("sign-in shows %+v, want the browser address alone", s)
+	}
+	if code, body := srv.testDo(t, "POST", "/api/codex/sign-in", `{"account":"spare"}`); code != http.StatusConflict || !strings.Contains(body, "one browser sign-in at a time") {
+		t.Fatalf("second browser sign-in: %d %s", code, body)
+	}
+	if code, body := srv.testDo(t, "POST", "/api/codex/sign-in", `{"account":"spare","device":true}`); code != http.StatusOK {
+		t.Fatalf("device sign-in beside a browser one: %d %s", code, body)
+	}
+	if err := os.WriteFile(os.Getenv(fakecodex.GateEnv), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, s = waitCodexSignIn(t, srv, started.ID, "failed")
+	if !strings.Contains(s.Message, "Error: the sign-in was refused") || strings.ContainsRune(s.Message, 0x1b) {
+		t.Fatalf("failed sign-in says %q", s.Message)
 	}
 }

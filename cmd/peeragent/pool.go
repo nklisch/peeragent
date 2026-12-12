@@ -19,6 +19,7 @@ import (
 	"github.com/nklisch/peeragent/internal/codexpool"
 	"github.com/nklisch/peeragent/internal/gemini"
 	"github.com/nklisch/peeragent/internal/input"
+	"github.com/nklisch/peeragent/internal/termtext"
 )
 
 // runPoolCommand runs `peeragent agy-pool ...` or `peeragent codex-pool ...`.
@@ -214,9 +215,10 @@ func codexPoolAdd(ctx context.Context, out io.Writer, store codexpool.Store, poo
 		fmt.Fprintln(out, "Adding a Codex account.")
 	}
 	res, err := store.Add(ctx, codexpool.SignInIO{
-		Stdin:      os.Stdin,
-		Output:     out,
-		DeviceAuth: pool.NoBrowser || pool.DeviceAuth,
+		Stdin:       os.Stdin,
+		Output:      out,
+		Passthrough: outputIsTerminal(out),
+		DeviceAuth:  pool.NoBrowser || pool.DeviceAuth,
 	}, codexpool.AddOptions{
 		Name: pool.Name, Priority: pool.Priority, PrioritySet: pool.PrioritySet, Manual: pool.Manual,
 	})
@@ -242,9 +244,10 @@ func codexPoolAdd(ctx context.Context, out io.Writer, store codexpool.Store, poo
 func codexPoolSignIn(ctx context.Context, out io.Writer, store codexpool.Store, name string, deviceAuth bool) error {
 	fmt.Fprintf(out, "Signing Codex account %s in again.\n", name)
 	res, err := store.SignIn(ctx, name, codexpool.SignInIO{
-		Stdin:      os.Stdin,
-		Output:     out,
-		DeviceAuth: deviceAuth,
+		Stdin:       os.Stdin,
+		Output:      out,
+		Passthrough: outputIsTerminal(out),
+		DeviceAuth:  deviceAuth,
 	})
 	if err != nil {
 		return err
@@ -259,6 +262,14 @@ func codexPoolSignIn(ctx context.Context, out io.Writer, store codexpool.Store, 
 	fmt.Fprintf(out, "\n%s: signed in and working.\n", name)
 	printGroups(out, codexpool.Spec, func(now time.Time) (accountpool.Status, error) { return store.Snapshot(now) }, name)
 	return nil
+}
+
+// outputIsTerminal says out is an interactive terminal, where an agent CLI's
+// own output, colors included, passes through untouched; anywhere else it is
+// written as plain text.
+func outputIsTerminal(out io.Writer) bool {
+	f, ok := out.(*os.File)
+	return ok && termtext.IsTerminal(f)
 }
 
 func printGroups(out io.Writer, spec *accountpool.Spec, snapshot func(time.Time) (accountpool.Status, error), name string) {

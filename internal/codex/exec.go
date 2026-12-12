@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
+	"github.com/nklisch/peeragent/internal/termtext"
 )
 
 type Result = executil.Result
@@ -401,7 +402,8 @@ func normalizeStreamResult(result *Result, state streamState) {
 		isTransportTerminal(state.failureMessage) && !result.UsageLimited && !result.AuthRequired && result.Failure == "" {
 		result.CapacityExhausted = true
 	}
-	result.Stderr = strings.TrimSpace(strings.Join(filtered, "\n"))
+	// What is shown keeps no terminal escapes; RawStderr keeps Codex's bytes.
+	result.Stderr = strings.TrimSpace(termtext.Strip(strings.Join(filtered, "\n")))
 	if session != "" {
 		result.AgentSession = session
 	}

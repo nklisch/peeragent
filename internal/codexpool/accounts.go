@@ -12,10 +12,30 @@ import (
 
 // SignInIO connects `codex login` to the terminal or pool page.
 type SignInIO struct {
-	Stdin      io.Reader
-	Output     io.Writer
+	Stdin  io.Reader
+	Output io.Writer
+	// Passthrough hands Output Codex's own bytes for an interactive terminal;
+	// otherwise Output gets plain text with terminal escapes removed.
+	Passthrough bool
+	// DeviceAuth signs in with a one-time code on OpenAI's device page
+	// instead of a browser sign-in that calls back to this machine.
 	DeviceAuth bool
-	OnLine     func(line string)
+	// KeepBrowserClosed stops codex from opening a browser itself.
+	KeepBrowserClosed bool
+	// OnPrompt receives the sign-in address and code as Codex prints them.
+	OnPrompt func(SignInPrompt)
+}
+
+func (via SignInIO) login(codexHome string) LoginOptions {
+	return LoginOptions{
+		CodexHome:         codexHome,
+		DeviceAuth:        via.DeviceAuth,
+		KeepBrowserClosed: via.KeepBrowserClosed,
+		Stdin:             via.Stdin,
+		Output:            via.Output,
+		Passthrough:       via.Passthrough,
+		OnPrompt:          via.OnPrompt,
+	}
 }
 
 // AddOptions are `codex-pool add`'s choices.
@@ -59,13 +79,7 @@ func (s Store) Add(ctx context.Context, via SignInIO, opts AddOptions) (SignInRe
 			_ = s.Discard(dir)
 		}
 	}()
-	if err := loginCodex(ctx, LoginOptions{
-		CodexHome:  dir,
-		DeviceAuth: via.DeviceAuth,
-		Stdin:      via.Stdin,
-		Output:     via.Output,
-		OnLine:     via.OnLine,
-	}); err != nil {
+	if err := loginCodex(ctx, via.login(dir)); err != nil {
 		return result, fmt.Errorf("%w; nothing was added", err)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, quotaLimits.Probe)
@@ -124,13 +138,7 @@ func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInRes
 		return result, err
 	}
 	dir := s.AccountDir(name)
-	if err := loginCodex(ctx, LoginOptions{
-		CodexHome:  dir,
-		DeviceAuth: via.DeviceAuth,
-		Stdin:      via.Stdin,
-		Output:     via.Output,
-		OnLine:     via.OnLine,
-	}); err != nil {
+	if err := loginCodex(ctx, via.login(dir)); err != nil {
 		now := s.now()
 		_ = s.Update(now, func(*Config, *State) ([]Event, error) {
 			return []Event{{At: now, Kind: EventSignInFailed, Account: name, Text: err.Error()}}, nil
