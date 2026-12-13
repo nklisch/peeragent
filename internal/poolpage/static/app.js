@@ -193,12 +193,12 @@ function signInFlight() {
 
 function schedule() {
   clearTimeout(pollTimer);
-  if (document.hidden) return;
+  if (pageHidden()) return;
   pollTimer = setTimeout(refresh, signInFlight() ? FAST_MS : POLL_MS);
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearTimeout(pollTimer);
+  if (pageHidden()) clearTimeout(pollTimer);
   else refresh();
 });
 
@@ -235,6 +235,7 @@ function displayName(provider, name) {
 }
 
 function render() {
+  renderAvailability(view);
   const hasCodex = Boolean(view && view.codex);
   $("codex-section").hidden = !hasCodex;
   $("add-codex").hidden = !hasCodex;
@@ -1302,5 +1303,7 @@ $("add-codex").addEventListener("click", () => openCodexAdd());
 $("family").onchange = render;
 const initial = $("initial").content.textContent;
 if (initial) present(JSON.parse(initial));
-setInterval(tick, 1000);
-refresh();
+setInterval(() => { if (!pageHidden()) tick(); }, 1000);
+$("exceptions").checked = new URLSearchParams(location.search).get("exceptions") === "1";
+$("exceptions").onchange = () => { if (snapshot) renderRecord(); };
+startCenter();

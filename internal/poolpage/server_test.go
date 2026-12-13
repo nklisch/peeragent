@@ -571,3 +571,24 @@ func TestCachedPageTracksExternalUpdates(t *testing.T) {
 	}
 	t.Fatal("external readings missing")
 }
+
+func TestOnlyConfiguredCenterCanFrameAccounts(t *testing.T) {
+	p := newPage(t, fakeagy.Script{})
+	const origin = "http://127.0.0.1:8473"
+	const embedded = "/?cc_frame=agents&cc_origin=" + origin
+	check := func(path, parent string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		p.server.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:4319"+path, nil))
+		if !strings.HasSuffix(w.Header().Get("Content-Security-Policy"), "frame-ancestors "+parent) ||
+			(w.Header().Get("X-Frame-Options") == "DENY") != (parent == "'none'") {
+			t.Fatal(w.Header())
+		}
+	}
+	check(embedded, "'none'")
+	p.server.opts.Center.Origin = origin
+	check(embedded, origin)
+	check("/", "'none'")
+	check(embedded+"0", "'none'")
+	check("/?cc_frame=*&cc_origin="+origin, "'none'")
+}

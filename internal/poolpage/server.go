@@ -49,6 +49,7 @@ const eventsShown = 40
 
 // Options configure a Server.
 type Options struct {
+	Center      Center
 	ClaudeStore *claudepool.Store
 	Store       agypool.Store
 	// CodexStore is the optional Codex account pool shown beside Antigravity.
@@ -121,6 +122,10 @@ func New(opts Options, port int) (*Server, error) {
 	}
 	mux.HandleFunc("GET /api/detail/{provider}/{name}", s.detail)
 	mux.HandleFunc("GET /{$}", s.page)
+	if opts.Center.ModelPick != "" {
+		mux.HandleFunc("GET /api/assignments", s.assignments)
+	}
+	mux.HandleFunc("GET /center.js", s.asset("static/center.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /app.css", s.asset("static/app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /api/pool", s.pool)
@@ -237,10 +242,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	parent := s.frameOrigin(r)
+	if parent == "" {
+		parent = "'none'"
+		h.Set("X-Frame-Options", "DENY")
+	}
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors "+parent)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("X-Frame-Options", "DENY")
 	h.Set("Cache-Control", "no-store")
 	s.mux.ServeHTTP(w, r)
 }
@@ -250,13 +259,15 @@ func (s *Server) loopbackHost(host string) bool {
 	return host == "127.0.0.1:"+port || host == "localhost:"+port
 }
 
-func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	data, err := static.ReadFile("static/index.html")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	page := strings.ReplaceAll(string(data), "{{CSRF}}", s.csrf)
+	page = strings.Replace(page, "{{ORIGIN}}", s.frameOrigin(r), 1)
+	page = strings.Replace(page, "{{RECORD}}", strconv.FormatBool(s.opts.Center.ModelPick != ""), 1)
 	// encoding/json escapes HTML delimiters, including the closing tag.
 	initial := ""
 	if v := s.cached.Load(); v != nil {
@@ -272,6 +283,9 @@ func (s *Server) page(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) asset(path, contentType string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		data, err := static.ReadFile(path)
+		if path == "static/app.css" {
+			data = append(data, s.opts.Center.css...)
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -432,8 +446,7 @@ func (s *Server) pool(w http.ResponseWriter, r *http.Request) {
 		}
 		s.claudeProbes.idle(status)
 	}
-	origin := r.Header.Get("Origin")
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get(csrfHeader)), []byte(s.csrf)) == 1 && (origin == "" || origin == "http://"+r.Host) {
+	if s.fromPage(r) {
 		writeJSON(w, 200, v.forPage())
 		return
 	}

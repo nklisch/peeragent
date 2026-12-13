@@ -1,18 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-origin="{{ORIGIN}}" data-record="{{RECORD}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf" content="{{CSRF}}">
 <title>peeragent accounts</title>
 <link rel="stylesheet" href="/app.css">
+<script src="/center.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
 <template id="initial">{{INITIAL}}</template>
-<main>
+<main tabindex="-1">
 <header>
-  <h1>Accounts</h1><span class="host">peeragent · {{HOST}}</span>
+  <h1>Agents</h1><span class="host">peeragent · {{HOST}}</span>
   <span class="sp"></span>
   <span id="stale" class="stale" hidden>Cannot reach the server</span>
   <details class="help"><summary>How limits work</summary>
@@ -23,6 +24,11 @@
   </details>
 </header>
 <div id="note" class="note" role="status" hidden></div>
+<section id="availability" aria-label="Accounts with room"></section>
+<div id="building"></div>
+<div class="columns">
+<div id="accounts">
+<h2>Accounts</h2>
 <section id="codex-section" class="pool-section" hidden>
     <div class="section-head">
       <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h8M5 5v14h8M10 9l4 3-4 3M18 5h1v14h-1"/></svg>
@@ -66,6 +72,15 @@
       <div id="events"></div>
     </details>
   </section>
+</div>
+<aside id="record" hidden>
+<h2>Who builds what</h2>
+<p class="legend"><b class="codex">OpenAI</b> · <b class="claude">Anthropic</b> · <b class="gemini">Google</b></p>
+<p class="host">model-pick · activity in the last 24 hours · assigned roles</p>
+<label><input type="checkbox" id="exceptions"> Only exceptions</label>
+<div id="assignments"></div>
+</aside>
+</div>
 </main>
 <div id="dialog" class="modal" hidden>
   <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title">

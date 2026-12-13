@@ -63,6 +63,7 @@ func poolServe(ctx context.Context, out io.Writer, store agypool.Store, pool *in
 			return cs.RunPrimeJob(ctx, exe, account, group)
 		}
 	}
+	opts.Center = poolpage.LoadCenter()
 	server, err := poolpage.New(opts, pool.Port)
 	if err != nil {
 		return err

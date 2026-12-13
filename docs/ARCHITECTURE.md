@@ -470,3 +470,12 @@ skill or CLI result semantics:
 - Optional worktree mode.
 - Richer async status and cancellation.
 - Target-specific config profiles.
+
+### Optional command center
+
+The accounts service reads `peeragent/command-center.json` under the user configuration directory at startup.
+Set `origin` to the shell's exact HTTP or HTTPS origin, `model_pick` to the absolute path of the model-pick executable
+and `tokens` to the shared design tokens CSS file. Each field is optional. Only a matching embedded entry can be
+framed. The standalone page and APIs deny framing. The page reads the public assignment record through a fixed
+`model-pick record` invocation with the same page authorization as account identities. Only theme, visibility,
+focus, routing and document dimensions cross the frame boundary.
