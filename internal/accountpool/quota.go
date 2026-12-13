@@ -485,6 +485,14 @@ func QuotaLine(spec *Spec, st State, name string, now time.Time) string {
 	return strings.Join(parts, " ")
 }
 
+// CoolingError explains that the provider asked to wait before another request.
+func CoolingError(name string, until time.Time, reason string, now time.Time) error {
+	if reason != "" {
+		return fmt.Errorf("%s is cooling until %s (%s)", name, clock(until, now), reason)
+	}
+	return fmt.Errorf("%s is cooling until %s", name, clock(until, now))
+}
+
 func clock(at, now time.Time) string {
 	local, today := at.Local(), now.Local()
 	if local.YearDay() == today.YearDay() && local.Year() == today.Year() {

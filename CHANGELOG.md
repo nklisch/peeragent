@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.24.8
+
+- Every provider's account row on the Agents page shows its reading age and a Refresh button to read usage immediately without spending quota or claiming resets.
+
 ## v0.23.2
 
 - Claude Code can read subscription usage on a fresh gateway start while telemetry and automatic updates stay disabled.

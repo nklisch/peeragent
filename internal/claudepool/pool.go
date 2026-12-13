@@ -3,6 +3,7 @@ package claudepool
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -94,22 +95,49 @@ func (s Store) Probe(ctx context.Context, name string) (bool, error) {
 	var ok bool
 	err := s.withLogin(func() error {
 		var err error
-		ok, err = s.probe(ctx, name)
+		ok, err = s.probe(ctx, name, false)
 		return err
 	})
 	return ok, err
 }
 
-func (s Store) probe(ctx context.Context, name string) (bool, error) {
+// Refresh reads subscription usage now, skipping only the idle probe interval.
+// It refuses when sign-in has lapsed or while the provider asked to wait.
+func (s Store) Refresh(ctx context.Context, name string) error {
+	if !valid(name) {
+		return errors.New("invalid label")
+	}
+	return s.withLogin(func() error {
+		_, err := s.probe(ctx, name, true)
+		return err
+	})
+}
+
+func (s Store) probe(ctx context.Context, name string, force bool) (bool, error) {
 	now := time.Now().UTC()
 	claimed := false
 	err := s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
 		acc, ok := cfg.Find(name)
-		if !ok || !acc.Enabled || st.Account(name).SignInBlocked() || st.Account(name).Cooling(now) || now.Sub(st.Account(name).QuotaProbedAt) < interval {
+		if !ok {
+			if force {
+				return nil, fmt.Errorf("no account named %q", name)
+			}
 			return nil, nil
 		}
-		*st = st.Clone()
 		a := st.Account(name)
+		if !force {
+			if !acc.Enabled || a.SignInBlocked() || a.Cooling(now) || now.Sub(a.QuotaProbedAt) < interval {
+				return nil, nil
+			}
+		} else {
+			if a.SignInBlocked() {
+				return nil, fmt.Errorf("%s needs sign-in", name)
+			}
+			if a.Cooling(now) {
+				return nil, accountpool.CoolingError(name, a.CooldownUntil, a.CooldownReason, now)
+			}
+		}
+		*st = st.Clone()
 		a.QuotaProbedAt = now
 		st.Accounts[name] = a
 		claimed = true
@@ -121,7 +149,7 @@ func (s Store) probe(ctx context.Context, name string) (bool, error) {
 	dir := s.ManagedAccountDir(name)
 	windows, err := readUsage(ctx, dir)
 	if err != nil {
-		if ctx.Err() == nil && missingLogin(dir) {
+		if !errors.Is(err, rateLimited) && ctx.Err() == nil && missingLogin(dir) {
 			if e := s.record(name, observation{status: 401}, time.Now().UTC()); e != nil {
 				return false, e
 			}

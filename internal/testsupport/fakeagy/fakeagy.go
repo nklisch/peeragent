@@ -7,6 +7,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -91,6 +93,9 @@ type Script struct {
 	// LoginEmail is the Google account a --login names in its log, as agy
 	// 1.5.21 does ("applyAuthResult: email=...").
 	LoginEmail string `json:"login_email,omitempty"`
+	// QuotaSummary is the JSON body served on 127.0.0.1 for agy's language
+	// server quota summary RPC while this fake agy runs.
+	QuotaSummary string `json:"quota_summary,omitempty"`
 }
 
 // LoginSentinel is a credential the fake's --login prints, which nobody may
@@ -215,6 +220,22 @@ func Serve(script Script) {
 	}
 	if script.StopReason == "" {
 		script.StopReason = "end_turn"
+	}
+	if script.QuotaSummary != "" {
+		if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+			defer ln.Close()
+			body := script.QuotaSummary
+			go func() {
+				_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary" {
+						http.NotFound(w, r)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(body))
+				}))
+			}()
+		}
 	}
 	s := &server{script: script, dir: dir, out: bufio.NewWriter(os.Stdout), current: map[string]string{"model": "gemini-4-neon", "thought_level": "high", "mode": "default"}}
 	s.record(startEntry())

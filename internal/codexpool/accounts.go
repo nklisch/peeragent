@@ -2,6 +2,7 @@ package codexpool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -203,6 +204,31 @@ func (s Store) Refresh(ctx context.Context, name string) error {
 		return err
 	}
 	return s.usePlan(ctx, name, accountpool.Ask{})
+}
+
+// RefreshUsage reads usage now without claiming or scheduling any reset.
+// It refuses when sign-in has lapsed, while the provider asked to wait, or
+// while another usage probe is already running on the account.
+func (s Store) RefreshUsage(ctx context.Context, name string) error {
+	cfg, st, err := s.Load()
+	if err != nil {
+		return err
+	}
+	if !cfg.Has(name) {
+		return fmt.Errorf("no account named %q", name)
+	}
+	now := s.now()
+	state := st.Account(name)
+	if state.SignInBlocked() {
+		return fmt.Errorf("%s needs sign-in", name)
+	}
+	if state.Cooling(now) {
+		return accountpool.CoolingError(name, state.CooldownUntil, state.CooldownReason, now)
+	}
+	if !state.Probing(now).IsZero() {
+		return fmt.Errorf("a usage read is already running for %s", name)
+	}
+	return s.refreshOnly(ctx, name)
 }
 
 func (s Store) refreshOnly(ctx context.Context, name string) error {
@@ -439,6 +465,9 @@ func (s Store) readUsage(ctx context.Context, name, dir, source string, reserved
 	if probed.Readings == nil {
 		if probed.Outcome.Kind == accountpool.KindSignIn {
 			return nil, ProbeError(name, probed.Outcome)
+		}
+		if probed.Outcome.Kind == accountpool.KindBusy && probed.Outcome.Message != "" {
+			return nil, errors.New(probed.Outcome.Message)
 		}
 		return nil, fmt.Errorf("usage read failed for %s", name)
 	}

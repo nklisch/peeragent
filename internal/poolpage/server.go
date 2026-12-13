@@ -491,8 +491,20 @@ func (r accountRequest) thresholds() accountpool.Thresholds {
 	}
 }
 
+func (s *Server) refreshAccount(ctx context.Context, p *prober, name string, fn func(context.Context, string) error) (string, error) {
+	done, ok := p.begin(name)
+	if !ok {
+		return "", fmt.Errorf("a usage read is already running for %s", name)
+	}
+	defer done()
+	if err := fn(ctx, name); err != nil {
+		return "", err
+	}
+	return "Usage refreshed", nil
+}
+
 // account runs one Antigravity account command: enable, disable, priority,
-// thresholds, test or remove.
+// thresholds, refresh, test or remove.
 func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 	name, action := r.PathValue("name"), r.PathValue("action")
 	var req accountRequest
@@ -514,6 +526,8 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 		said, err = store.SetPriority(name, *req.Priority)
 	case "thresholds":
 		said, err = store.SetThresholds(name, req.thresholds())
+	case "refresh":
+		said, err = s.refreshAccount(r.Context(), s.probes, name, store.Refresh)
 	case "test":
 		outcome, testErr := store.Test(r.Context(), name)
 		err = testErr
@@ -580,8 +594,7 @@ func (s *Server) codexAccount(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "refresh":
-		err = store.Refresh(r.Context(), name)
-		said = "Usage refreshed"
+		said, err = s.refreshAccount(r.Context(), s.codexProbes, name, store.RefreshUsage)
 	case "schedule-reset":
 		if req.Scheduled == nil || *req.Scheduled && (req.Confirm != req.CreditID || req.At != nil && req.At.IsZero()) {
 			writeError(w, http.StatusBadRequest, errors.New("confirm the credit and its schedule"))

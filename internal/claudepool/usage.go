@@ -15,7 +15,10 @@ import (
 	"github.com/nklisch/peeragent/internal/accountpool"
 )
 
-var unavailable = errors.New("Claude Code did not report subscription usage")
+var (
+	unavailable = errors.New("Claude Code did not report subscription usage")
+	rateLimited = errors.New("Claude asked to wait before reading usage again")
+)
 
 // Start outside any project. In particular, never inherit a gateway, API
 // key, session or alternate account from the process serving the page.
@@ -45,6 +48,7 @@ type usageReply struct {
 	Response struct {
 		ID      string `json:"request_id"`
 		Subtype string `json:"subtype"`
+		Error   string `json:"error"`
 		Data    struct {
 			Available bool `json:"rate_limits_available"`
 			Limits    struct {
@@ -69,7 +73,14 @@ func parseUsage(r io.Reader) ([]accountpool.Window, error) {
 		if msg.Type != "control_response" || msg.Response.ID != "meter" {
 			continue
 		}
-		if msg.Response.Subtype != "success" || !msg.Response.Data.Available {
+		if msg.Response.Subtype != "success" {
+			lower := strings.ToLower(msg.Response.Error)
+			if strings.Contains(lower, "429") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "try again") {
+				return nil, rateLimited
+			}
+			return nil, unavailable
+		}
+		if !msg.Response.Data.Available {
 			return nil, unavailable
 		}
 		l := msg.Response.Data.Limits

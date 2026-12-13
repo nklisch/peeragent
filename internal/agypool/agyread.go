@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/gemini"
 )
 
@@ -258,13 +259,88 @@ func (s Store) ProbeQuotaFor(ctx context.Context, name string, groups []string) 
 	return s.probeQuota(ctx, name, groups)
 }
 
+func quotaReadable() bool {
+	return Spec.QuotaReadable != nil && Spec.QuotaReadable()
+}
+
+// Refresh reads an account's quota now, skipping only the idle probe interval.
+// It refuses when quota cannot be read on this machine, when the account needs
+// sign-in or verification, while the provider asked to wait, while another
+// read is running, or while a job is running on the account (whose own watcher
+// keeps the reading fresh). It records readings only and never spends quota.
+func (s Store) Refresh(ctx context.Context, name string) error {
+	if !quotaReadable() {
+		note := Spec.QuotaUnreadableNote
+		if note == "" {
+			note = "Antigravity usage cannot be read on this machine"
+		}
+		return errors.New(note)
+	}
+	now := s.now()
+	var reserved time.Time
+	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		if !cfg.Has(name) {
+			return nil, fmt.Errorf("no account named %q", name)
+		}
+		account := st.Account(name)
+		if account.NeedsVerification != nil {
+			return nil, fmt.Errorf("Google wants %s verified; verify it and sign in again", name)
+		}
+		if !account.NeedsSignIn.IsZero() {
+			return nil, fmt.Errorf("%s needs sign-in", name)
+		}
+		if account.Cooling(now) {
+			return nil, accountpool.CoolingError(name, account.CooldownUntil, account.CooldownReason, now)
+		}
+		if !account.Probing(now).IsZero() {
+			return nil, fmt.Errorf("a usage read is already running for %s", name)
+		}
+		scan := time.Now()
+		running, err := runningJobs()
+		if err != nil {
+			return nil, err
+		}
+		if len(running[name]) > 0 {
+			return nil, fmt.Errorf("a job is running on %s and keeps its usage reading fresh", name)
+		}
+		if time.Since(scan) > quotaLimits.scan {
+			return nil, fmt.Errorf("could not check running jobs for %s in time; try again", name)
+		}
+		at := s.now()
+		*st = st.Clone()
+		account = st.Account(name)
+		account.QuotaProbedAt = at
+		account.QuotaProbing = at.Add(quotaLimits.probing)
+		st.Accounts[name] = account
+		reserved = account.QuotaProbing
+		return nil, nil
+	})
+	if err != nil {
+		return err
+	}
+	outcome, err := s.runProbe(ctx, name, reserved)
+	if err != nil {
+		return err
+	}
+	if outcome.Kind == gemini.KindSignIn || outcome.Kind == gemini.KindVerification {
+		return ProbeError(name, outcome)
+	}
+	if outcome.Kind == gemini.KindBusy {
+		if outcome.Message != "" {
+			return fmt.Errorf("Antigravity asked to wait (%s)", outcome.Message)
+		}
+		return errors.New("Antigravity asked to wait before reading usage again")
+	}
+	return nil
+}
+
 // probeQuota probes when one of groups lacks a reading that counts. The
 // claim is one decision under pool.lock with the job index read in the same
 // step, and it marks the account as probing: a job choosing it waits for the
 // probe to end (JobPort.Next), so a probe's agy and a job's never run at once
 // on one account.
 func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bool, error) {
-	if !QuotaReadable() {
+	if !quotaReadable() {
 		return false, nil
 	}
 	now := s.now()
@@ -292,6 +368,16 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 	if err != nil || reserved.IsZero() {
 		return false, err
 	}
+	_, err = s.runProbe(ctx, name, reserved)
+	if errors.Is(err, errProbeExpired) {
+		return false, s.releaseProbe(name)
+	}
+	return true, err
+}
+
+var errProbeExpired = errors.New("probe reservation expired before starting")
+
+func (s Store) runProbe(ctx context.Context, name string, reserved time.Time) (gemini.Outcome, error) {
 	// The probe, its agy's stop included, ends inside its reservation: no
 	// job takes the account while the probe's agy can still be alive.
 	end := reserved.Add(-quotaLimits.stop)
@@ -299,7 +385,8 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 		end = limit
 	}
 	if time.Until(end) <= 0 {
-		return false, s.releaseProbe(name)
+		_ = s.releaseProbe(name)
+		return gemini.Outcome{}, errProbeExpired
 	}
 	ctx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
@@ -316,8 +403,8 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 	if readErr == nil && len(readings.Unknown) > 0 {
 		prior, _ = s.Events()
 	}
-	now = s.now()
-	err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+	now := s.now()
+	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		if !cfg.Has(name) {
 			return nil, nil
 		}
@@ -334,8 +421,8 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 		*st = ApplyQuota(*st, name, readings, QuotaFromProbe, now)
 		return unknownModelEvents(prior, readings.Unknown, name, now), nil
 	})
-	if err == nil && readErr != nil && outcome.Kind != gemini.KindSignIn && outcome.Kind != gemini.KindVerification {
+	if err == nil && readErr != nil && outcome.Kind != gemini.KindSignIn && outcome.Kind != gemini.KindVerification && outcome.Kind != gemini.KindBusy {
 		err = fmt.Errorf("read %s's quota: %w", name, readErr)
 	}
-	return true, err
+	return outcome, err
 }

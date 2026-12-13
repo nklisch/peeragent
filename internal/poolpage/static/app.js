@@ -15,6 +15,7 @@ let clockOffset = 0; // server time minus this browser's time
 let pollTimer = null;
 let dialog = null; // {kind: "signin"|"codex-signin"|"codex-add"|"remove", ...}
 let note = null;
+const refreshing = new Set();
 
 
 const $ = (id) => document.getElementById(id);
@@ -215,6 +216,11 @@ function renderNote() {
   box.replaceChildren(note.text, " ", el("button", { class: "link", type: "button", onclick: () => { note = null; renderNote(); } }, "Dismiss"));
 }
 
+function accountApi(provider, name) {
+  const prefix = provider === "agy" ? "" : provider + "/";
+  return "/api/" + prefix + "accounts/" + encodeURIComponent(name);
+}
+
 async function act(path, body, busy) {
   if (busy) busy.disabled = true;
   try {
@@ -225,7 +231,20 @@ async function act(path, body, busy) {
   } finally {
     if (busy) busy.disabled = false;
   }
-  refresh();
+  await refresh();
+}
+
+async function refreshAccount(provider, name) {
+  const key = provider + "/" + name;
+  if (refreshing.has(key)) return;
+  refreshing.add(key);
+  if (view) render();
+  try {
+    await act(accountApi(provider, name) + "/refresh", {});
+  } finally {
+    refreshing.delete(key);
+    if (view) render();
+  }
 }
 
 // ---- rendering ----
@@ -594,15 +613,41 @@ function modelStrip(provider, windows, account) {
   return points;
 }
 
+// For a row showing several quota groups, use the oldest reading so the row
+// never claims to be fresher than its oldest displayed group.
+function readingStamp(account) {
+  if (account.usage_failed_at) return time(account.usage_failed_at);
+  const stamps = (account.groups || []).map(g => time(g.quota?.read_at)).filter(Boolean);
+  return stamps.length ? Math.min(...stamps) : 0;
+}
+
 function readingAge(account) {
   const failed = account.usage_failed_at;
-  const stamp = time(failed || account.groups?.[0]?.quota?.read_at);
+  const stamp = readingStamp(account);
   if (!stamp) return "Usage not read";
   return el("span", { class: failed ? "bad" : "", title: new Date(stamp).toLocaleString() },
     failed ? "Read failed " : "Read ", live(stamp, ms => {
       const seconds = Math.max(0, Math.floor((now() - ms) / 1000));
       return seconds < 60 ? seconds + "s ago" : ago(ms);
     }));
+}
+
+function readLine(provider, account) {
+  const busy = refreshing.has(provider + "/" + account.name);
+  return el("span", { class: "read-age" },
+    readingAge(account),
+    el("span", { "aria-hidden": "true" }, "·"),
+    el("button", {
+      type: "button",
+      class: "link refresh-btn",
+      disabled: busy,
+      "aria-busy": busy ? "true" : null,
+      onclick: e => {
+        e.preventDefault();
+        e.stopPropagation();
+        refreshAccount(provider, account.name);
+      },
+    }, busy ? "Refreshing…" : "Refresh"));
 }
 
 function overview(pool, provider, a) {
@@ -627,9 +672,7 @@ function overview(pool, provider, a) {
       place ? el("span", { class: "rank", "aria-label": "Place " + place.rank }, place.rank) : null,
       el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null,
       place ? el("small", { class: "why" }, place.reason, place.at ? " " + at(time(place.at)) : "") : null,
-      provider === "codex" ? el("span", { class: "read-age" }, readingAge(a),
-        el("button", { type: "button", class: "link", onclick: e =>
-          act("/api/codex/accounts/" + encodeURIComponent(a.name) + "/refresh", {}, e.target) }, "Refresh")) : null),
+      readLine(provider, a)),
     el("span", { class: "pill " + tone }, word),
     el("span", { class: "balance" }, modelStrip(provider, windows, a)),
     el("span", { class: "extra" }, provider === "codex" && (a.reset_options?.available_resets || a.scheduled_resets) ? resetOffer(a) : extra),
@@ -638,7 +681,8 @@ function overview(pool, provider, a) {
 
 function accountRow(pool, provider, account, row) {
   account = { ...account, identity: displayName(provider, account.name) };
-  const state = JSON.stringify([account, pool.routes, pool.gateway, pool.quota_readable,
+  const busyRefresh = refreshing.has(provider + "/" + account.name);
+  const state = JSON.stringify([account, busyRefresh, pool.routes, pool.gateway, pool.quota_readable,
     pool.quota_note, pool.spend?.[account.name], pool.sign_ins?.filter(s => s.account === account.name)]);
   if (!row) {
     row = el("details", { class: "account" });

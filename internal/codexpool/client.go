@@ -358,6 +358,10 @@ func probeViaAppServer(ctx context.Context, codexPath, codexHome string, began t
 				out.Outcome = accountpool.Outcome{Kind: accountpool.KindSignIn, Message: "Codex sign-in required"}
 				return out, nil
 			}
+			if rlResp.Error.Code == 429 || isWaitError(rlResp.Error.Message) {
+				out.Outcome = accountpool.Outcome{Kind: accountpool.KindBusy, Message: "Codex asked to wait before reading usage again"}
+				return out, nil
+			}
 		} else if readings, err := ParseRateLimitsResponse(rlResp.Result, began); err == nil && len(readings.Groups[QuotaGroupCodex].Windows) > 0 {
 			if readings.ResetOptions != nil && readings.ResetOptions.PlanType == "" && out.PlanType != "" {
 				readings.ResetOptions.PlanType = out.PlanType
@@ -378,6 +382,14 @@ func isAuthError(msg string) bool {
 		strings.Contains(lower, "token_revoked") ||
 		strings.Contains(lower, "sign in") ||
 		strings.Contains(lower, "unauthorized") || strings.Contains(lower, "401")
+}
+
+func isWaitError(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "429") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "too many requests") ||
+		strings.Contains(lower, "try again")
 }
 
 // ParseAccountResponse decodes `account/read`'s JSON result.

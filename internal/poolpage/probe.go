@@ -43,6 +43,25 @@ func (p *prober) stop() {
 	p.wg.Wait()
 }
 
+// begin marks account as having a usage read in flight. It returns false when
+// an idle probe or another manual refresh is already running on that account.
+func (p *prober) begin(name string) (func(), bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.inFlight[name] {
+		return nil, false
+	}
+	p.inFlight[name] = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			delete(p.inFlight, name)
+			p.mu.Unlock()
+		})
+	}, true
+}
+
 // idle starts a probe for each enabled, signed-in account with no job
 // running that is due one (accountpool.AccountStatus.QuotaProbeDue).
 func (p *prober) idle(status accountpool.Status) {

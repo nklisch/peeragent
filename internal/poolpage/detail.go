@@ -21,6 +21,7 @@ func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	name, action := r.PathValue("name"), r.PathValue("action")
 	store := s.opts.ClaudeStore
+	var said string
 	var err error
 	switch action {
 	case "add", "login":
@@ -35,15 +36,25 @@ func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 		} else {
 			err = store.Limit(name, req.Window, *req.Limit)
 		}
+	case "refresh":
+		said, err = s.refreshAccount(r.Context(), s.claudeProbes, name, store.Refresh)
 	default:
 		http.NotFound(w, r)
 		return
 	}
 	if err != nil {
-		writeError(w, 400, err)
+		status := http.StatusBadRequest
+		if action == "refresh" {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err)
 		return
 	}
-	writeJSON(w, 200, struct{}{})
+	if said != "" {
+		writeJSON(w, http.StatusOK, map[string]string{"message": said})
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
 }
 
 type recentJob struct {
