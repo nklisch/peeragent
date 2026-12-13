@@ -68,6 +68,7 @@ type AccountStatus struct {
 	VerificationURL string                   `json:"verification_url,omitempty"`
 	CooldownUntil   time.Time                `json:"cooldown_until,omitzero"`
 	CooldownReason  string                   `json:"cooldown_reason,omitempty"`
+	UsageRetryAt    time.Time                `json:"usage_retry_at,omitzero"`
 	LastUsedAt      time.Time                `json:"last_used_at,omitzero"`
 	QuotaProbedAt   time.Time                `json:"quota_probed_at,omitzero"`
 	BankedResets    int                      `json:"banked_resets,omitempty"`
@@ -158,6 +159,9 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 		if state.Cooling(now) {
 			view.CooldownUntil, view.CooldownReason = state.CooldownUntil, state.CooldownReason
 		}
+		if state.UsageWaiting(now) {
+			view.UsageRetryAt = state.UsageRetryAt
+		}
 		for _, group := range spec.Groups {
 			groupState := state.Groups[group]
 			entry := AccountGroupStatus{Group: group, State: "ready", Active: st.Active[group] == account.Name}
@@ -193,7 +197,7 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 					}
 				}
 			}
-			if q := groupState.Quota; q != nil && len(q.Windows) > 0 {
+			if q := groupState.Quota; q != nil && len(q.Windows) > 0 && state.UsageFailedAt.IsZero() {
 				_, counts := state.Reading(spec, group, now)
 				qv := QuotaView{Quota: *q, Stale: !counts, Low: state.LowForAccount(spec, account, group, now)}
 				qv.Windows = q.Live(now)

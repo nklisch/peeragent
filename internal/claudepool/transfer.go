@@ -231,7 +231,7 @@ func (s Store) transfer(ctx context.Context, addr string, back bool) error {
 	err = jobs.WithFileLock(s.Path("login.lock"), func() error {
 		return s.move(ctx, source, back)
 	})
-	if err == nil || err == invalidStore || err == conflict {
+	if err == nil || err == busy || err == invalidStore || err == conflict {
 		return err
 	}
 	return interrupted
@@ -335,11 +335,23 @@ func (s Store) move(ctx context.Context, source string, back bool) error {
 			return conflict
 		}
 	}
-	// The marker survives a crash and fences out the page and gateway.
+	// Fence out the page, gateway, and any per-account operations atomically
+	// under pool.lock so a transfer stays exclusive across the whole pool.
 	// Each step can resume from either representation, or from a matching
 	// pair left between a durable destination write and removal of source.
-	if privateWrite(s.Path("moving"), []byte("pending")) != nil {
-		return interrupted
+	fenceNow := time.Now().UTC()
+	if err := s.Update(fenceNow, func(_ *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		for _, a := range st.Accounts {
+			if !a.Probing(fenceNow).IsZero() {
+				return nil, busy
+			}
+		}
+		if privateWrite(s.Path("moving"), []byte("pending")) != nil {
+			return nil, interrupted
+		}
+		return nil, nil
+	}); err != nil {
+		return err
 	}
 	for _, m := range moves {
 		if ctx.Err() != nil || m.apply(ctx, back) != nil {

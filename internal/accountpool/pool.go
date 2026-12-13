@@ -171,8 +171,15 @@ type AccountState struct {
 	// QuotaProbedAt when an idle probe last ran.
 	QuotaAskedAt  time.Time `json:"quota_asked_at,omitzero"`
 	QuotaProbedAt time.Time `json:"quota_probed_at,omitzero"`
-	// QuotaProbing is when the probe in flight ends at the latest.
-	QuotaProbing time.Time `json:"quota_probing,omitzero"`
+	// QuotaProbing is when the probe in flight ends at the latest, and
+	// QuotaProbingOwner identifies the reservation's holder so an expired
+	// owner can never clear or overwrite a newer one.
+	QuotaProbing      time.Time `json:"quota_probing,omitzero"`
+	QuotaProbingOwner string    `json:"quota_probing_owner,omitempty"`
+	// UsageRetryAt is when usage reads may try again after a provider wait
+	// (HTTP 429 / busy). It throttles usage reads without cooling jobs.
+	UsageRetryAt     time.Time `json:"usage_retry_at,omitzero"`
+	UsageRetryStreak int       `json:"usage_retry_streak,omitempty"`
 	// BankedResets is how many banked resets agy last said the account could
 	// claim in the desktop app. The pool never claims one.
 	BankedResets int `json:"banked_resets,omitempty"`
@@ -255,6 +262,14 @@ func (a AccountState) SignInBlocked() bool {
 // Cooling reports whether the account is currently in a cooldown period.
 func (a AccountState) Cooling(now time.Time) bool { return now.Before(a.CooldownUntil) }
 
+// UsageWaiting reports whether usage reads must wait after a provider backoff.
+func (a AccountState) UsageWaiting(now time.Time) bool { return now.Before(a.UsageRetryAt) }
+
+// OwnsProbe reports whether res still names this account's live reservation.
+func (a AccountState) OwnsProbe(res Reservation) bool {
+	return !res.Until.IsZero() && a.QuotaProbing.Equal(res.Until) && a.QuotaProbingOwner == res.Owner
+}
+
 // Held says a stop or an empty fresh reading holds the group.
 func (a AccountState) Held(spec *Spec, group string, now time.Time) bool {
 	return !a.HoldUntil(spec, group, now).IsZero()
@@ -280,7 +295,10 @@ func Tidy(spec *Spec, cfg Config, st State, now time.Time) State {
 			account.CooldownUntil, account.CooldownReason = time.Time{}, ""
 		}
 		if !now.Before(account.QuotaProbing) {
-			account.QuotaProbing = time.Time{}
+			account.QuotaProbing, account.QuotaProbingOwner = time.Time{}, ""
+		}
+		if !now.Before(account.UsageRetryAt) {
+			account.UsageRetryAt = time.Time{}
 		}
 		for group, state := range account.Groups {
 			if !now.Before(state.HeldUntil) {

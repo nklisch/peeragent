@@ -187,7 +187,7 @@ func probeDue(st State, name string, groups []string, now time.Time) bool {
 	return accountpool.ProbeDue(Spec, st, name, groups, now)
 }
 
-func claimProbe(st State, name string, groups []string, now time.Time) (State, bool) {
+func claimProbe(st State, name string, groups []string, now time.Time) (State, accountpool.Reservation, bool) {
 	return accountpool.ClaimProbe(Spec, st, name, groups, now)
 }
 

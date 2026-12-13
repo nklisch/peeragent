@@ -176,12 +176,15 @@ type quotaFile struct {
 }
 
 type quotaAccount struct {
-	AskedAt      time.Time             `json:"asked_at,omitzero"`
-	ProbedAt     time.Time             `json:"probed_at,omitzero"`
-	Probing      time.Time             `json:"probing,omitzero"`
-	Banked       int                   `json:"banked_resets,omitempty"`
-	ResetOptions *ResetOptions         `json:"reset_options,omitempty"`
-	Groups       map[string]quotaGroup `json:"groups,omitempty"`
+	AskedAt          time.Time             `json:"asked_at,omitzero"`
+	ProbedAt         time.Time             `json:"probed_at,omitzero"`
+	Probing          time.Time             `json:"probing,omitzero"`
+	ProbingOwner     string                `json:"probing_owner,omitempty"`
+	UsageRetryAt     time.Time             `json:"usage_retry_at,omitzero"`
+	UsageRetryStreak int                   `json:"usage_retry_streak,omitempty"`
+	Banked           int                   `json:"banked_resets,omitempty"`
+	ResetOptions     *ResetOptions         `json:"reset_options,omitempty"`
+	Groups           map[string]quotaGroup `json:"groups,omitempty"`
 }
 
 type quotaGroup struct {
@@ -194,12 +197,15 @@ func quotaOf(st State) quotaFile {
 	out := quotaFile{Accounts: map[string]quotaAccount{}}
 	for name, account := range st.Accounts {
 		q := quotaAccount{
-			AskedAt:      account.QuotaAskedAt,
-			ProbedAt:     account.QuotaProbedAt,
-			Probing:      account.QuotaProbing,
-			Banked:       account.BankedResets,
-			ResetOptions: account.ResetOptions.Clone(),
-			Groups:       map[string]quotaGroup{},
+			AskedAt:          account.QuotaAskedAt,
+			ProbedAt:         account.QuotaProbedAt,
+			Probing:          account.QuotaProbing,
+			ProbingOwner:     account.QuotaProbingOwner,
+			UsageRetryAt:     account.UsageRetryAt,
+			UsageRetryStreak: account.UsageRetryStreak,
+			Banked:           account.BankedResets,
+			ResetOptions:     account.ResetOptions.Clone(),
+			Groups:           map[string]quotaGroup{},
 		}
 		for group, state := range account.Groups {
 			if state.Quota != nil || !state.NewestRead.IsZero() {
@@ -209,7 +215,7 @@ func quotaOf(st State) quotaFile {
 		if len(q.Groups) == 0 {
 			q.Groups = nil
 		}
-		if q.AskedAt.IsZero() && q.ProbedAt.IsZero() && q.Probing.IsZero() && q.Banked == 0 && q.ResetOptions == nil && q.Groups == nil {
+		if q.AskedAt.IsZero() && q.ProbedAt.IsZero() && q.Probing.IsZero() && q.ProbingOwner == "" && q.UsageRetryAt.IsZero() && q.UsageRetryStreak == 0 && q.Banked == 0 && q.ResetOptions == nil && q.Groups == nil {
 			continue
 		}
 		out.Accounts[name] = q
@@ -280,7 +286,14 @@ func (q quotaFile) overlay(st State) State {
 		account := st.Account(name)
 		account.QuotaAskedAt = later(account.QuotaAskedAt, quota.AskedAt)
 		account.QuotaProbedAt = later(account.QuotaProbedAt, quota.ProbedAt)
-		account.QuotaProbing = later(account.QuotaProbing, quota.Probing)
+		if quota.Probing.After(account.QuotaProbing) || (quota.Probing.Equal(account.QuotaProbing) && quota.ProbingOwner != "") {
+			account.QuotaProbing = quota.Probing
+			account.QuotaProbingOwner = quota.ProbingOwner
+		}
+		account.UsageRetryAt = later(account.UsageRetryAt, quota.UsageRetryAt)
+		if quota.UsageRetryStreak > account.UsageRetryStreak {
+			account.UsageRetryStreak = quota.UsageRetryStreak
+		}
 		newest := false
 		for group, g := range quota.Groups {
 			state := account.Groups[group]
@@ -402,7 +415,8 @@ func writeJSON(path string, value any) error {
 func jobState(st State) State {
 	st = st.Clone()
 	for name, a := range st.Accounts {
-		a.QuotaAskedAt, a.QuotaProbedAt, a.QuotaProbing = time.Time{}, time.Time{}, time.Time{}
+		a.QuotaAskedAt, a.QuotaProbedAt, a.QuotaProbing, a.QuotaProbingOwner = time.Time{}, time.Time{}, time.Time{}, ""
+		a.UsageRetryAt, a.UsageRetryStreak = time.Time{}, 0
 		a.BankedResets, a.ResetOptions = 0, nil
 		for k, g := range a.Groups {
 			g.Quota, g.NewestRead = nil, time.Time{}
@@ -680,13 +694,93 @@ func (s Store) KeepReadings(name string, readings Readings, source string, now t
 	})
 }
 
-// ReleaseProbe clears an unused probe reservation.
-func (s Store) ReleaseProbe(name string) error {
+// ReleaseReservation clears a reservation iff res still matches the stored
+// lease, so an expired owner never clears a newer caller's reservation.
+func (s Store) ReleaseReservation(res Reservation) error {
+	if res.IsZero() {
+		return nil
+	}
 	return s.Update(s.now(), func(cfg *Config, st *State) ([]Event, error) {
+		account := st.Account(res.Account)
+		if !account.OwnsProbe(res) {
+			return nil, nil
+		}
 		*st = st.Clone()
-		account := st.Account(name)
-		account.QuotaProbing = time.Time{}
-		st.Accounts[name] = account
+		account = st.Account(res.Account)
+		account.QuotaProbing, account.QuotaProbingOwner = time.Time{}, ""
+		st.Accounts[res.Account] = account
 		return nil, nil
 	})
+}
+
+// RenewReservation extends an active reservation iff res still owns it.
+func (s Store) RenewReservation(res Reservation, lease time.Duration) (Reservation, bool, error) {
+	if res.IsZero() {
+		return res, false, nil
+	}
+	var updated Reservation
+	var ok bool
+	now := s.now()
+	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		account := st.Account(res.Account)
+		if !account.OwnsProbe(res) {
+			return nil, nil
+		}
+		*st = st.Clone()
+		account = st.Account(res.Account)
+		account.QuotaProbing = now.Add(lease).UTC()
+		st.Accounts[res.Account] = account
+		updated = Reservation{Account: res.Account, Until: account.QuotaProbing, Owner: res.Owner}
+		ok = true
+		return nil, nil
+	})
+	return updated, ok, err
+}
+
+// StartReservationHeartbeat renews res periodically while a long operation
+// (such as interactive sign-in) is running. Call stop before final state
+// updates or release; current returns the latest renewed Reservation.
+func (s Store) StartReservationHeartbeat(initial Reservation, lease time.Duration) (stop func(), current func() Reservation) {
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	cur := initial
+	mu := make(chan struct{}, 1)
+	mu <- struct{}{}
+	interval := max(lease/3, time.Second)
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				<-mu
+				res := cur
+				mu <- struct{}{}
+				updated, ok, err := s.RenewReservation(res, lease)
+				if err == nil && ok {
+					<-mu
+					cur = updated
+					mu <- struct{}{}
+				}
+			}
+		}
+	}()
+	closed := false
+	stop = func() {
+		if !closed {
+			closed = true
+			close(done)
+			<-stopped
+		}
+	}
+	current = func() Reservation {
+		<-mu
+		res := cur
+		mu <- struct{}{}
+		return res
+	}
+	return stop, current
 }

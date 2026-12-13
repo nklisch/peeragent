@@ -16,6 +16,7 @@ import (
 	"github.com/nklisch/peeragent/internal/result"
 	"github.com/nklisch/peeragent/internal/testsupport"
 	"github.com/nklisch/peeragent/internal/testsupport/fakeagy"
+	"github.com/nklisch/peeragent/internal/testsupport/fakecodex"
 	"github.com/nklisch/peeragent/internal/testsupport/terminalenv"
 )
 
@@ -28,6 +29,10 @@ func TestMain(m *testing.M) {
 		return
 	}
 	if filepath.Base(os.Args[0]) == "codex" || filepath.Base(os.Args[0]) == "codex.exe" {
+		if os.Getenv("FAKE_CODEX_RECORD") != "" {
+			fakecodex.Main()
+			return
+		}
 		if os.Getenv("PEERAGENT_FAKE_CODEX_POOL") == "1" {
 			fakeCodexPoolMain()
 			return

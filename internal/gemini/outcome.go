@@ -56,9 +56,22 @@ func QuotaGroup(model string) string {
 // idles an account.
 const quotaHoldDefault = time.Hour
 
+// StartupCause identifies a known peeragent-side failure to start or open an
+// agy session, so callers can present a specific safe message without passing
+// raw provider output through.
+type StartupCause string
+
+const (
+	CauseMissingCLI     StartupCause = "missing_cli"
+	CauseStartFailed    StartupCause = "start_failed"
+	CauseVersionTooOld  StartupCause = "version_too_old"
+	CauseStartupTimeout StartupCause = "startup_timeout"
+)
+
 // Outcome is the verdict on one attempt.
 type Outcome struct {
-	Kind Kind
+	Kind  Kind
+	Cause StartupCause
 	// Message says what stopped the attempt, safe to show and to keep in a
 	// result: the stop's own first line, or a plain statement, with any
 	// account address, credential and link query taken out.

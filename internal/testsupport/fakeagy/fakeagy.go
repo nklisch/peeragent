@@ -96,6 +96,16 @@ type Script struct {
 	// QuotaSummary is the JSON body served on 127.0.0.1 for agy's language
 	// server quota summary RPC while this fake agy runs.
 	QuotaSummary string `json:"quota_summary,omitempty"`
+	// QuotaStatus overrides the HTTP status code served for RetrieveUserQuotaSummary (default 200).
+	QuotaStatus int `json:"quota_status,omitempty"`
+	// QuotaRetryAfter sets the Retry-After header when QuotaStatus is non-200.
+	QuotaRetryAfter string `json:"quota_retry_after,omitempty"`
+	// QuotaGateFile, if present on disk, blocks RetrieveUserQuotaSummary until removed
+	// (writing QuotaStartedFile when entered).
+	QuotaGateFile    string `json:"quota_gate_file,omitempty"`
+	QuotaStartedFile string `json:"quota_started_file,omitempty"`
+	// QuotaFailFile, if present on disk when RetrieveUserQuotaSummary is called, returns HTTP 500.
+	QuotaFailFile string `json:"quota_fail_file,omitempty"`
 }
 
 // LoginSentinel is a credential the fake's --login prints, which nobody may
@@ -221,14 +231,48 @@ func Serve(script Script) {
 	if script.StopReason == "" {
 		script.StopReason = "end_turn"
 	}
-	if script.QuotaSummary != "" {
+	if script.QuotaSummary != "" || script.QuotaStatus != 0 {
 		if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
 			defer ln.Close()
 			body := script.QuotaSummary
+			status := script.QuotaStatus
+			retryAfter := script.QuotaRetryAfter
+			gateFile := script.QuotaGateFile
+			startedFile := script.QuotaStartedFile
+			failFile := script.QuotaFailFile
 			go func() {
 				_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path != "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary" {
 						http.NotFound(w, r)
+						return
+					}
+					if gateFile != "" {
+						if _, err := os.Stat(gateFile); err == nil {
+							if startedFile != "" {
+								_ = os.WriteFile(startedFile, []byte("1"), 0o600)
+							}
+							for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+								if _, err := os.Stat(gateFile); os.IsNotExist(err) {
+									break
+								}
+								if r.Context().Err() != nil {
+									return
+								}
+							}
+						}
+					}
+					if failFile != "" {
+						if _, err := os.Stat(failFile); err == nil {
+							w.WriteHeader(http.StatusInternalServerError)
+							return
+						}
+					}
+					if status != 0 && status != http.StatusOK {
+						if retryAfter != "" {
+							w.Header().Set("Retry-After", retryAfter)
+						}
+						w.WriteHeader(status)
+						_, _ = w.Write([]byte(body))
 						return
 					}
 					w.Header().Set("Content-Type", "application/json")

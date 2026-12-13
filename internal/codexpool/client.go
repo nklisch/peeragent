@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -141,9 +142,16 @@ func ProbeAccount(ctx context.Context, codexHome string) (ProbeResult, error) {
 			{"jsonrpc": "2.0", "id": 2, "method": "account/read", "params": map[string]any{"refreshToken": true}},
 		})
 		if renewErr != nil {
+			if ctx.Err() != nil {
+				return ProbeResult{Outcome: accountpool.Outcome{Kind: accountpool.KindInterrupted, Message: ctx.Err().Error()}}, ctx.Err()
+			}
 			return failedUsage(), errors.New("Codex could not check sign-in renewal")
 		}
-		return probeViaAppServer(ctx, path, codexHome, time.Now().UTC())
+		res, err = probeViaAppServer(ctx, path, codexHome, time.Now().UTC())
+		if err != nil && ctx.Err() != nil {
+			return ProbeResult{Outcome: accountpool.Outcome{Kind: accountpool.KindInterrupted, Message: ctx.Err().Error()}}, ctx.Err()
+		}
+		return res, err
 	}
 	if err == nil {
 		return res, nil
@@ -335,8 +343,8 @@ func probeViaAppServer(ctx context.Context, codexPath, codexHome string, began t
 
 	if accResp, ok := resps[2]; ok {
 		if accResp.Error != nil {
-			if accResp.Error.Code == 401 || isAuthError(accResp.Error.Message) {
-				out.Outcome = accountpool.Outcome{Kind: accountpool.KindSignIn, Message: "Codex sign-in required"}
+			if outcome, matched := classifyRPCError(accResp.Error.Code, accResp.Error.Message); matched {
+				out.Outcome = outcome
 				return out, nil
 			}
 		} else {
@@ -354,12 +362,8 @@ func probeViaAppServer(ctx context.Context, codexPath, codexHome string, began t
 
 	if rlResp, ok := resps[3]; ok {
 		if rlResp.Error != nil {
-			if rlResp.Error.Code == 401 || isAuthError(rlResp.Error.Message) {
-				out.Outcome = accountpool.Outcome{Kind: accountpool.KindSignIn, Message: "Codex sign-in required"}
-				return out, nil
-			}
-			if rlResp.Error.Code == 429 || isWaitError(rlResp.Error.Message) {
-				out.Outcome = accountpool.Outcome{Kind: accountpool.KindBusy, Message: "Codex asked to wait before reading usage again"}
+			if outcome, matched := classifyRPCError(rlResp.Error.Code, rlResp.Error.Message); matched {
+				out.Outcome = outcome
 				return out, nil
 			}
 		} else if readings, err := ParseRateLimitsResponse(rlResp.Result, began); err == nil && len(readings.Groups[QuotaGroupCodex].Windows) > 0 {
@@ -375,18 +379,51 @@ func probeViaAppServer(ctx context.Context, codexPath, codexHome string, began t
 	return out, nil
 }
 
+var (
+	authStatusPattern = regexp.MustCompile(`(?i)(?:^|\b)(?:http(?:/[0-9.]+)?\s+401\b|status(?:\s+code)?\s*[:=]?\s*401\b|401\s+unauthorized\b|\(code\s+401\)|error\s+401\b)`)
+	waitStatusPattern = regexp.MustCompile(`(?i)(?:^|\b)(?:http(?:/[0-9.]+)?\s+429\b|status(?:\s+code)?\s*[:=]?\s*429\b|429\s+too\s+many\s+requests\b|\(code\s+429\)|error\s+429\b)`)
+)
+
+// classifyRPCError gives explicit HTTP-style codes precedence before matching
+// specific error diagnostics, so a wait message containing digits like "401"
+// is never mistaken for an authentication failure.
+func classifyRPCError(code int, msg string) (accountpool.Outcome, bool) {
+	switch code {
+	case 401:
+		return accountpool.Outcome{Kind: accountpool.KindSignIn, Message: "Codex sign-in required"}, true
+	case 429:
+		return accountpool.Outcome{
+			Kind:       accountpool.KindBusy,
+			Message:    "Codex asked to wait before reading usage again",
+			RetryDelay: accountpool.ParseWaitDelay(msg),
+		}, true
+	}
+	if isAuthError(msg) {
+		return accountpool.Outcome{Kind: accountpool.KindSignIn, Message: "Codex sign-in required"}, true
+	}
+	if isWaitError(msg) {
+		return accountpool.Outcome{
+			Kind:       accountpool.KindBusy,
+			Message:    "Codex asked to wait before reading usage again",
+			RetryDelay: accountpool.ParseWaitDelay(msg),
+		}, true
+	}
+	return accountpool.Outcome{}, false
+}
+
 func isAuthError(msg string) bool {
 	lower := strings.ToLower(msg)
 	return strings.Contains(lower, "authentication required") ||
 		strings.Contains(lower, "not logged in") ||
 		strings.Contains(lower, "token_revoked") ||
 		strings.Contains(lower, "sign in") ||
-		strings.Contains(lower, "unauthorized") || strings.Contains(lower, "401")
+		strings.Contains(lower, "unauthorized") ||
+		authStatusPattern.MatchString(msg)
 }
 
 func isWaitError(msg string) bool {
 	lower := strings.ToLower(msg)
-	return strings.Contains(lower, "429") ||
+	return waitStatusPattern.MatchString(msg) ||
 		strings.Contains(lower, "rate limit") ||
 		strings.Contains(lower, "too many requests") ||
 		strings.Contains(lower, "try again")

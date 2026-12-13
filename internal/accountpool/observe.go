@@ -140,6 +140,7 @@ func SignedIn(st State, name string) State {
 	st = st.Clone()
 	account := st.Account(name)
 	account.NeedsSignIn, account.NeedsVerification = time.Time{}, nil
+	account.UsageRetryAt, account.UsageRetryStreak = time.Time{}, 0
 	for group, gs := range account.Groups {
 		if gs.Prime != nil && (gs.Prime.Failures > 0 || gs.Prime.Error != "") {
 			gs.Prime.Failures, gs.Prime.FailedAt, gs.Prime.Error = 0, time.Time{}, ""

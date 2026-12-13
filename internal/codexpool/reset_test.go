@@ -310,7 +310,7 @@ func TestRefreshAtConfiguredStopUsesMarkedCredit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Refresh(ctx, "primary"); err != nil {
+	if err := s.RefreshAndApplyPlan(ctx, "primary"); err != nil {
 		t.Fatal(err)
 	}
 	status, err := s.Snapshot(time.Now())
@@ -354,7 +354,7 @@ func TestScheduledReset(t *testing.T) {
 			switch tc {
 			case "earlier stop":
 				marker(t, s, "fake-spent")
-				if err := s.Refresh(ctx, "primary"); err != nil {
+				if err := s.RefreshAndApplyPlan(ctx, "primary"); err != nil {
 					t.Fatal(err)
 				}
 				check("at the usage limit")

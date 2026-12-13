@@ -173,6 +173,26 @@ func appServer() {
 				},
 			})
 		case "account/rateLimits/read":
+			if exists("fake-gate") {
+				_ = os.WriteFile(filepath.Join(home, "fake-gate-entered"), []byte("1"), 0o600)
+				for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+					if !exists("fake-gate") {
+						break
+					}
+				}
+			}
+			if raw, err := os.ReadFile(filepath.Join(home, "fake-rate-limit")); err == nil && len(raw) > 0 {
+				var rl struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				}
+				if json.Unmarshal(raw, &rl) != nil || rl.Message == "" {
+					rl.Code = 429
+					rl.Message = strings.TrimSpace(string(raw))
+				}
+				_ = enc.Encode(map[string]any{"id": *req.ID, "error": map[string]any{"code": rl.Code, "message": rl.Message}})
+				continue
+			}
 			if exists("fake-unauthorized") && !exists("fake-renewed") || exists("fake-revoked") {
 				_ = enc.Encode(map[string]any{"id": *req.ID, "error": map[string]any{"code": -1, "message": "401 Unauthorized"}})
 				continue

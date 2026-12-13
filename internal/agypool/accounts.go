@@ -103,9 +103,19 @@ func (s Store) Add(ctx context.Context, via SignInIO, opts AddOptions) (SignInRe
 // SignIn signs an account of the pool in again, tests it and keeps the email.
 func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInResult, error) {
 	result := SignInResult{Name: name}
-	if err := s.base().Require(name); err != nil {
+	res, err := s.reserveAccount(s.now(), name, quotaLimits.probing,
+		fmt.Sprintf("a job is running on %s; wait for it to finish before signing in again", name), nil)
+	if err != nil {
 		return result, err
 	}
+	stopRenew, currentRes := s.base().StartReservationHeartbeat(res, quotaLimits.probing)
+	released := false
+	defer func() {
+		stopRenew()
+		if !released {
+			_ = s.base().ReleaseReservation(currentRes())
+		}
+	}()
 	if err := s.Prepare(name); err != nil {
 		return result, err
 	}
@@ -123,6 +133,8 @@ func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInRes
 	if email == "" {
 		email = gemini.AccountEmail(dir)
 	}
+	stopRenew()
+	finalRes := currentRes()
 	now := s.now()
 	err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		if prior, ok := cfg.WithEmail(email); ok && prior.Name != name {
@@ -133,10 +145,19 @@ func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInRes
 				cfg.Accounts[i].Email = email
 			}
 		}
+		*st = st.Clone()
+		account := st.Account(name)
+		if account.OwnsProbe(finalRes) {
+			account.QuotaProbing, account.QuotaProbingOwner = time.Time{}, ""
+			st.Accounts[name] = account
+		}
 		*st = SignedIn(*st, name)
 		events := []Event{{At: now, Kind: EventSignedIn, Account: name}}
 		return append(events, recordTest(st, name, result.Outcome, readings, now)...), nil
 	})
+	if err == nil {
+		released = true
+	}
 	return result, err
 }
 
@@ -150,14 +171,58 @@ func (s Store) login(ctx context.Context, dir string, via SignInIO) (string, err
 
 // Test opens a session on the account without a prompt, reads its quota, and records both.
 func (s Store) Test(ctx context.Context, name string) (gemini.Outcome, error) {
-	if err := s.base().Require(name); err != nil {
+	res, err := s.reserveAccount(s.now(), name, quotaLimits.probing,
+		fmt.Sprintf("a job is running on %s; wait for it to finish before testing", name), nil)
+	if err != nil {
 		return gemini.Outcome{}, err
 	}
-	outcome, readings := s.test(ctx, s.AccountDir(name))
+	released := false
+	defer func() {
+		if !released {
+			_ = s.base().ReleaseReservation(res)
+		}
+	}()
+	end := res.Until.Add(-quotaLimits.stop)
+	if limit := time.Now().Add(quotaLimits.probe); limit.Before(end) {
+		end = limit
+	}
+	if time.Until(end) <= 0 {
+		if err := s.base().ReleaseReservation(res); err != nil {
+			return gemini.Outcome{}, err
+		}
+		released = true
+		return gemini.Outcome{}, errProbeExpired
+	}
+	testCtx, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
+	outcome, readings := s.test(testCtx, s.AccountDir(name))
+	if ctx.Err() != nil {
+		if err := s.base().ReleaseReservation(res); err != nil {
+			return gemini.Outcome{}, err
+		}
+		released = true
+		return gemini.Outcome{}, ctx.Err()
+	}
 	now := s.now()
-	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+	err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+		if !cfg.Has(name) {
+			return nil, nil
+		}
+		*st = st.Clone()
+		account := st.Account(name)
+		owns := account.OwnsProbe(res)
+		if owns {
+			account.QuotaProbing, account.QuotaProbingOwner = time.Time{}, ""
+			st.Accounts[name] = account
+		}
+		if (outcome.Kind == gemini.KindSignIn || outcome.Kind == gemini.KindVerification) && !owns {
+			return nil, nil
+		}
 		return recordTest(st, name, outcome, readings, now), nil
 	})
+	if err == nil {
+		released = true
+	}
 	return outcome, err
 }
 

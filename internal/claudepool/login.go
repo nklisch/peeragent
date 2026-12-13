@@ -9,28 +9,20 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/nklisch/peeragent/internal/jobs"
+	"github.com/nklisch/peeragent/internal/accountpool"
 )
 
-var signIn = errors.New("Claude Code needs a fresh login")
+var (
+	signIn    = errors.New("Claude Code needs a fresh login")
+	localBusy = errors.New("Claude account is busy with another local operation")
+)
+
+// nativeLease bounds one Claude CLI usage read or token renewal on an account.
+const nativeLease = 45 * time.Second
 
 func (s Store) moving() bool {
 	_, err := os.Lstat(s.Path("moving"))
 	return !os.IsNotExist(err)
-}
-
-// Claude Code is the only refresher. The page, gateway and import share
-// this lock across processes, never holding pool.lock during a CLI call.
-func (s Store) withLogin(fn func() error) error {
-	if os.MkdirAll(s.Root, 0700) != nil {
-		return unavailable
-	}
-	return jobs.WithFileLock(s.Path("login.lock"), func() error {
-		if s.moving() {
-			return interrupted
-		}
-		return fn()
-	})
 }
 
 // PageIdentity reads only Claude Code's local display fields. Never put
@@ -61,8 +53,9 @@ func missingLogin(dir string) bool {
 	return errors.Is(err, os.ErrNotExist) || err == nil && login.Refresh == "" && login.Expires > 0 && login.Expires <= time.Now().UnixMilli()
 }
 
-// Re-read after taking the lock. A probe or another turn may already
-// have renewed the grant. A rejected token gets one native check.
+// Re-read after taking the per-account reservation. A probe or another turn on
+// the same account may already have renewed the grant, while operations on
+// other accounts proceed without waiting on each other.
 func (s Store) access(ctx context.Context, name, rejected string) (string, error) {
 	dir := s.ManagedAccountDir(name)
 	login, err := readLogin(dir)
@@ -75,29 +68,69 @@ func (s Store) access(ctx context.Context, name, rejected string) (string, error
 	if !needsRefresh() {
 		return login.Access, nil
 	}
-	err = s.withLogin(func() error {
-		login, err = readLogin(dir)
-		if err != nil {
-			return signIn
+	waitDeadline := time.Now().Add(15 * time.Second)
+	var res accountpool.Reservation
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
 		}
-		if !needsRefresh() {
-			return nil
-		}
-		_, usageErr := readUsage(ctx, dir)
-		login, err = readLogin(dir)
-		if err != nil || login.Access == rejected {
-			return signIn
-		}
-		if login.Expires > 0 && login.Expires <= time.Now().UnixMilli() {
-			if usageErr != nil && login.Refresh != "" {
-				return unavailable
+		var probing time.Time
+		now := time.Now().UTC()
+		err = s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+			if s.moving() {
+				return nil, interrupted
 			}
-			return signIn
+			if !cfg.Has(name) {
+				return nil, signIn
+			}
+			account := st.Account(name)
+			if probing = account.Probing(now); !probing.IsZero() {
+				return nil, nil
+			}
+			*st, res = accountpool.ReserveProbe(*st, name, now.Add(nativeLease))
+			return nil, nil
+		})
+		if err != nil {
+			return "", err
 		}
-		return nil
-	})
+		if !res.IsZero() {
+			break
+		}
+		login, err = readLogin(dir)
+		if err == nil && !needsRefresh() {
+			return login.Access, nil
+		}
+		if time.Now().After(waitDeadline) {
+			return "", localBusy
+		}
+		delay := min(100*time.Millisecond, max(time.Until(probing), time.Millisecond))
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+	}
+	defer func() { _ = s.ReleaseReservation(res) }()
+
+	login, err = readLogin(dir)
 	if err != nil {
-		return "", err
+		return "", signIn
+	}
+	if !needsRefresh() {
+		return login.Access, nil
+	}
+	_, usageErr := readUsage(ctx, dir)
+	login, err = readLogin(dir)
+	if err != nil || login.Access == rejected {
+		return "", signIn
+	}
+	if login.Expires > 0 && login.Expires <= time.Now().UnixMilli() {
+		if usageErr != nil && login.Refresh != "" {
+			return "", unavailable
+		}
+		return "", signIn
 	}
 	return login.Access, nil
 }

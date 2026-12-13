@@ -1,8 +1,14 @@
 package accountpool
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"math"
+	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -181,6 +187,7 @@ func ApplyQuota(spec *Spec, st State, name string, readings Readings, source str
 	}
 	if newest {
 		account.BankedResets = readings.Banked
+		account.UsageRetryAt, account.UsageRetryStreak = time.Time{}, 0
 		if readings.ResetOptions != nil {
 			account.ResetOptions = readings.ResetOptions.Clone()
 		}
@@ -417,26 +424,55 @@ func ClaimJobRead(spec *Spec, st State, name string, now time.Time) (State, bool
 	return st, true
 }
 
+// Reservation identifies one active per-account lease under pool.lock.
+// Passing the reservation back to release or apply prevents an expired holder
+// from clearing or overwriting a newer owner's lease.
+type Reservation struct {
+	Account string
+	Until   time.Time
+	Owner   string
+}
+
+// IsZero reports whether r holds no reservation.
+func (r Reservation) IsZero() bool { return r.Until.IsZero() }
+
+// NewProbeOwner returns a random identifier for one reservation.
+func NewProbeOwner() string {
+	var raw [8]byte
+	_, _ = rand.Read(raw[:])
+	return hex.EncodeToString(raw[:])
+}
+
+// ReserveProbe records a per-account reservation on st until until.
+func ReserveProbe(st State, name string, until time.Time) (State, Reservation) {
+	st = st.Clone()
+	owner := NewProbeOwner()
+	account := st.Account(name)
+	account.QuotaProbing = until.UTC()
+	account.QuotaProbingOwner = owner
+	st.Accounts[name] = account
+	return st, Reservation{Account: name, Until: account.QuotaProbing, Owner: owner}
+}
+
 // ProbeDue says an idle account may be probed for its quota.
 func ProbeDue(spec *Spec, st State, name string, groups []string, now time.Time) bool {
 	account := st.Account(name)
-	if account.SignInBlocked() || !account.LacksReading(spec, groups, now) || !account.Probing(now).IsZero() {
+	if account.SignInBlocked() || account.Cooling(now) || account.UsageWaiting(now) || !account.LacksReading(spec, groups, now) || !account.Probing(now).IsZero() {
 		return false
 	}
 	return account.QuotaProbedAt.IsZero() || now.Sub(account.QuotaProbedAt) >= spec.limits().ProbeEvery
 }
 
 // ClaimProbe takes the turn to probe an idle account, under pool.lock.
-func ClaimProbe(spec *Spec, st State, name string, groups []string, now time.Time) (State, bool) {
+func ClaimProbe(spec *Spec, st State, name string, groups []string, now time.Time) (State, Reservation, bool) {
 	if !ProbeDue(spec, st, name, groups, now) {
-		return st, false
+		return st, Reservation{}, false
 	}
-	st = st.Clone()
+	st, res := ReserveProbe(st, name, now.Add(spec.limits().Probing))
 	account := st.Account(name)
 	account.QuotaProbedAt = now
-	account.QuotaProbing = now.Add(spec.limits().Probing)
 	st.Accounts[name] = account
-	return st, true
+	return st, res, true
 }
 
 // UnknownModelEvents are the events that log models fitting no quota group,
@@ -491,6 +527,133 @@ func CoolingError(name string, until time.Time, reason string, now time.Time) er
 		return fmt.Errorf("%s is cooling until %s (%s)", name, clock(until, now), reason)
 	}
 	return fmt.Errorf("%s is cooling until %s", name, clock(until, now))
+}
+
+// UsageWaitError reports that a provider asked to wait before reading usage again.
+type UsageWaitError struct {
+	Provider string
+	Account  string
+	Until    time.Time
+	Reason   string
+	Now      time.Time
+}
+
+func (e *UsageWaitError) Error() string {
+	provider := e.Provider
+	if provider == "" {
+		provider = "Provider"
+	}
+	at := e.Now
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	if !e.Until.IsZero() {
+		target := "usage"
+		if e.Account != "" {
+			target = e.Account + " usage"
+		}
+		if e.Reason != "" {
+			return fmt.Sprintf("%s asked to wait before reading %s again, until %s (%s)", provider, target, clock(e.Until, at), e.Reason)
+		}
+		return fmt.Sprintf("%s asked to wait before reading %s again, until %s", provider, target, clock(e.Until, at))
+	}
+	if e.Reason != "" {
+		return fmt.Sprintf("%s asked to wait (%s)", provider, e.Reason)
+	}
+	return fmt.Sprintf("%s asked to wait before reading usage again", provider)
+}
+
+const maxExplicitUsageWait = 24 * time.Hour
+
+// RecordUsageWait advances an account's usage-read backoff without putting
+// jobs into cooldown. Explicit delays are honored directly; otherwise backoff
+// doubles from 30s up to 30m.
+func RecordUsageWait(a AccountState, retry time.Duration, now time.Time) (AccountState, time.Time) {
+	var until time.Time
+	if retry > 0 {
+		a.UsageRetryStreak = 0
+		until = now.Add(min(retry, maxExplicitUsageWait)).UTC()
+	} else {
+		streak, next := CooldownDeadline(a.UsageRetryStreak, 0, now)
+		a.UsageRetryStreak = streak
+		until = next.UTC()
+	}
+	if until.After(a.UsageRetryAt) {
+		a.UsageRetryAt = until
+	}
+	return a, a.UsageRetryAt
+}
+
+// ParseRetryAfter parses an HTTP Retry-After header (delta-seconds or HTTP-date).
+func ParseRetryAfter(raw string, now time.Time) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if t, err := http.ParseTime(raw); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return d
+		}
+		return 0
+	}
+	if n, err := strconv.ParseFloat(raw, 64); err == nil && n > 0 {
+		return time.Duration(math.Ceil(min(n, float64(maxExplicitUsageWait/time.Second)))) * time.Second
+	}
+	return 0
+}
+
+var (
+	waitJSONDuration = regexp.MustCompile(`(?i)"(?:retryDelay|retry_after|retryAfter)"\s*:\s*"?(\d+(?:\.\d+)?(?:h|m|s|ms)?)"?`)
+	waitGoDuration   = regexp.MustCompile(`(?i)\b(?:in|after)\s+(\d+(?:\.\d+)?(?:h|m|s)(?:\d+(?:\.\d+)?(?:m|s))*)\b`)
+	waitWordDuration = regexp.MustCompile(`(?i)\b(?:in|after|retry[-_ ]after[:=\s]*)\s*(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|hours?|hrs?)\b`)
+	waitBareRetry    = regexp.MustCompile(`(?i)\bretry[-_ ]after\s*[:=]\s*(\d+(?:\.\d+)?)\b`)
+)
+
+// ParseWaitDelay extracts an explicit wait duration from a rate-limit message
+// or response body (for example "Try again in 90 seconds" or retryDelay: "45s").
+func ParseWaitDelay(text string) time.Duration {
+	if text == "" {
+		return 0
+	}
+	if m := waitJSONDuration.FindStringSubmatch(text); m != nil {
+		if d := parseWaitToken(m[1]); d > 0 {
+			return d
+		}
+	}
+	if m := waitWordDuration.FindStringSubmatch(text); m != nil {
+		if n, err := strconv.ParseFloat(m[1], 64); err == nil && n > 0 {
+			unit := strings.ToLower(m[2])
+			switch {
+			case strings.HasPrefix(unit, "h"):
+				return time.Duration(math.Ceil(n * float64(time.Hour)))
+			case strings.HasPrefix(unit, "m"):
+				return time.Duration(math.Ceil(n * float64(time.Minute)))
+			default:
+				return time.Duration(math.Ceil(n)) * time.Second
+			}
+		}
+	}
+	if m := waitGoDuration.FindStringSubmatch(text); m != nil {
+		if d, err := time.ParseDuration(strings.ToLower(m[1])); err == nil && d > 0 {
+			return d
+		}
+	}
+	if m := waitBareRetry.FindStringSubmatch(text); m != nil {
+		if n, err := strconv.ParseFloat(m[1], 64); err == nil && n > 0 {
+			return time.Duration(math.Ceil(n)) * time.Second
+		}
+	}
+	return 0
+}
+
+func parseWaitToken(token string) time.Duration {
+	if d, err := time.ParseDuration(strings.ToLower(token)); err == nil && d > 0 {
+		return d
+	}
+	if n, err := strconv.ParseFloat(token, 64); err == nil && n > 0 {
+		return time.Duration(math.Ceil(n)) * time.Second
+	}
+	return 0
 }
 
 func clock(at, now time.Time) string {

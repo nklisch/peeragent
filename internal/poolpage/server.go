@@ -271,7 +271,7 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	// encoding/json escapes HTML delimiters, including the closing tag.
 	initial := ""
 	if v := s.cached.Load(); v != nil {
-		data, _ := json.Marshal(v.forPage())
+		data, _ := json.Marshal(s.withLiveState(v).forPage())
 		initial = string(data)
 	}
 	page = strings.Replace(page, "{{INITIAL}}", initial, 1)
@@ -315,6 +315,31 @@ type PoolView struct {
 	// SpendProblems names accounts some of whose stores could not be read.
 	SpendProblems []string       `json:"spend_problems,omitempty"`
 	Codex         *CodexPoolView `json:"codex,omitempty"`
+	// Refreshing lists "provider/name" keys with a manual usage refresh in flight.
+	Refreshing []string `json:"refreshing,omitempty"`
+}
+
+func (s *Server) activeRefreshes() []string {
+	var out []string
+	for _, entry := range []struct {
+		provider string
+		p        *prober
+	}{
+		{"agy", s.probes},
+		{"claude", s.claudeProbes},
+		{"codex", s.codexProbes},
+	} {
+		for _, name := range entry.p.activeManual() {
+			out = append(out, entry.provider+"/"+name)
+		}
+	}
+	return out
+}
+
+func (s *Server) withLiveState(v *PoolView) *PoolView {
+	cp := *v
+	cp.Refreshing = s.activeRefreshes()
+	return &cp
 }
 
 // Only embed provider identities in the page and its authenticated polls.
@@ -440,17 +465,18 @@ func (s *Server) pool(w http.ResponseWriter, r *http.Request) {
 		s.codexProbes.idle(v.Codex.Status)
 	}
 	if v.Claude != nil {
-		status := accountpool.Status{QuotaReadable: true}
+		status := accountpool.Status{Now: v.Now, QuotaReadable: true}
 		for _, a := range v.Claude.Accounts {
 			status.Accounts = append(status.Accounts, a.AccountStatus)
 		}
 		s.claudeProbes.idle(status)
 	}
+	live := s.withLiveState(v)
 	if s.fromPage(r) {
-		writeJSON(w, 200, v.forPage())
+		writeJSON(w, 200, live.forPage())
 		return
 	}
-	writeJSON(w, 200, v)
+	writeJSON(w, 200, live)
 }
 
 // write guards a route that changes something: the CSRF header must match,
@@ -491,16 +517,20 @@ func (r accountRequest) thresholds() accountpool.Thresholds {
 	}
 }
 
-func (s *Server) refreshAccount(ctx context.Context, p *prober, name string, fn func(context.Context, string) error) (string, error) {
+func (s *Server) refreshAccount(ctx context.Context, p *prober, name string, fn func(context.Context, string) (string, error)) (string, error) {
 	done, ok := p.begin(name)
 	if !ok {
 		return "", fmt.Errorf("a usage read is already running for %s", name)
 	}
 	defer done()
-	if err := fn(ctx, name); err != nil {
+	said, err := fn(ctx, name)
+	if err != nil {
 		return "", err
 	}
-	return "Usage refreshed", nil
+	if said == "" {
+		said = "Usage refreshed"
+	}
+	return said, nil
 }
 
 // account runs one Antigravity account command: enable, disable, priority,
@@ -527,7 +557,13 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 	case "thresholds":
 		said, err = store.SetThresholds(name, req.thresholds())
 	case "refresh":
-		said, err = s.refreshAccount(r.Context(), s.probes, name, store.Refresh)
+		said, err = s.refreshAccount(r.Context(), s.probes, name, func(ctx context.Context, name string) (string, error) {
+			res, err := store.Refresh(ctx, name)
+			if err != nil {
+				return "", err
+			}
+			return res.Message(), nil
+		})
 	case "test":
 		outcome, testErr := store.Test(r.Context(), name)
 		err = testErr
@@ -594,7 +630,12 @@ func (s *Server) codexAccount(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "refresh":
-		said, err = s.refreshAccount(r.Context(), s.codexProbes, name, store.RefreshUsage)
+		said, err = s.refreshAccount(r.Context(), s.codexProbes, name, func(ctx context.Context, name string) (string, error) {
+			if err := store.Refresh(ctx, name); err != nil {
+				return "", err
+			}
+			return "Usage refreshed", nil
+		})
 	case "schedule-reset":
 		if req.Scheduled == nil || *req.Scheduled && (req.Confirm != req.CreditID || req.At != nil && req.At.IsZero()) {
 			writeError(w, http.StatusBadRequest, errors.New("confirm the credit and its schedule"))

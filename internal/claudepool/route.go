@@ -158,6 +158,13 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 			a.CooldownReason = state.CooldownReason
 			a.QuotaProbeDue = false
 		}
+		if state.UsageWaiting(now) {
+			a.UsageRetryAt = state.UsageRetryAt
+			a.QuotaProbeDue = false
+		}
+		if !state.Probing(now).IsZero() {
+			a.QuotaProbeDue = false
+		}
 		for key, group := range state.Groups {
 			if group.HeldUntil.After(now) {
 				a.Holds[key] = group.HeldUntil

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,6 +58,16 @@ func ReadQuota(ctx context.Context, pid int) (Readings, error) {
 	return readings, err
 }
 
+// quotaRateLimitError preserves an explicit HTTP 429 from agy's quota endpoint
+// so neither the port/scheme loop nor the startup retry loop sends more requests.
+type quotaRateLimitError struct {
+	delay time.Duration
+}
+
+func (e *quotaRateLimitError) Error() string {
+	return "Antigravity asked to wait before reading usage again"
+}
+
 // readStatus asks each port, over HTTP and then HTTPS, until one answers with
 // quota.
 func readStatus(ctx context.Context, ports []int) (Readings, error) {
@@ -67,7 +78,8 @@ func readStatus(ctx context.Context, ports []int) (Readings, error) {
 			if err == nil {
 				return readings, nil
 			}
-			if errors.Is(err, errNoQuota) || ctx.Err() != nil {
+			var rateErr *quotaRateLimitError
+			if errors.Is(err, errNoQuota) || errors.As(err, &rateErr) || ctx.Err() != nil {
 				return readings, err
 			}
 			last = err
@@ -110,6 +122,14 @@ func askStatus(ctx context.Context, scheme string, port int) (Readings, error) {
 		return Readings{}, fmt.Errorf("%s port %d: no answer", scheme, port)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		delay := accountpool.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now().UTC())
+		if delay <= 0 {
+			delay = accountpool.ParseWaitDelay(string(body))
+		}
+		return Readings{}, &quotaRateLimitError{delay: delay}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return Readings{}, fmt.Errorf("%s port %d: answered %d", scheme, port, resp.StatusCode)
 	}
@@ -126,8 +146,9 @@ func askStatus(ctx context.Context, scheme string, port int) (Readings, error) {
 func readWhenUp(ctx context.Context, pid int) (Readings, error) {
 	for {
 		readings, err := readAgyQuota(ctx, pid)
-		if err == nil {
-			return readings, nil
+		var rateErr *quotaRateLimitError
+		if err == nil || errors.As(err, &rateErr) {
+			return readings, err
 		}
 		select {
 		case <-ctx.Done():
@@ -249,11 +270,6 @@ func (s Store) ProbeQuota(ctx context.Context, name string) (bool, error) {
 	return s.ProbeQuotaFor(ctx, name, Groups)
 }
 
-// releaseProbe clears a probe's reservation it will not use.
-func (s Store) releaseProbe(name string) error {
-	return s.base().ReleaseProbe(name)
-}
-
 // ProbeQuotaFor is ProbeQuota for a job that needs only groups read.
 func (s Store) ProbeQuotaFor(ctx context.Context, name string, groups []string) (bool, error) {
 	return s.probeQuota(ctx, name, groups)
@@ -263,34 +279,43 @@ func quotaReadable() bool {
 	return Spec.QuotaReadable != nil && Spec.QuotaReadable()
 }
 
-// Refresh reads an account's quota now, skipping only the idle probe interval.
-// It refuses when quota cannot be read on this machine, when the account needs
-// sign-in or verification, while the provider asked to wait, while another
-// read is running, or while a job is running on the account (whose own watcher
-// keeps the reading fresh). It records readings only and never spends quota.
-func (s Store) Refresh(ctx context.Context, name string) error {
-	if !quotaReadable() {
-		note := Spec.QuotaUnreadableNote
-		if note == "" {
-			note = "Antigravity usage cannot be read on this machine"
-		}
-		return errors.New(note)
+// RefreshResult reports which quota groups an Antigravity refresh updated and
+// which were unavailable in the provider's reply.
+type RefreshResult struct {
+	Updated []string
+	Missing []string
+}
+
+// Message summarizes the refresh outcome for the page or CLI.
+func (r RefreshResult) Message() string {
+	if len(r.Missing) == 0 {
+		return "Usage refreshed"
 	}
-	now := s.now()
-	var reserved time.Time
+	label := func(groups []string) string {
+		names := make([]string, len(groups))
+		for i, g := range groups {
+			if g == gemini.QuotaGroupNonGoogle {
+				names[i] = "Opus"
+			} else {
+				names[i] = groupShort(g)
+			}
+		}
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("Updated %s usage; %s usage unavailable", label(r.Updated), label(r.Missing))
+}
+
+func (s Store) reserveAccount(now time.Time, name string, lease time.Duration, jobMsg string, check func(account AccountState) error) (accountpool.Reservation, error) {
+	var res accountpool.Reservation
 	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		if !cfg.Has(name) {
-			return nil, fmt.Errorf("no account named %q", name)
+			return nil, fmt.Errorf("the account pool has no account named %s; add it with `peeragent %s add`", name, Spec.CommandName)
 		}
 		account := st.Account(name)
-		if account.NeedsVerification != nil {
-			return nil, fmt.Errorf("Google wants %s verified; verify it and sign in again", name)
-		}
-		if !account.NeedsSignIn.IsZero() {
-			return nil, fmt.Errorf("%s needs sign-in", name)
-		}
-		if account.Cooling(now) {
-			return nil, accountpool.CoolingError(name, account.CooldownUntil, account.CooldownReason, now)
+		if check != nil {
+			if err := check(account); err != nil {
+				return nil, err
+			}
 		}
 		if !account.Probing(now).IsZero() {
 			return nil, fmt.Errorf("a usage read is already running for %s", name)
@@ -301,37 +326,68 @@ func (s Store) Refresh(ctx context.Context, name string) error {
 			return nil, err
 		}
 		if len(running[name]) > 0 {
-			return nil, fmt.Errorf("a job is running on %s and keeps its usage reading fresh", name)
+			return nil, errors.New(jobMsg)
 		}
 		if time.Since(scan) > quotaLimits.scan {
 			return nil, fmt.Errorf("could not check running jobs for %s in time; try again", name)
 		}
-		at := s.now()
-		*st = st.Clone()
-		account = st.Account(name)
-		account.QuotaProbedAt = at
-		account.QuotaProbing = at.Add(quotaLimits.probing)
-		st.Accounts[name] = account
-		reserved = account.QuotaProbing
+		*st, res = accountpool.ReserveProbe(*st, name, s.now().Add(lease))
 		return nil, nil
 	})
-	if err != nil {
-		return err
-	}
-	outcome, err := s.runProbe(ctx, name, reserved)
-	if err != nil {
-		return err
-	}
-	if outcome.Kind == gemini.KindSignIn || outcome.Kind == gemini.KindVerification {
-		return ProbeError(name, outcome)
-	}
-	if outcome.Kind == gemini.KindBusy {
-		if outcome.Message != "" {
-			return fmt.Errorf("Antigravity asked to wait (%s)", outcome.Message)
+	return res, err
+}
+
+// Refresh reads an account's quota now, skipping only the idle probe interval.
+// It refuses when quota cannot be read on this machine, when the account needs
+// sign-in or verification, while the provider asked to wait, while another
+// operation is running in the account folder, or while a job is running on the
+// account (whose own watcher keeps the reading fresh). It records readings
+// only and never spends quota.
+func (s Store) Refresh(ctx context.Context, name string) (RefreshResult, error) {
+	if !quotaReadable() {
+		note := Spec.QuotaUnreadableNote
+		if note == "" {
+			note = "Antigravity usage cannot be read on this machine"
 		}
-		return errors.New("Antigravity asked to wait before reading usage again")
+		return RefreshResult{}, errors.New(note)
 	}
-	return nil
+	now := s.now()
+	res, err := s.reserveAccount(now, name, quotaLimits.probing,
+		fmt.Sprintf("a job is running on %s and keeps its usage reading fresh", name),
+		func(account AccountState) error {
+			if account.NeedsVerification != nil {
+				return fmt.Errorf("Google wants %s verified; verify it and sign in again", name)
+			}
+			if !account.NeedsSignIn.IsZero() {
+				return fmt.Errorf("%s needs sign-in", name)
+			}
+			if account.Cooling(now) {
+				return accountpool.CoolingError(name, account.CooldownUntil, account.CooldownReason, now)
+			}
+			if account.UsageWaiting(now) {
+				return &accountpool.UsageWaitError{Provider: "Antigravity", Account: name, Until: account.UsageRetryAt, Now: now}
+			}
+			return nil
+		})
+	if err != nil {
+		return RefreshResult{}, err
+	}
+	pr, err := s.runProbe(ctx, name, res)
+	if err != nil {
+		return RefreshResult{}, err
+	}
+	if pr.outcome.Kind == gemini.KindSignIn || pr.outcome.Kind == gemini.KindVerification {
+		return RefreshResult{}, ProbeError(name, pr.outcome)
+	}
+	var out RefreshResult
+	for _, group := range Groups {
+		if _, ok := pr.readings.Groups[group]; ok {
+			out.Updated = append(out.Updated, group)
+		} else {
+			out.Missing = append(out.Missing, group)
+		}
+	}
+	return out, nil
 }
 
 // probeQuota probes when one of groups lacks a reading that counts. The
@@ -344,7 +400,7 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 		return false, nil
 	}
 	now := s.now()
-	var reserved time.Time
+	var res accountpool.Reservation
 	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		account, ok := cfg.Find(name)
 		if !ok || !account.Enabled || !probeDue(*st, name, groups, now) {
@@ -360,69 +416,135 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 		}
 		// The reservation starts now, after the lock wait and the index read.
 		var claimed bool
-		if *st, claimed = claimProbe(*st, name, groups, s.now()); claimed {
-			reserved = st.Accounts[name].QuotaProbing
+		*st, res, claimed = claimProbe(*st, name, groups, s.now())
+		if !claimed {
+			res = accountpool.Reservation{}
 		}
 		return nil, nil
 	})
-	if err != nil || reserved.IsZero() {
+	if err != nil || res.IsZero() {
 		return false, err
 	}
-	_, err = s.runProbe(ctx, name, reserved)
+	_, err = s.runProbe(ctx, name, res)
 	if errors.Is(err, errProbeExpired) {
-		return false, s.releaseProbe(name)
+		return false, nil
 	}
 	return true, err
 }
 
 var errProbeExpired = errors.New("probe reservation expired before starting")
 
-func (s Store) runProbe(ctx context.Context, name string, reserved time.Time) (gemini.Outcome, error) {
+type probeResult struct {
+	outcome  gemini.Outcome
+	readings Readings
+}
+
+func startupFailureError(name string, outcome gemini.Outcome) error {
+	switch outcome.Cause {
+	case gemini.CauseMissingCLI:
+		return fmt.Errorf("read %s's quota: Antigravity CLI not found in PATH", name)
+	case gemini.CauseStartFailed:
+		return fmt.Errorf("read %s's quota: could not start Antigravity CLI", name)
+	case gemini.CauseVersionTooOld:
+		return fmt.Errorf("read %s's quota: %s", name, outcome.Message)
+	case gemini.CauseStartupTimeout:
+		return fmt.Errorf("read %s's quota: Antigravity timed out while starting", name)
+	default:
+		return fmt.Errorf("read %s's quota: Antigravity could not open a session", name)
+	}
+}
+
+func (s Store) runProbe(ctx context.Context, name string, res accountpool.Reservation) (probeResult, error) {
 	// The probe, its agy's stop included, ends inside its reservation: no
 	// job takes the account while the probe's agy can still be alive.
-	end := reserved.Add(-quotaLimits.stop)
+	end := res.Until.Add(-quotaLimits.stop)
 	if limit := time.Now().Add(quotaLimits.probe); limit.Before(end) {
 		end = limit
 	}
 	if time.Until(end) <= 0 {
-		_ = s.releaseProbe(name)
-		return gemini.Outcome{}, errProbeExpired
+		if err := s.base().ReleaseReservation(res); err != nil {
+			return probeResult{}, err
+		}
+		return probeResult{}, errProbeExpired
 	}
-	ctx, cancel := context.WithDeadline(ctx, end)
+	probeCtx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	var readings Readings
-	readErr := errors.New("agy opened no session")
-	outcome := probeAgy(ctx, s.AccountDir(name), func(ctx context.Context, pid int) {
+	var readErr error
+	sessionOpened := false
+	outcome := probeAgy(probeCtx, s.AccountDir(name), func(ctx context.Context, pid int) {
+		sessionOpened = true
 		up, cancel := context.WithTimeout(ctx, quotaLimits.up)
 		defer cancel()
 		readings, readErr = readWhenUp(up, pid)
 	})
-	// agy is stopped: the account is free for jobs again, whatever the probe
-	// found.
+	// agy is stopped: release our reservation if we still own it.
+	if ctx.Err() != nil {
+		if err := s.base().ReleaseReservation(res); err != nil {
+			return probeResult{}, err
+		}
+		return probeResult{outcome: outcome}, ctx.Err()
+	}
+	var rateErr *quotaRateLimitError
+	rateLimited := outcome.Kind == gemini.KindBusy || (sessionOpened && errors.As(readErr, &rateErr))
+	var waitDelay time.Duration
+	if rateErr != nil {
+		waitDelay = rateErr.delay
+	} else if outcome.Kind == gemini.KindBusy {
+		waitDelay = outcome.RetryDelay
+	}
 	var prior []Event
-	if readErr == nil && len(readings.Unknown) > 0 {
+	if sessionOpened && readErr == nil && len(readings.Unknown) > 0 {
 		prior, _ = s.Events()
 	}
 	now := s.now()
+	var waitUntil time.Time
 	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		if !cfg.Has(name) {
 			return nil, nil
 		}
 		*st = st.Clone()
 		account := st.Account(name)
-		account.QuotaProbing = time.Time{}
-		st.Accounts[name] = account
+		owns := account.OwnsProbe(res)
+		if owns {
+			account.QuotaProbing, account.QuotaProbingOwner = time.Time{}, ""
+			st.Accounts[name] = account
+		}
+		if rateLimited {
+			account, waitUntil = accountpool.RecordUsageWait(st.Account(name), waitDelay, now)
+			st.Accounts[name] = account
+			return nil, nil
+		}
 		if outcome.Kind == gemini.KindSignIn || outcome.Kind == gemini.KindVerification {
+			if !owns {
+				return nil, nil
+			}
 			return recordProbe(st, name, outcome, now), nil
 		}
-		if readErr != nil {
+		if !sessionOpened || readErr != nil {
 			return nil, nil
 		}
 		*st = ApplyQuota(*st, name, readings, QuotaFromProbe, now)
+		account = st.Account(name)
+		account.QuotaProbedAt = now
+		st.Accounts[name] = account
 		return unknownModelEvents(prior, readings.Unknown, name, now), nil
 	})
-	if err == nil && readErr != nil && outcome.Kind != gemini.KindSignIn && outcome.Kind != gemini.KindVerification && outcome.Kind != gemini.KindBusy {
-		err = fmt.Errorf("read %s's quota: %w", name, readErr)
+	pr := probeResult{outcome: outcome, readings: readings}
+	if err != nil {
+		return pr, err
 	}
-	return outcome, err
+	if rateLimited {
+		return pr, &accountpool.UsageWaitError{Provider: "Antigravity", Account: name, Until: waitUntil, Now: now}
+	}
+	if outcome.Kind == gemini.KindSignIn || outcome.Kind == gemini.KindVerification {
+		return pr, nil
+	}
+	if !sessionOpened {
+		return pr, startupFailureError(name, outcome)
+	}
+	if readErr != nil {
+		return pr, fmt.Errorf("read %s's quota: %w", name, readErr)
+	}
+	return pr, nil
 }

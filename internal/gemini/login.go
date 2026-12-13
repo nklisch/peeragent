@@ -410,7 +410,7 @@ func Probe(ctx context.Context, geminiDir string) Outcome {
 func ProbeWith(ctx context.Context, geminiDir string, during func(ctx context.Context, pid int)) Outcome {
 	path, err := lookPath("agy")
 	if err != nil {
-		return Outcome{Kind: KindFailed, Message: "Antigravity CLI not found in PATH"}
+		return Outcome{Kind: KindFailed, Cause: CauseMissingCLI, Message: "Antigravity CLI not found in PATH"}
 	}
 	// Its log stays beside agy's own, where AccountEmail reads which
 	// account the folder is signed in as.
@@ -427,7 +427,7 @@ func ProbeWith(ctx context.Context, geminiDir string, during func(ctx context.Co
 		EnvRemoved: AccountEnvRemoved,
 	})
 	if err != nil {
-		return Outcome{Kind: KindFailed, Message: err.Error()}
+		return Outcome{Kind: KindFailed, Cause: CauseStartFailed, Message: err.Error()}
 	}
 	conn := connect(proc, nil, answerRequest)
 	outcome := probe(ctx, conn, geminiDir)
@@ -460,7 +460,9 @@ func probe(ctx context.Context, conn *acpConn, cwd string) Outcome {
 	case errors.As(err, &rerr):
 		return classify(turnEvidence{RPCError: rerr}, time.Now())
 	case errors.As(err, &silent):
-		return Outcome{Kind: KindFailed, Message: silent.Error()}
+		return Outcome{Kind: KindFailed, Cause: CauseStartupTimeout, Message: silent.Error()}
+	case errors.Is(err, context.DeadlineExceeded):
+		return Outcome{Kind: KindFailed, Cause: CauseStartupTimeout, Message: "Antigravity timed out while starting"}
 	}
 	return Outcome{Kind: KindFailed}
 }

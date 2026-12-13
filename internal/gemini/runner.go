@@ -461,9 +461,10 @@ func versionRefusal(reported string) *Outcome {
 			if got > want {
 				return nil
 			}
-			return &Outcome{Kind: KindFailed, Message: fmt.Sprintf(
+			clean := match[1] + "." + match[2] + "." + match[3]
+			return &Outcome{Kind: KindFailed, Cause: CauseVersionTooOld, Message: fmt.Sprintf(
 				"Antigravity CLI %s is too old for peeragent, which needs %d.%d.%d or later; update it with `agy update`",
-				reported, minimumVersion[0], minimumVersion[1], minimumVersion[2])}
+				clean, minimumVersion[0], minimumVersion[1], minimumVersion[2])}
 		}
 	}
 	return nil

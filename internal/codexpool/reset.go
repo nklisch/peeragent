@@ -97,6 +97,7 @@ func (s Store) consume(ctx context.Context, name, id string, reason claimReason)
 	case "reset":
 		now := s.now()
 		err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
+			*st = st.Clone()
 			e := Event{At: now, Kind: EventReset, Account: name, Group: QuotaGroupCodex, Text: "claimed a Codex usage reset credit"}
 			if reason.scheduled {
 				e.Text = fmt.Sprintf("automatically used credit %s before expiry", id)

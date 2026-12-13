@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.24.9
+
+- Fixed first-read Codex nil-state crash after sign-in adoption, preserved spent-account routing across canceled or rate-limited reads, and stopped rate-limit messages containing `401` from signing out valid Codex accounts.
+- Shared owner-checked per-account reservations across idle probes, manual refreshes, tests, sign-ins, and job final reads in Antigravity, Codex, and Claude while keeping Claude pool transfers exclusive and preventing local lock contention from recording provider cooldowns.
+- Honored rate-limit wait deadlines and backoff without cooling jobs across Codex, Antigravity, and Claude, stopped Antigravity priming when a probe receives a wait reply, kept manual `codex-pool refresh` read-only, and prevented follow-up polls from reading cooling accounts.
+- Reported partial Antigravity refresh replies by group, surfaced safe specific Antigravity startup failures without leaking provider output, showed the oldest visible window age on Claude rows, and reflected in-flight refreshes across tabs and reloads.
+
 ## v0.24.8
 
 - Every provider's account row on the Agents page shows its reading age and a Refresh button to read usage immediately without spending quota or claiming resets.

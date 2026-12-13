@@ -1,6 +1,7 @@
 package poolpage
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -37,7 +38,12 @@ func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 			err = store.Limit(name, req.Window, *req.Limit)
 		}
 	case "refresh":
-		said, err = s.refreshAccount(r.Context(), s.claudeProbes, name, store.Refresh)
+		said, err = s.refreshAccount(r.Context(), s.claudeProbes, name, func(ctx context.Context, name string) (string, error) {
+			if err := store.Refresh(ctx, name); err != nil {
+				return "", err
+			}
+			return "Usage refreshed", nil
+		})
 	default:
 		http.NotFound(w, r)
 		return

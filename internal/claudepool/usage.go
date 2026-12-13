@@ -20,6 +20,13 @@ var (
 	rateLimited = errors.New("Claude asked to wait before reading usage again")
 )
 
+type usageRateLimitError struct {
+	delay time.Duration
+}
+
+func (e *usageRateLimitError) Error() string { return rateLimited.Error() }
+func (e *usageRateLimitError) Unwrap() error { return rateLimited }
+
 // Start outside any project. In particular, never inherit a gateway, API
 // key, session or alternate account from the process serving the page.
 func command(ctx context.Context, dir string, args ...string) *exec.Cmd {
@@ -76,7 +83,7 @@ func parseUsage(r io.Reader) ([]accountpool.Window, error) {
 		if msg.Response.Subtype != "success" {
 			lower := strings.ToLower(msg.Response.Error)
 			if strings.Contains(lower, "429") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "try again") {
-				return nil, rateLimited
+				return nil, &usageRateLimitError{delay: accountpool.ParseWaitDelay(msg.Response.Error)}
 			}
 			return nil, unavailable
 		}

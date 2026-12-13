@@ -42,7 +42,7 @@ func (s Store) Login(ctx context.Context, name string, add bool) error {
 	if !valid(name) {
 		return errors.New("choose a short label without an email address")
 	}
-	err := s.withLogin(func() error { return s.login(ctx, name, add) })
+	err := s.login(ctx, name, add)
 	if err == nil {
 		_, _ = s.Probe(ctx, name)
 	}
@@ -50,12 +50,37 @@ func (s Store) Login(ctx context.Context, name string, add bool) error {
 }
 
 func (s Store) login(ctx context.Context, name string, add bool) error {
-	cfg, _, err := s.Load()
+	var res accountpool.Reservation
+	now := time.Now().UTC()
+	err := s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		if s.moving() {
+			return nil, interrupted
+		}
+		if cfg.Has(name) == add {
+			return nil, errors.New("choose a new label to add an account or sign in again on its row")
+		}
+		if !add {
+			if !st.Account(name).Probing(now).IsZero() {
+				return nil, fmt.Errorf("a usage read is already running for %s", name)
+			}
+			*st, res = accountpool.ReserveProbe(*st, name, now.Add(nativeLease))
+		}
+		return nil, nil
+	})
 	if err != nil {
 		return err
 	}
-	if cfg.Has(name) == add {
-		return errors.New("choose a new label to add an account or sign in again on its row")
+	var stopRenew func()
+	var currentRes func() accountpool.Reservation
+	released := false
+	if !res.IsZero() {
+		stopRenew, currentRes = s.StartReservationHeartbeat(res, nativeLease)
+		defer func() {
+			stopRenew()
+			if !released {
+				_ = s.ReleaseReservation(currentRes())
+			}
+		}()
 	}
 	dir := s.ManagedAccountDir(name)
 	if add {
@@ -66,16 +91,23 @@ func (s Store) login(ctx context.Context, name string, add bool) error {
 			return errors.New("that account folder already exists")
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	loginCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if command(ctx, dir, "auth", "login", "--claudeai").Run() != nil {
+	if command(loginCtx, dir, "auth", "login", "--claudeai").Run() != nil {
 		if add {
 			os.RemoveAll(dir)
 		}
 		return errors.New("Claude Code sign-in did not finish on this machine")
 	}
-	now := time.Now().UTC()
+	if stopRenew != nil {
+		stopRenew()
+		res = currentRes()
+	}
+	now = time.Now().UTC()
 	err = s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		if s.moving() {
+			return nil, interrupted
+		}
 		if add && !cfg.Has(name) {
 			cfg.Accounts = append(cfg.Accounts, accountpool.Account{Name: name, Enabled: true, Automatic: true, Priority: len(cfg.Accounts)})
 		}
@@ -83,6 +115,9 @@ func (s Store) login(ctx context.Context, name string, add bool) error {
 		st.Accounts[name] = accountpool.AccountState{}
 		return []accountpool.Event{{Kind: accountpool.EventSignedIn, At: now, Account: name}}, nil
 	})
+	if err == nil {
+		released = true
+	}
 	return err
 }
 
@@ -92,31 +127,27 @@ func (s Store) Probe(ctx context.Context, name string) (bool, error) {
 	if !valid(name) {
 		return false, errors.New("invalid label")
 	}
-	var ok bool
-	err := s.withLogin(func() error {
-		var err error
-		ok, err = s.probe(ctx, name, false)
-		return err
-	})
-	return ok, err
+	return s.probe(ctx, name, false)
 }
 
 // Refresh reads subscription usage now, skipping only the idle probe interval.
-// It refuses when sign-in has lapsed or while the provider asked to wait.
+// It refuses when sign-in has lapsed, while the provider asked to wait, or
+// while another operation is already running on the account.
 func (s Store) Refresh(ctx context.Context, name string) error {
 	if !valid(name) {
 		return errors.New("invalid label")
 	}
-	return s.withLogin(func() error {
-		_, err := s.probe(ctx, name, true)
-		return err
-	})
+	_, err := s.probe(ctx, name, true)
+	return err
 }
 
 func (s Store) probe(ctx context.Context, name string, force bool) (bool, error) {
 	now := time.Now().UTC()
-	claimed := false
+	var res accountpool.Reservation
 	err := s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		if s.moving() {
+			return nil, interrupted
+		}
 		acc, ok := cfg.Find(name)
 		if !ok {
 			if force {
@@ -126,7 +157,7 @@ func (s Store) probe(ctx context.Context, name string, force bool) (bool, error)
 		}
 		a := st.Account(name)
 		if !force {
-			if !acc.Enabled || a.SignInBlocked() || a.Cooling(now) || now.Sub(a.QuotaProbedAt) < interval {
+			if !acc.Enabled || a.SignInBlocked() || a.Cooling(now) || a.UsageWaiting(now) || !a.Probing(now).IsZero() || now.Sub(a.QuotaProbedAt) < interval {
 				return nil, nil
 			}
 		} else {
@@ -136,34 +167,113 @@ func (s Store) probe(ctx context.Context, name string, force bool) (bool, error)
 			if a.Cooling(now) {
 				return nil, accountpool.CoolingError(name, a.CooldownUntil, a.CooldownReason, now)
 			}
+			if a.UsageWaiting(now) {
+				return nil, &accountpool.UsageWaitError{Provider: "Claude", Account: name, Until: a.UsageRetryAt, Now: now}
+			}
+			if !a.Probing(now).IsZero() {
+				return nil, fmt.Errorf("a usage read is already running for %s", name)
+			}
 		}
-		*st = st.Clone()
-		a.QuotaProbedAt = now
-		st.Accounts[name] = a
-		claimed = true
+		*st, res = accountpool.ReserveProbe(*st, name, now.Add(nativeLease))
+		if !force {
+			a = st.Account(name)
+			a.QuotaProbedAt = now
+			st.Accounts[name] = a
+		}
 		return nil, nil
 	})
-	if err != nil || !claimed {
+	if err != nil || res.IsZero() {
 		return false, err
 	}
+	released := false
+	defer func() {
+		if !released {
+			_ = s.ReleaseReservation(res)
+		}
+	}()
 	dir := s.ManagedAccountDir(name)
 	windows, err := readUsage(ctx, dir)
+	if ctx.Err() != nil {
+		if relErr := s.ReleaseReservation(res); relErr != nil {
+			return false, relErr
+		}
+		released = true
+		return false, ctx.Err()
+	}
 	if err != nil {
-		if !errors.Is(err, rateLimited) && ctx.Err() == nil && missingLogin(dir) {
-			if e := s.record(name, observation{status: 401}, time.Now().UTC()); e != nil {
-				return false, e
+		var rlErr *usageRateLimitError
+		if errors.As(err, &rlErr) || errors.Is(err, rateLimited) {
+			var delay time.Duration
+			if rlErr != nil {
+				delay = rlErr.delay
 			}
+			at := time.Now().UTC()
+			var waitUntil time.Time
+			if upErr := s.Update(at, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+				if !cfg.Has(name) {
+					return nil, nil
+				}
+				*st = st.Clone()
+				a := st.Account(name)
+				if a.OwnsProbe(res) {
+					a.QuotaProbing, a.QuotaProbingOwner = time.Time{}, ""
+				}
+				a, waitUntil = accountpool.RecordUsageWait(a, delay, at)
+				st.Accounts[name] = a
+				return nil, nil
+			}); upErr != nil {
+				return false, upErr
+			}
+			released = true
+			return false, &accountpool.UsageWaitError{Provider: "Claude", Account: name, Until: waitUntil, Now: at}
+		}
+		if missingLogin(dir) {
+			at := time.Now().UTC()
+			if upErr := s.Update(at, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+				if !cfg.Has(name) {
+					return nil, nil
+				}
+				*st = st.Clone()
+				a := st.Account(name)
+				owns := a.OwnsProbe(res)
+				if owns {
+					a.QuotaProbing, a.QuotaProbingOwner = time.Time{}, ""
+					a.NeedsSignIn = at
+					st.Accounts[name] = a
+				}
+				return nil, nil
+			}); upErr != nil {
+				return false, upErr
+			}
+			released = true
 			return false, signIn
 		}
+		if relErr := s.ReleaseReservation(res); relErr != nil {
+			return false, relErr
+		}
+		released = true
 		return false, err
 	}
-	return true, s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
-		if !st.Account(name).QuotaProbedAt.Equal(now) {
+	finishAt := time.Now().UTC()
+	err = s.Update(finishAt, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		if !cfg.Has(name) {
 			return nil, nil
 		}
-		recordWindows(st, name, windows, accountpool.QuotaFromProbe, now)
+		*st = st.Clone()
+		a := st.Account(name)
+		owns := a.OwnsProbe(res)
+		if owns {
+			a.QuotaProbing, a.QuotaProbingOwner = time.Time{}, ""
+		}
+		a.QuotaProbedAt = finishAt
+		st.Accounts[name] = a
+		recordWindows(st, name, windows, accountpool.QuotaFromProbe, finishAt)
 		return nil, nil
 	})
+	if err == nil {
+		released = true
+	}
+	return err == nil, err
 }
 
 func (s Store) Limit(name, key string, value int) error {

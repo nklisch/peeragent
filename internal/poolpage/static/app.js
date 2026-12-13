@@ -234,9 +234,14 @@ async function act(path, body, busy) {
   await refresh();
 }
 
+function isRefreshing(provider, name) {
+  const key = provider + "/" + name;
+  return refreshing.has(key) || Boolean(view?.refreshing?.includes(key));
+}
+
 async function refreshAccount(provider, name) {
   const key = provider + "/" + name;
-  if (refreshing.has(key)) return;
+  if (isRefreshing(provider, name)) return;
   refreshing.add(key);
   if (view) render();
   try {
@@ -613,11 +618,24 @@ function modelStrip(provider, windows, account) {
   return points;
 }
 
-// For a row showing several quota groups, use the oldest reading so the row
-// never claims to be fresher than its oldest displayed group.
+// Use the oldest visible window timestamp (falling back to its group's
+// timestamp for providers without per-window stamps) so a row never claims
+// to be fresher than its oldest displayed window or group.
 function readingStamp(account) {
   if (account.usage_failed_at) return time(account.usage_failed_at);
-  const stamps = (account.groups || []).map(g => time(g.quota?.read_at)).filter(Boolean);
+  const stamps = [];
+  for (const g of account.groups || []) {
+    const groupStamp = time(g.quota?.read_at);
+    const windows = g.quota?.windows || [];
+    if (windows.length) {
+      for (const w of windows) {
+        const s = time(w.read_at) || groupStamp;
+        if (s) stamps.push(s);
+      }
+    } else if (groupStamp) {
+      stamps.push(groupStamp);
+    }
+  }
   return stamps.length ? Math.min(...stamps) : 0;
 }
 
@@ -633,7 +651,7 @@ function readingAge(account) {
 }
 
 function readLine(provider, account) {
-  const busy = refreshing.has(provider + "/" + account.name);
+  const busy = isRefreshing(provider, account.name);
   return el("span", { class: "read-age" },
     readingAge(account),
     el("span", { "aria-hidden": "true" }, "·"),
@@ -681,7 +699,7 @@ function overview(pool, provider, a) {
 
 function accountRow(pool, provider, account, row) {
   account = { ...account, identity: displayName(provider, account.name) };
-  const busyRefresh = refreshing.has(provider + "/" + account.name);
+  const busyRefresh = isRefreshing(provider, account.name);
   const state = JSON.stringify([account, busyRefresh, pool.routes, pool.gateway, pool.quota_readable,
     pool.quota_note, pool.spend?.[account.name], pool.sign_ins?.filter(s => s.account === account.name)]);
   if (!row) {
@@ -721,13 +739,14 @@ async function claudeLogin(name, action) {
 function claudeCard(pool, account) {
   const base = "/api/claude/accounts/" + encodeURIComponent(account.name);
   const q = account.groups[0].quota;
+  const stamp = readingStamp(account);
   const route = (key, label) => el("button", { type: "button", disabled: pool.routes[key] === account.name,
     onclick: e => act(base + "/route", { window: key }, e.target) }, label);
   return el("article", { class: "card" },
     el("div", { class: "quota" }, (q?.windows || []).map(w => windowRow("claude", account, w)),
       ["5h", "weekly", "fable"].filter(key => !q?.windows?.some(w => w.window === key))
         .map(key => el("span", { class: "age" }, WINDOW_NAMES[key] + " usage not reported by Claude Code.")),
-      q ? el("span", { class: "age" }, live(time(q.read_at), ms => "Read " + ago(ms))) : null),
+      stamp ? el("span", { class: "age" }, live(stamp, ms => "Read " + ago(ms))) : null),
     account.cooldown_until ? el("p", { class: "section-sub" }, "Cooling until ", resetTime(account.cooldown_until)) : null,
     Object.entries(account.holds || {}).map(([key, until]) =>
       el("p", { class: "section-sub" }, (key === "claude" ? "All models" : key) + " on hold until ", resetTime(until))),

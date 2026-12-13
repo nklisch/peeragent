@@ -222,7 +222,9 @@ func (g *gateway) attempt(r *http.Request, name string, m *message) (*http.Respo
 			if errors.Is(err, signIn) {
 				return nil, observation{status: 401}
 			}
-			return nil, observation{status: 503, after: interval}
+			// Local contention, lock timeouts, move fences, or local CLI errors
+			// must never record a provider cooldown on a working account.
+			return nil, observation{status: 503, skip: true}
 		}
 		resp, err := g.send(r, access, body)
 		o := observation{status: 502}
