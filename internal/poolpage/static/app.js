@@ -922,12 +922,14 @@ function elapsed(start) {
   return ms < 60000 ? Math.floor(ms / 1000) + "s" : span(ms);
 }
 
-function runningJobs(jobs, expanded) {
+function runningJobs(jobs, expanded, heading) {
   if (!jobs?.length) return null;
   const rows = [...jobs].sort((a, b) => time(b.started_at) - time(a.started_at)).map(j => {
     const start = time(j.started_at);
+    const name = shortModel(j.model || "") || groupName(j.group) || "Default";
+    const maker = snapshot?.families[name.toLowerCase()] || (j.group === "non-google" ? "claude" : j.group);
     const row = el("li", { title: j.job_id },
-      el("strong", {}, shortModel(j.model || "") || groupName(j.group) || "Default"),
+      el("strong", {class: maker}, name),
       el("span", { title: j.cwd }, workName(j.cwd)),
       el("span", { class: "elapsed" }, start ? live(start, elapsed) : "—"));
     row._key = j.job_id;
@@ -943,7 +945,7 @@ function runningJobs(jobs, expanded) {
       setText(button, label(open));
     },
   }, label(expanded)) : null;
-  return el("section", { class: "jobs" }, el("h3", {}, "Running jobs"), toggle, el("ul", {}, rows));
+  return el("section", { class: "jobs" }, heading || el("h3", {}, "Running jobs"), toggle, el("ul", {}, rows));
 }
 
 function renderCards(container, poolView, provider, order = poolView.orders?.[0]) {
@@ -1304,6 +1306,4 @@ $("family").onchange = render;
 const initial = $("initial").content.textContent;
 if (initial) present(JSON.parse(initial));
 setInterval(() => { if (!pageHidden()) tick(); }, 1000);
-$("exceptions").checked = new URLSearchParams(location.search).get("exceptions") === "1";
-$("exceptions").onchange = () => { if (snapshot) renderRecord(); };
 startCenter();

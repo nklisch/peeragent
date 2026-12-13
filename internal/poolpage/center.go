@@ -8,10 +8,12 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/nklisch/peeragent/internal/executil"
 )
 
 type Center struct {
@@ -60,6 +62,17 @@ func (s *Server) frameOrigin(r *http.Request) string {
 	return ""
 }
 
+// Bound memory if a misconfigured launcher prints a log instead of a daily record.
+type recordOutput []byte
+
+func (out *recordOutput) Write(p []byte) (int, error) {
+	if len(*out)+len(p) > 4<<20 {
+		return 0, errors.New("model-pick record exceeds 4 MiB")
+	}
+	*out = append(*out, p...)
+	return len(p), nil
+}
+
 func (s *Server) assignments(w http.ResponseWriter, r *http.Request) {
 	if !s.fromPage(r) {
 		http.Error(w, "Open the accounts page", http.StatusForbidden)
@@ -68,7 +81,14 @@ func (s *Server) assignments(w http.ResponseWriter, r *http.Request) {
 	// Only the installed tool selects fields from its log. No request data reaches the command.
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	data, err := exec.CommandContext(ctx, s.opts.Center.ModelPick, "record").Output()
+	var data recordOutput
+	cmd, err := executil.CommandContext(ctx, s.opts.Center.ModelPick, []string{"record"})
+	if err == nil {
+		// A launcher can leave stdout open in a descendant after exiting.
+		cmd.WaitDelay = 2 * time.Second
+		cmd.Stdout = &data
+		err = cmd.Run()
+	}
 	if err != nil || !json.Valid(data) {
 		http.Error(w, "Cannot read model-pick record", http.StatusServiceUnavailable)
 		return

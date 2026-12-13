@@ -592,3 +592,49 @@ func TestOnlyConfiguredCenterCanFrameAccounts(t *testing.T) {
 	check(embedded+"0", "'none'")
 	check("/?cc_frame=*&cc_origin="+origin, "'none'")
 }
+
+func TestAssignmentRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pick")
+	if runtime.GOOS == "windows" {
+		path += ".cmd"
+	}
+	request := func(program string, token bool, origin string, want int) {
+		t.Helper()
+		server, err := New(Options{Center: Center{ModelPick: program}}, testPort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("GET", "http://127.0.0.1:4319/api/assignments", nil)
+		if token {
+			req.Header.Set(csrfHeader, server.csrf)
+		}
+		req.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		if w.Code != want || (want == 200 && strings.TrimSpace(w.Body.String()) != "{}") {
+			t.Fatalf("got %d, want %d", w.Code, want)
+		}
+	}
+	script := func(body string) {
+		t.Helper()
+		prefix := "#!/bin/sh\n"
+		if runtime.GOOS == "windows" {
+			prefix = "@echo off\r\n"
+		}
+		if err := os.WriteFile(path, []byte(prefix+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request("", true, "", 404)
+	request(path, false, "", 403)
+	request(path, true, "https://example.org", 403)
+	script("echo bad")
+	request(path, true, "", 503)
+	script("echo {}")
+	request(path, true, "http://127.0.0.1:4319", 200)
+	if runtime.GOOS != "windows" {
+		// Even a successful wrapper must fail the read if a descendant holds its output open.
+		script("sleep 4 & echo {}")
+		request(path, true, "", 503)
+	}
+}
