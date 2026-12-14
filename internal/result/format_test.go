@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/nklisch/peeragent/internal/executil"
 )
 
 func TestFormatJSON(t *testing.T) {
@@ -53,6 +55,25 @@ func TestTextResultIncludesMessagePointer(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q: %s", want, text)
 		}
+	}
+}
+
+func TestTextResultIncludesTokenUsageWhenPresent(t *testing.T) {
+	text := FormatText(Result{
+		Status: StatusSuccess,
+		Metadata: Metadata{
+			Agent: "claude",
+			Usage: &executil.TokenUsage{
+				InputTokens:              220,
+				CacheCreationInputTokens: 450265,
+				CacheReadInputTokens:     31484285,
+				OutputTokens:             163941,
+			},
+		},
+	})
+	want := "- usage: input=220 cache_creation=450265 cache_read=31484285 output=163941"
+	if !strings.Contains(text, want) {
+		t.Fatalf("missing %q:\n%s", want, text)
 	}
 }
 

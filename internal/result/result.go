@@ -93,7 +93,8 @@ type Metadata struct {
 	JobID         string     `json:"job_id,omitempty"`
 	LogPath       string     `json:"log_path,omitempty"`
 	// AgentLogPath is the target's own log of the attempt that produced this
-	// result (Antigravity's ACP server log), kept in the job folder.
+	// result (Antigravity's ACP server log or Claude's raw JSON result), kept
+	// in the job folder.
 	AgentLogPath string `json:"agent_log_path,omitempty"`
 	// UsageScope is set on a stop the Antigravity account pool decided:
 	// "pool" when no account in it has room for the model, "account" for a
@@ -106,6 +107,9 @@ type Metadata struct {
 	// --resume goes; empty for agy's own sign-in.
 	SessionAccount string                    `json:"session_account,omitempty"`
 	Attempts       []executil.AccountAttempt `json:"attempts,omitempty"`
+	// Usage is the token usage reported by the target for this attempt, when
+	// its result envelope carries one.
+	Usage *executil.TokenUsage `json:"usage,omitempty"`
 }
 
 // ExitUnread is the exit code of --wait and --wait-any when the job they

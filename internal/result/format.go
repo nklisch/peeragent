@@ -171,6 +171,14 @@ func FormatText(res Result) string {
 	if res.Metadata.LogPath != "" {
 		fmt.Fprintf(&b, "- log_path: %s\n", res.Metadata.LogPath)
 	}
+	if res.Metadata.Usage != nil {
+		fmt.Fprintf(&b, "- usage: input=%d cache_creation=%d cache_read=%d output=%d\n",
+			res.Metadata.Usage.InputTokens,
+			res.Metadata.Usage.CacheCreationInputTokens,
+			res.Metadata.Usage.CacheReadInputTokens,
+			res.Metadata.Usage.OutputTokens,
+		)
+	}
 	fmt.Fprintf(&b, "- exit_code: %d\n", res.Metadata.ExitCode)
 
 	return strings.TrimRight(b.String(), "\n")

@@ -293,6 +293,11 @@ stop the pool decided, `metadata.usage_scope` (`pool` or `account`), with the
 pool's own words in `summary`. A running job's `--status` shows the account it
 is on. `usage_resets_at` is rounded up to the second.
 
+A finished Claude job whose JSON result includes token usage carries it in
+`metadata.usage` (`input_tokens`, `cache_creation_input_tokens`,
+`cache_read_input_tokens`, and `output_tokens`), and keeps Claude's raw JSON
+result in the job folder at `metadata.agent_log_path` (`claude-<n>.log`).
+
 When available, `metadata.agent_session` contains the target-agent session id
 that can be passed back with `--resume`. Every CLI launch, including blocking
 and resumed calls, carries top-level `job_id` and matching `metadata.job_id`, and persists tracked job state.
@@ -760,7 +765,8 @@ latest completed `agent_message` as the visible stdout detail instead of joining
 intermediate assistant messages. Hosts that need more context can resume with
 `metadata.agent_session` or inspect the raw target stdout/stderr stored at
 `metadata.log_path` when that field is present (for Gemini, the ACP transcript
-agy wrote), and Gemini's own log at `metadata.agent_log_path`. Lines beginning with the Codex
+agy wrote), and the target's own attempt log at `metadata.agent_log_path`
+(Antigravity's ACP server log for Gemini; Claude's raw JSON result for Claude). Lines beginning with the Codex
 diagnostic prefix “Orphan custom tool call:” are filtered from the visible stderr
 summary, while raw logs retain them. Other diagnostics mentioning that phrase
 remain visible.

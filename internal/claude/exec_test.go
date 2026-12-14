@@ -2,9 +2,13 @@ package claude
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
+	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/testsupport"
 )
 
@@ -141,5 +145,95 @@ func TestTurnStartedRequiresPrintEnvelope(t *testing.T) {
 		if res.TurnStarted != test.started {
 			t.Fatalf("output %q started %t", test.output, res.TurnStarted)
 		}
+	}
+}
+
+const recordedClaudeJSONResult = `{"type":"result","subtype":"success","is_error":false,"duration_ms":2412,"duration_api_ms":1980,"num_turns":1,"result":"OK","session_id":"a514d69f-bdad-460f-84ac-e825d2a270da","total_cost_usd":0.0142,"usage":{"input_tokens":220,"cache_creation_input_tokens":450265,"cache_read_input_tokens":31484285,"output_tokens":163941,"output_tokens_details":{"thinking_tokens":90796},"service_tier":"standard"},"modelUsage":{"claude-fable-5-2":{"inputTokens":220,"outputTokens":163941,"cacheReadInputTokens":31484285,"cacheCreationInputTokens":450265,"costUSD":0.0142}}}`
+
+func TestExecWithRunnerPreservesUsageAndWritesAgentLog(t *testing.T) {
+	stubLookPath(t)
+	jobDir := t.TempDir()
+	ctx := executil.WithJobContext(context.Background(), "20261214T000000Z-12345678", jobDir)
+	run := &testsupport.RecordingRunner{
+		Result: Result{ExitCode: 0, Stdout: recordedClaudeJSONResult},
+	}
+
+	got, err := ExecWithRunner(ctx, run, Options{CWD: "/repo", Prompt: "Reply OK", Model: "fable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AgentSession != "a514d69f-bdad-460f-84ac-e825d2a270da" {
+		t.Fatalf("AgentSession = %q", got.AgentSession)
+	}
+	if got.Stdout != "OK" || got.FinalMessage != "OK" {
+		t.Fatalf("Stdout=%q FinalMessage=%q, want OK", got.Stdout, got.FinalMessage)
+	}
+	wantUsage := &executil.TokenUsage{
+		InputTokens:              220,
+		CacheCreationInputTokens: 450265,
+		CacheReadInputTokens:     31484285,
+		OutputTokens:             163941,
+	}
+	if !reflect.DeepEqual(got.Usage, wantUsage) {
+		t.Fatalf("Usage = %#v, want %#v", got.Usage, wantUsage)
+	}
+	if got.RawStdout != recordedClaudeJSONResult {
+		t.Fatalf("RawStdout = %q, want recorded envelope", got.RawStdout)
+	}
+	wantLog := filepath.Join(jobDir, "claude-1.log")
+	if got.AgentLogPath != wantLog {
+		t.Fatalf("AgentLogPath = %q, want %q", got.AgentLogPath, wantLog)
+	}
+	data, err := os.ReadFile(got.AgentLogPath)
+	if err != nil {
+		t.Fatalf("read agent log: %v", err)
+	}
+	var logged struct {
+		SessionID string               `json:"session_id"`
+		Usage     *executil.TokenUsage `json:"usage"`
+	}
+	if err := json.Unmarshal(data, &logged); err != nil {
+		t.Fatalf("decode agent log JSON: %v\n%s", err, data)
+	}
+	if logged.SessionID != "a514d69f-bdad-460f-84ac-e825d2a270da" || !reflect.DeepEqual(logged.Usage, wantUsage) {
+		t.Fatalf("logged = %#v, want usage %#v", logged, wantUsage)
+	}
+}
+
+func TestExecWithRunnerSkipsAgentLogWhenJobDirMissing(t *testing.T) {
+	stubLookPath(t)
+	missingDir := filepath.Join(t.TempDir(), "removed-job")
+	ctx := executil.WithJobContext(context.Background(), "20261214T000000Z-12345678", missingDir)
+	run := &testsupport.RecordingRunner{
+		Result: Result{ExitCode: 0, Stdout: recordedClaudeJSONResult},
+	}
+
+	got, err := ExecWithRunner(ctx, run, Options{CWD: "/repo", Prompt: "Reply OK"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AgentLogPath != "" {
+		t.Fatalf("AgentLogPath = %q, want empty when job dir is missing", got.AgentLogPath)
+	}
+	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
+		t.Fatalf("missing job dir should not be recreated: %v", err)
+	}
+	if got.Usage == nil || got.Usage.OutputTokens != 163941 {
+		t.Fatalf("Usage = %#v, want preserved usage even without job dir", got.Usage)
+	}
+}
+
+func TestExecWithRunnerLeavesUsageNilWhenAbsent(t *testing.T) {
+	stubLookPath(t)
+	run := &testsupport.RecordingRunner{
+		Result: Result{ExitCode: 0, Stdout: `{"result":"done","session_id":"session-1"}`},
+	}
+
+	got, err := ExecWithRunner(context.Background(), run, Options{CWD: "/repo", Prompt: "do work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Usage != nil {
+		t.Fatalf("Usage = %#v, want nil", got.Usage)
 	}
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.24.10
+
+- Finished Claude jobs now preserve Claude Code's token usage (`input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`) in `metadata.usage` and write Claude's raw JSON result to the job folder at `metadata.agent_log_path`.
+
 ## v0.24.9
 
 - Fixed first-read Codex nil-state crash after sign-in adoption, preserved spent-account routing across canceled or rate-limited reads, and stopped rate-limit messages containing `401` from signing out valid Codex accounts.

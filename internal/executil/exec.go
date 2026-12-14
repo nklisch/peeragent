@@ -48,6 +48,17 @@ type Result struct {
 	// UsageScope is set on a stop the account pool decided: "pool" when no
 	// account in the pool has room, "account" for a job pinned to one.
 	UsageScope string
+	// Usage is the token usage reported by the target for this attempt, when
+	// the target's result envelope includes it.
+	Usage *TokenUsage
+}
+
+// TokenUsage is the token count a target reported for an attempt.
+type TokenUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
 }
 
 type Runner interface {

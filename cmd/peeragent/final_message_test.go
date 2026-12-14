@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/result"
 )
 
@@ -18,7 +19,21 @@ var fakeHandback = "Handback — done.\n\n" + strings.Repeat("Every line of the 
 
 // A copy of the test executable acts as Claude Code's print mode.
 func fakeClaudeMain() {
-	data, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "result": fakeHandback, "session_id": "claude-session"})
+	payload := map[string]any{
+		"type":       "result",
+		"subtype":    "success",
+		"result":     fakeHandback,
+		"session_id": "claude-session",
+	}
+	if os.Getenv("PEERAGENT_FAKE_CLAUDE_USAGE") == "1" {
+		payload["usage"] = map[string]any{
+			"input_tokens":                220,
+			"cache_creation_input_tokens": 450265,
+			"cache_read_input_tokens":     31484285,
+			"output_tokens":               163941,
+		}
+	}
+	data, _ := json.Marshal(payload)
 	fmt.Println(string(data))
 }
 
@@ -77,6 +92,51 @@ func TestFinishedClaudeJobReportsFinalMessage(t *testing.T) {
 		// Summary and details keep their established shapes.
 		if res.Details != "stdout:\n"+fakeHandback || len([]rune(res.Summary)) != 600 || !strings.HasSuffix(res.Summary, "…") {
 			t.Fatalf("%s: summary %q details %q", control, res.Summary, res.Details)
+		}
+	}
+}
+
+func TestFinishedClaudeJobReportsUsageAndAgentLog(t *testing.T) {
+	cwd, _ := fakeCodexEnvironment(t)
+	installFakeClaude(t, cwd)
+	t.Setenv("PEERAGENT_FAKE_CLAUDE_USAGE", "1")
+	launched := cliResult(t, cwd, "--async", "--agent", "claude", "--model", "fable", "work")
+	id := launched.Metadata.JobID
+	wantUsage := executil.TokenUsage{
+		InputTokens:              220,
+		CacheCreationInputTokens: 450265,
+		CacheReadInputTokens:     31484285,
+		OutputTokens:             163941,
+	}
+	for _, control := range []string{"--wait", "--result"} {
+		res := cliResult(t, cwd, control, id)
+		if res.Status != result.StatusSuccess || finalMessage(res) != fakeHandback {
+			t.Fatalf("%s: status=%s final_message=%q", control, res.Status, finalMessage(res))
+		}
+		if res.Metadata.Usage == nil || *res.Metadata.Usage != wantUsage {
+			t.Fatalf("%s: usage = %#v, want %#v", control, res.Metadata.Usage, wantUsage)
+		}
+		if res.Metadata.LogPath == "" {
+			t.Fatalf("%s: missing metadata.log_path", control)
+		}
+		if _, err := os.Stat(res.Metadata.LogPath); err != nil {
+			t.Fatalf("%s: stat log_path %q: %v", control, res.Metadata.LogPath, err)
+		}
+		if res.Metadata.AgentLogPath == "" || filepath.Base(res.Metadata.AgentLogPath) != "claude-1.log" {
+			t.Fatalf("%s: agent_log_path = %q, want .../claude-1.log", control, res.Metadata.AgentLogPath)
+		}
+		raw, err := os.ReadFile(res.Metadata.AgentLogPath)
+		if err != nil {
+			t.Fatalf("%s: read agent_log_path: %v", control, err)
+		}
+		var logged struct {
+			Usage *executil.TokenUsage `json:"usage"`
+		}
+		if err := json.Unmarshal(raw, &logged); err != nil {
+			t.Fatalf("%s: decode agent log JSON: %v\n%s", control, err, raw)
+		}
+		if logged.Usage == nil || *logged.Usage != wantUsage {
+			t.Fatalf("%s: agent log usage = %#v, want %#v", control, logged.Usage, wantUsage)
 		}
 	}
 }
