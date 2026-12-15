@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.25.0
+
+- Added a private Claude subscription renewal calendar stored in `renewals.json` beside the Claude pool store, managed with `peeragent claude-pool renewal set|list|remove` (or by hand-editing the file).
+- Claude account cards on the local pool page (and the embedded Command Center Agents section) now display each subscription's next renewal or end date with a local calendar-day countdown apart from quota, highlight dates due within a week, project past monthly/annual anchors forward as **Estimated** (clamping short months without losing the anchor day), show **Check billing** for passed `ends` or `unknown`-cadence dates, offer a **Soonest renewal first** sort, and surface file errors cleanly without affecting quota or routing.
+
 ## v0.24.10
 
 - Finished Claude jobs now preserve Claude Code's token usage (`input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`) in `metadata.usage` and write Claude's raw JSON result to the job folder at `metadata.agent_log_path`.

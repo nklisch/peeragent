@@ -85,3 +85,123 @@ func TestClaudeOverviewAndDetails(t *testing.T) {
 		t.Fatal(v.Routes)
 	}
 }
+
+func TestClaudeRenewalsPagePrivacyAndErrors(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(dir, "jobs"))
+	claudeRoot := filepath.Join(dir, "claude")
+	t.Setenv("PEERAGENT_CLAUDE_POOL_DIR", claudeRoot)
+	store, err := claudepool.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, time.December, 15, 11, 0, 0, 0, time.Local)
+	if err := store.Update(now.UTC(), func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		st.Accounts = map[string]accountpool.AccountState{"slot-a": {QuotaProbedAt: now.UTC()}}
+		cfg.Accounts = []accountpool.Account{
+			{Name: "slot-a", Enabled: true, Automatic: true},
+			{Name: "slot-b", Enabled: true, Automatic: true},
+			{Name: "slot-c", Enabled: true, Automatic: true},
+			{Name: "slot-d", Enabled: true, Automatic: true},
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	windows := []accountpool.Window{{ID: "weekly", Window: "weekly", Fraction: .6, ResetAt: now.UTC().Add(time.Hour)}}
+	if err := store.KeepReadings("slot-a", accountpool.Readings{Groups: map[string]accountpool.GroupQuota{"claude": {Windows: windows}}}, "probe", now.UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := New(Options{
+		Store:       agypool.Store{Root: filepath.Join(dir, "agy")},
+		ClaudeStore: &store,
+		Now:         func() time.Time { return now },
+	}, 4319)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing renewals.json: page and routing stay clean with no error.
+	if err := srv.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	code, authBody := srv.testDo(t, "GET", "/api/pool", "")
+	if code != 200 || strings.Contains(authBody, "claude_renewals") {
+		t.Fatalf("missing file: %d %s", code, authBody)
+	}
+
+	// Populate confirmed, estimated (rolled forward), and check-billing entries; leave slot-d empty.
+	for label, entry := range map[string]claudepool.RenewalEntry{
+		"slot-a": {Date: "2027-01-31", Event: claudepool.RenewalEventRenews, Cadence: claudepool.RenewalCadenceMonthly, Checked: "2026-12-15"},
+		"slot-b": {Date: "2026-11-30", Event: claudepool.RenewalEventRenews, Cadence: claudepool.RenewalCadenceMonthly, Checked: "2026-11-01"},
+		"slot-c": {Date: "2026-12-10", Event: claudepool.RenewalEventEnds, Cadence: claudepool.RenewalCadenceMonthly, Checked: "2026-11-15"},
+	} {
+		if _, err := store.SetRenewal(label, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := srv.refresh(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Initial page HTML and authenticated /api/pool include evaluated renewals.
+	code, pageBody := srv.testDo(t, "GET", "/", "")
+	if code != 200 || !strings.Contains(pageBody, `"claude_renewals"`) || !strings.Contains(pageBody, `"days_until":47`) || !strings.Contains(pageBody, `"estimated":true`) || !strings.Contains(pageBody, `"check_billing":true`) {
+		t.Fatalf("page missing renewals: %d", code)
+	}
+	code, authBody = srv.testDo(t, "GET", "/api/pool", "")
+	if code != 200 || !strings.Contains(authBody, `"claude_renewals"`) {
+		t.Fatalf("authenticated /api/pool missing renewals: %d %s", code, authBody)
+	}
+	var pagePayload struct {
+		ClaudeRenewals map[string]claudepool.RenewalView `json:"claude_renewals"`
+	}
+	if err := json.Unmarshal([]byte(authBody), &pagePayload); err != nil {
+		t.Fatal(err)
+	}
+	if r := pagePayload.ClaudeRenewals["slot-a"]; r.DaysUntil != 47 || r.Estimated || r.CheckBilling {
+		t.Fatalf("slot-a: %+v", r)
+	}
+	if r := pagePayload.ClaudeRenewals["slot-b"]; r.NextDate != "2026-12-30" || r.DaysUntil != 15 || !r.Estimated {
+		t.Fatalf("slot-b: %+v", r)
+	}
+	if r := pagePayload.ClaudeRenewals["slot-c"]; r.NextDate != "2026-12-10" || !r.CheckBilling {
+		t.Fatalf("slot-c: %+v", r)
+	}
+	if _, ok := pagePayload.ClaudeRenewals["slot-d"]; ok {
+		t.Fatal("slot-d should have no renewal entry")
+	}
+
+	// Unauthenticated /api/pool, /t3/quota.json, /api/detail, and /center.js never expose renewals.
+	p := &page{t: t, server: srv}
+	for _, path := range []string{"/api/pool", "/t3/quota.json", "/api/detail/claude/slot-a", "/center.js"} {
+		code, body := p.do("GET", path, "", false)
+		if code != 200 {
+			t.Fatalf("GET %s: %d", path, code)
+		}
+		if strings.Contains(body, "claude_renewals") || strings.Contains(body, "2027-01-31") || strings.Contains(body, "check_billing") {
+			t.Fatalf("GET %s leaked renewal data: %s", path, body)
+		}
+	}
+
+	// Invalid renewals.json keeps pool page, quota, and routing working while reporting the file error to the page only.
+	if err := os.WriteFile(store.RenewalsPath(), []byte(`{"slot-a": {"date": "2027-02-30", "event": "renews"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.refresh(); err != nil {
+		t.Fatalf("refresh should succeed on invalid renewals.json: %v", err)
+	}
+	code, authBody = srv.testDo(t, "GET", "/api/pool", "")
+	if code != 200 || !strings.Contains(authBody, `"claude_renewals_error"`) || !strings.Contains(authBody, "expected YYYY-MM-DD") || strings.Contains(authBody, claudeRoot) {
+		t.Fatalf("invalid renewals auth response: %d %s", code, authBody)
+	}
+	if !strings.Contains(authBody, `"routes":{"claude":"slot-a"`) {
+		t.Fatalf("routing broken on invalid renewals.json: %s", authBody)
+	}
+	_, unauthBody := p.do("GET", "/api/pool", "", false)
+	if strings.Contains(unauthBody, "claude_renewals_error") {
+		t.Fatalf("unauthenticated /api/pool leaked renewals error: %s", unauthBody)
+	}
+}

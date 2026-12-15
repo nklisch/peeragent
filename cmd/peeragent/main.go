@@ -79,6 +79,7 @@ Usage:
                                   Codex accounts Codex jobs rotate across
                                   (peeragent codex-pool for its usage).
   claude-pool status [--json]     Show Claude usage and model routes.
+  claude-pool renewal ...         Manage private Claude subscription renewal dates.
   claude-pool --help              Manage the optional local Claude gateway.
 
 Flags:

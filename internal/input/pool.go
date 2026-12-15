@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
 )
@@ -32,6 +33,12 @@ type PoolRequest struct {
 	Port   int
 	Open   bool
 	DryRun bool
+	// RenewalAction, RenewalDate, RenewalEvent, and RenewalCadence belong to
+	// `peeragent claude-pool renewal set|list|remove`.
+	RenewalAction  string
+	RenewalDate    string
+	RenewalEvent   string
+	RenewalCadence string
 }
 
 // DefaultPagePort is the page's loopback port.
@@ -64,6 +71,9 @@ const CodexPoolUsage = `Usage (codex-pool alone shows the status and the account
 
 const ClaudePoolUsage = `Usage:
   peeragent claude-pool status [--json]
+  peeragent claude-pool renewal list [--json]
+  peeragent claude-pool renewal set LABEL YYYY-MM-DD --renews|--ends [--monthly|--annual|--unknown]
+  peeragent claude-pool renewal remove LABEL
   peeragent claude-pool install-service [--dry-run]
   peeragent claude-pool import
   peeragent claude-pool check
@@ -89,6 +99,9 @@ func parsePool(provider string, args []string) (Request, error) {
 		pool.Command = "help"
 		return Request{Pool: pool}, nil
 	}
+	if provider == "claude" && pool.Command == "renewal" {
+		return parseClaudeRenewal(pool, args[1:])
+	}
 	var positionals []string
 	allowed := map[string][]string{
 		"add":             {"--priority", "--manual", "--no-browser"},
@@ -109,7 +122,7 @@ func parsePool(provider string, args []string) (Request, error) {
 		allowed["login"] = append(allowed["login"], "--device-auth")
 	}
 	if provider == "claude" {
-		allowed = map[string][]string{"status": {"--json", "--text"}, "import": {}, "check": {}, "serve": {}, "install-service": {"--dry-run"}, "rollback": {}}
+		allowed = map[string][]string{"status": {"--json", "--text"}, "renewal": {}, "import": {}, "check": {}, "serve": {}, "install-service": {"--dry-run"}, "rollback": {}}
 	}
 	options, known := allowed[pool.Command]
 	if !known {
@@ -201,4 +214,121 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func parseClaudeRenewal(pool *PoolRequest, args []string) (Request, error) {
+	if len(args) == 0 {
+		pool.RenewalAction = "list"
+		return Request{Pool: pool}, nil
+	}
+	action := args[0]
+	if action == "help" {
+		pool.Command = "help"
+		return Request{Pool: pool}, nil
+	}
+	pool.RenewalAction = action
+	var positionals []string
+	var eventCount, cadenceCount int
+	switch action {
+	case "list":
+		for _, arg := range args[1:] {
+			switch arg {
+			case "--json":
+				pool.JSON = true
+			case "--text":
+				pool.JSON = false
+			default:
+				if strings.HasPrefix(arg, "-") {
+					return Request{}, fmt.Errorf("claude-pool renewal list does not take %s\n%s", arg, ClaudePoolUsage)
+				}
+				positionals = append(positionals, arg)
+			}
+		}
+		if len(positionals) != 0 {
+			return Request{}, fmt.Errorf("claude-pool renewal list takes 0 arguments\n%s", ClaudePoolUsage)
+		}
+		return Request{Pool: pool, JSON: pool.JSON}, nil
+	case "set":
+		for _, arg := range args[1:] {
+			switch arg {
+			case "--renews":
+				pool.RenewalEvent = "renews"
+				eventCount++
+			case "--ends":
+				pool.RenewalEvent = "ends"
+				eventCount++
+			case "--monthly":
+				pool.RenewalCadence = "monthly"
+				cadenceCount++
+			case "--annual":
+				pool.RenewalCadence = "annual"
+				cadenceCount++
+			case "--unknown":
+				pool.RenewalCadence = "unknown"
+				cadenceCount++
+			default:
+				if strings.HasPrefix(arg, "-") {
+					return Request{}, fmt.Errorf("claude-pool renewal set does not take %s\n%s", arg, ClaudePoolUsage)
+				}
+				positionals = append(positionals, arg)
+			}
+		}
+		if len(positionals) != 2 {
+			return Request{}, fmt.Errorf("claude-pool renewal set takes LABEL and YYYY-MM-DD\n%s", ClaudePoolUsage)
+		}
+		pool.Name = positionals[0]
+		if !validAccountName(pool.Name) || strings.Contains(pool.Name, "@") {
+			return Request{}, fmt.Errorf("account label %q: choose a short label without an email address", pool.Name)
+		}
+		pool.RenewalDate = positionals[1]
+		if !validCalendarDate(pool.RenewalDate) {
+			return Request{}, fmt.Errorf("invalid date %q: expected YYYY-MM-DD\n%s", pool.RenewalDate, ClaudePoolUsage)
+		}
+		if eventCount == 0 {
+			return Request{}, fmt.Errorf("claude-pool renewal set requires --renews or --ends\n%s", ClaudePoolUsage)
+		}
+		if eventCount > 1 {
+			return Request{}, fmt.Errorf("choose either --renews or --ends, not both\n%s", ClaudePoolUsage)
+		}
+		if cadenceCount > 1 {
+			return Request{}, fmt.Errorf("choose at most one of --monthly, --annual, or --unknown\n%s", ClaudePoolUsage)
+		}
+		if pool.RenewalCadence == "" {
+			pool.RenewalCadence = "unknown"
+		}
+		return Request{Pool: pool}, nil
+	case "remove":
+		for _, arg := range args[1:] {
+			if strings.HasPrefix(arg, "-") {
+				return Request{}, fmt.Errorf("claude-pool renewal remove does not take %s\n%s", arg, ClaudePoolUsage)
+			}
+			positionals = append(positionals, arg)
+		}
+		if len(positionals) != 1 {
+			return Request{}, fmt.Errorf("claude-pool renewal remove takes LABEL\n%s", ClaudePoolUsage)
+		}
+		pool.Name = positionals[0]
+		if !validAccountName(pool.Name) || strings.Contains(pool.Name, "@") {
+			return Request{}, fmt.Errorf("account label %q: choose a short label without an email address", pool.Name)
+		}
+		return Request{Pool: pool}, nil
+	default:
+		return Request{}, fmt.Errorf("unknown claude-pool renewal command %q\n%s", action, ClaudePoolUsage)
+	}
+}
+
+func validCalendarDate(raw string) bool {
+	if len(raw) != 10 || raw[4] != '-' || raw[7] != '-' {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	parsed, err := time.Parse("2006-01-02", raw)
+	return err == nil && parsed.Format("2006-01-02") == raw
 }

@@ -51,11 +51,13 @@
       <span class="sp"></span>
       <button id="add-claude" type="button" aria-label="Add Claude account">+ Add</button>
     </div>
+    <div id="claude-renewals-error" class="note bad" role="alert" hidden></div>
     <div class="route-picker">
       <label>Spend order <select id="family">
         <option value="claude">General</option><option value="opus">Opus</option>
         <option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="fable">Fable</option>
       </select></label>
+      <label class="renewal-sort" hidden><input type="checkbox" id="claude-renewal-order"> Soonest renewal first</label>
       <span id="claude-routes" class="section-sub"></span>
     </div>
     <section id="claude-cards" class="cards" aria-label="Claude accounts"></section>

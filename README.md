@@ -449,6 +449,26 @@ See the [Claude cutover and rollback instructions](docs/CLAUDE_POOL.md)
 before using `peeragent claude-pool import`. It moves refreshable logins
 out of the stopped local claude-unlimited store.
 
+Track Claude subscription renewal and end dates in a private `renewals.json`
+file beside the Claude pool store (never overwritten by pool updates and never
+included in job results, logs, feeds or cross-frame messages):
+
+```sh
+peeragent claude-pool renewal set slot-a 2027-01-31 --renews --monthly
+peeragent claude-pool renewal set slot-b 2027-02-15 --ends
+peeragent claude-pool renewal list [--json]
+peeragent claude-pool renewal remove slot-a
+```
+
+Each Claude card on the accounts page shows its next event and local
+calendar-day countdown apart from quota (for example, `Renews Jan 31 · 47 days`),
+highlights dates due within a week, and offers a **Soonest renewal first**
+toggle. Past monthly or annual renewals project forward from the original anchor
+day (clamping short months without losing the day) and are marked **Estimated**
+until updated; past `ends` entries and `unknown` cadences show **Check billing**.
+A missing or invalid `renewals.json` leaves the pool page, quota and routing
+working, and the page reports what is wrong with the file.
+
 ### Several Codex accounts
 
 Codex jobs can rotate across several OpenAI accounts using the same pool

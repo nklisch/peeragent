@@ -272,8 +272,21 @@ function render() {
   if (view.claude) {
     const { gateway, routes, served } = view.claude;
     setText($("claude-mode"), gateway ? "Gateway on · next automatic turn" : "Gateway off · routing preview");
+    const renewalErr = view.claude_renewals_error || "";
+    const errBox = $("claude-renewals-error");
+    errBox.hidden = !renewalErr;
+    if (renewalErr) {
+      const msg = renewalErr.endsWith(".") ? renewalErr : renewalErr + ".";
+      setText(errBox, "Renewal calendar error: " + msg + " Quota and routing still work.");
+    }
+    const renewals = view.claude_renewals || {};
+    const hasRenewals = Object.keys(renewals).length > 0;
+    const sortToggle = $("claude-renewal-order");
+    sortToggle.closest(".renewal-sort").hidden = !hasRenewals;
+    if (!hasRenewals && sortToggle.checked) sortToggle.checked = false;
     const family = $("family").value;
-    const order = view.claude.orders?.find(o => o.group === family);
+    const familyOrder = view.claude.orders?.find(o => o.group === family);
+    const order = sortToggle.checked ? claudeRenewalOrder(view.claude, familyOrder, renewals) : familyOrder;
     const last = served?.[family];
     setText($("claude-routes"), gateway && last && last !== routes[family]
       ? "last served by " + displayName("claude", last) : "");
@@ -685,22 +698,121 @@ function overview(pool, provider, a) {
   } else if (a.reset_options?.available_resets || a.banked_resets) extra = "Reset available";
   else if (a.running?.length) extra = a.running.length + " running";
   const reset = tight && (WINDOW_NAMES[tight.window] || tight.window);
+  const renewal = provider === "claude" ? (view.claude_renewals?.[a.name] || null) : null;
   return el("summary", { class: "overview" },
     el("span", { class: "identity" },
-      place ? el("span", { class: "rank", "aria-label": "Place " + place.rank }, place.rank) : null,
+      place && !a.hideRank ? el("span", { class: "rank", "aria-label": "Place " + place.rank }, place.rank) : null,
       el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null,
       place ? el("small", { class: "why" }, place.reason, place.at ? " " + at(time(place.at)) : "") : null,
       readLine(provider, a)),
     el("span", { class: "pill " + tone }, word),
     el("span", { class: "balance" }, modelStrip(provider, windows, a)),
     el("span", { class: "extra" }, provider === "codex" && (a.reset_options?.available_resets || a.scheduled_resets) ? resetOffer(a) : extra),
-    el("span", { class: "reset" }, tight?.reset_at ? [reset + " resets ", resetTime(tight.reset_at)] : "No reset reported"));
+    el("span", { class: "reset" }, tight?.reset_at ? [reset + " resets ", resetTime(tight.reset_at)] : "No reset reported"),
+    provider === "claude" ? claudeRenewalLine(renewal) : null);
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const CADENCE_LABELS = { monthly: "Monthly", annual: "Annual", unknown: "Cadence unknown" };
+
+function formatCalendarDate(iso, daysUntil = 0) {
+  const [y, m, d] = String(iso || "").split("-").map(Number);
+  if (!y || !m || !d) return iso || "";
+  const base = (MONTHS[m - 1] || "") + " " + d;
+  return Math.abs(daysUntil) >= 330 ? base + ", " + y : base;
+}
+
+function formatCalendarDays(days) {
+  if (days === 0) return "today";
+  if (days === 1) return "tomorrow";
+  if (days > 1) return days + " days";
+  if (days === -1) return "yesterday";
+  return Math.abs(days) + " days ago";
+}
+
+function renewalSummaryText(renewal) {
+  const dateText = formatCalendarDate(renewal.next_date, renewal.days_until);
+  if (renewal.check_billing) {
+    const verb = renewal.event === "ends" ? "Ended" : "Was";
+    return verb + " " + dateText + " · " + formatCalendarDays(renewal.days_until);
+  }
+  const verb = renewal.event === "ends" ? "Ends" : "Renews";
+  return verb + " " + dateText + " · " + formatCalendarDays(renewal.days_until);
+}
+
+function claudeRenewalLine(renewal) {
+  if (!renewal) {
+    return el("span", { class: "renewal-line renewal-empty" },
+      el("span", { class: "renewal-label" }, "Subscription"),
+      el("span", { class: "renewal-text" }, "No renewal date"));
+  }
+  if (renewal.check_billing) {
+    return el("span", { class: "renewal-line renewal-check" },
+      el("span", { class: "renewal-label" }, "Subscription"),
+      el("span", { class: "pill bad renewal-pill" }, "Check billing"),
+      el("span", { class: "renewal-text" }, renewalSummaryText(renewal)));
+  }
+  return el("span", { class: "renewal-line" + (renewal.due_soon ? " renewal-soon" : "") + (renewal.estimated ? " renewal-est" : "") },
+    el("span", { class: "renewal-label" }, "Subscription"),
+    el("span", { class: "renewal-text" }, renewalSummaryText(renewal)),
+    renewal.due_soon ? el("span", { class: "pill warn renewal-pill" }, "Due soon") : null,
+    renewal.estimated ? el("span", { class: "pill off-pill renewal-pill" }, "Estimated") : null);
+}
+
+function claudeBillingBlock(account, renewal) {
+  if (!renewal) {
+    return el("div", { class: "billing" },
+      el("div", { class: "billing-head" },
+        el("span", { class: "billing-title" }, "Subscription"),
+        el("span", { class: "billing-meta" }, "No renewal date recorded.")),
+      el("div", { class: "billing-meta" }, "Set one with ",
+        el("code", {}, "peeragent claude-pool renewal set " + account.name + " YYYY-MM-DD --renews|--ends [--monthly|--annual]")));
+  }
+  const meta = [];
+  if (renewal.cadence) meta.push(CADENCE_LABELS[renewal.cadence] || renewal.cadence);
+  if (renewal.estimated && renewal.date && renewal.date !== renewal.next_date) {
+    meta.push("projected from " + formatCalendarDate(renewal.date, 0));
+  }
+  if (renewal.checked) meta.push("checked " + formatCalendarDate(renewal.checked, 0));
+  return el("div", { class: "billing" },
+    el("div", { class: "billing-head" },
+      el("span", { class: "billing-title" }, "Subscription"),
+      renewal.check_billing ? el("span", { class: "pill bad renewal-pill" }, "Check billing") : null,
+      el("span", { class: renewal.check_billing ? "renewal-text-bad" : renewal.due_soon ? "renewal-text-soon" : "" }, renewalSummaryText(renewal)),
+      !renewal.check_billing && renewal.due_soon ? el("span", { class: "pill warn renewal-pill" }, "Due soon") : null,
+      renewal.estimated ? el("span", { class: "pill off-pill renewal-pill" }, "Estimated") : null),
+    meta.length ? el("div", { class: "billing-meta" }, meta.join(" · ")) : null,
+    renewal.check_billing ? el("div", { class: "billing-meta" }, "Date passed without rolling forward. Confirm in billing and update with ",
+      el("code", {}, "peeragent claude-pool renewal set " + account.name + " ...")) : null);
+}
+
+function claudeRenewalOrder(claudeView, familyOrder, renewals) {
+  const baseEntries = familyOrder?.entries || (claudeView.accounts || []).map(a => ({ name: a.name }));
+  const rank = new Map(baseEntries.map((entry, i) => [entry.name, i]));
+  const bucket = name => {
+    const r = renewals[name];
+    if (!r) return 2;
+    return r.check_billing ? 0 : 1;
+  };
+  const sorted = [...baseEntries].sort((a, b) => {
+    const ba = bucket(a.name);
+    const bb = bucket(b.name);
+    if (ba !== bb) return ba - bb;
+    if (ba < 2) {
+      const da = renewals[a.name].days_until;
+      const db = renewals[b.name].days_until;
+      if (da !== db) return da - db;
+    }
+    return (rank.get(a.name) ?? 0) - (rank.get(b.name) ?? 0);
+  });
+  return { group: familyOrder?.group || "claude", entries: sorted, noRank: true };
 }
 
 function accountRow(pool, provider, account, row) {
   account = { ...account, identity: displayName(provider, account.name) };
   const busyRefresh = isRefreshing(provider, account.name);
-  const state = JSON.stringify([account, busyRefresh, pool.routes, pool.gateway, pool.quota_readable,
+  const renewal = provider === "claude" ? (view.claude_renewals?.[account.name] || null) : null;
+  const state = JSON.stringify([account, busyRefresh, renewal, pool.routes, pool.gateway, pool.quota_readable,
     pool.quota_note, pool.spend?.[account.name], pool.sign_ins?.filter(s => s.account === account.name)]);
   if (!row) {
     row = el("details", { class: "account" });
@@ -740,6 +852,7 @@ function claudeCard(pool, account) {
   const base = "/api/claude/accounts/" + encodeURIComponent(account.name);
   const q = account.groups[0].quota;
   const stamp = readingStamp(account);
+  const renewal = view.claude_renewals?.[account.name] || null;
   const route = (key, label) => el("button", { type: "button", disabled: pool.routes[key] === account.name,
     onclick: e => act(base + "/route", { window: key }, e.target) }, label);
   return el("article", { class: "card" },
@@ -747,6 +860,7 @@ function claudeCard(pool, account) {
       ["5h", "weekly", "fable"].filter(key => !q?.windows?.some(w => w.window === key))
         .map(key => el("span", { class: "age" }, WINDOW_NAMES[key] + " usage not reported by Claude Code.")),
       stamp ? el("span", { class: "age" }, live(stamp, ms => "Read " + ago(ms))) : null),
+    claudeBillingBlock(account, renewal),
     account.cooldown_until ? el("p", { class: "section-sub" }, "Cooling until ", resetTime(account.cooldown_until)) : null,
     Object.entries(account.holds || {}).map(([key, until]) =>
       el("p", { class: "section-sub" }, (key === "claude" ? "All models" : key) + " on hold until ", resetTime(until))),
@@ -1043,6 +1157,7 @@ function renderCards(container, poolView, provider, order = poolView.orders?.[0]
     const a = { ...byName.get(p.name) };
     if (order?.entries) {
       a.place = { ...p, rank: i + 1 };
+      a.hideRank = Boolean(order.noRank);
       if (provider !== "claude") {
         a.groups = a.groups.filter(g => g.group === order.group);
         a.running = a.running?.filter(job => job.group === order.group);
@@ -1366,6 +1481,7 @@ $("add-claude").addEventListener("click", () => {
 $("add").addEventListener("click", () => startSignIn(""));
 $("add-codex").addEventListener("click", () => openCodexAdd());
 $("family").onchange = render;
+$("claude-renewal-order").onchange = render;
 const initial = $("initial").content.textContent;
 if (initial) present(JSON.parse(initial));
 setInterval(() => { if (!pageHidden()) tick(); }, 1000);

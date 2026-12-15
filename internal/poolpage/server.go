@@ -306,8 +306,10 @@ type CodexPoolView struct {
 // first, the sign-ins in flight, each account's token spend per quota group,
 // and the Codex pool when configured.
 type PoolView struct {
-	identities map[string]string
-	Claude     *claudepool.View `json:"claude,omitempty"`
+	identities          map[string]string
+	claudeRenewals      map[string]claudepool.RenewalView
+	claudeRenewalsError string
+	Claude              *claudepool.View `json:"claude,omitempty"`
 	agypool.Status
 	Events  []agypool.Event                 `json:"events"`
 	SignIns []SignInView                    `json:"sign_ins"`
@@ -342,13 +344,16 @@ func (s *Server) withLiveState(v *PoolView) *PoolView {
 	return &cp
 }
 
-// Only embed provider identities in the page and its authenticated polls.
-// Neither the regular pool response nor the T3 feed includes this map.
+// Only embed provider identities and private Claude renewal dates in the page
+// and its authenticated polls. Neither the regular pool response nor the T3
+// feed includes them.
 func (v *PoolView) forPage() any {
 	return struct {
 		*PoolView
-		Identities map[string]string `json:"identities"`
-	}{v, v.identities}
+		Identities          map[string]string                 `json:"identities"`
+		ClaudeRenewals      map[string]claudepool.RenewalView `json:"claude_renewals,omitempty"`
+		ClaudeRenewalsError string                            `json:"claude_renewals_error,omitempty"`
+	}{v, v.identities, v.claudeRenewals, v.claudeRenewalsError}
 }
 
 func (s *Server) snapshot() (*PoolView, error) {
@@ -419,6 +424,11 @@ func (s *Server) snapshot() (*PoolView, error) {
 			view.Claude = &cv
 			for _, a := range cv.Accounts {
 				view.identities["claude/"+a.Name] = store.PageIdentity(a.Name)
+			}
+			if renewals, rerr := store.EvaluateRenewals(now); rerr != nil {
+				view.claudeRenewalsError = rerr.Error()
+			} else if len(renewals) > 0 {
+				view.claudeRenewals = renewals
 			}
 		} else {
 			return nil, e

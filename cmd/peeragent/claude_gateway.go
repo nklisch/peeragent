@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,7 +11,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/claudepool"
@@ -24,6 +27,8 @@ func claudeCommand(ctx context.Context, out io.Writer, s claudepool.Store, p *in
 	switch p.Command {
 	case "status":
 		return claudeStatus(out, s, p.JSON)
+	case "renewal":
+		return claudeRenewalCommand(out, s, p, time.Now())
 	case "check":
 		view, err := s.Snapshot(time.Now().UTC())
 		if err != nil || !view.Gateway {
@@ -107,4 +112,72 @@ WantedBy=default.target
 	}
 	fmt.Fprintln(out, "Installed the Claude gateway unit. Activation is a separate cutover step.")
 	return nil
+}
+
+func claudeRenewalCommand(out io.Writer, s claudepool.Store, p *input.PoolRequest, now time.Time) error {
+	today := claudepool.LocalCalendarDate(now)
+	switch p.RenewalAction {
+	case "set":
+		saved, err := s.SetRenewal(p.Name, claudepool.RenewalEntry{
+			Date:    p.RenewalDate,
+			Event:   p.RenewalEvent,
+			Cadence: p.RenewalCadence,
+			Checked: today.String(),
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Saved %s: %s %s (%s, checked %s).\n", p.Name, saved.Event, saved.Date, saved.Cadence, saved.Checked)
+		return nil
+	case "remove":
+		if err := s.RemoveRenewal(p.Name); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Removed renewal date for %s.\n", p.Name)
+		return nil
+	case "list", "":
+		evaluated, err := s.EvaluateRenewalsAt(today)
+		if err != nil {
+			return err
+		}
+		rows := make([]claudepool.RenewalView, 0, len(evaluated))
+		for label, v := range evaluated {
+			v.Label = label
+			rows = append(rows, v)
+		}
+		claudepool.SortRenewalViews(rows)
+		if p.JSON {
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			return enc.Encode(rows)
+		}
+		if len(rows) == 0 {
+			fmt.Fprintln(out, "No Claude renewal dates recorded. Add one with `peeragent claude-pool renewal set LABEL YYYY-MM-DD --renews|--ends [--monthly|--annual]`.")
+			return nil
+		}
+		tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		for _, r := range rows {
+			var tags []string
+			if r.DueSoon {
+				tags = append(tags, "due soon")
+			}
+			if r.Estimated {
+				tags = append(tags, "estimated")
+			}
+			if r.Cadence != "" && r.Cadence != claudepool.RenewalCadenceUnknown {
+				tags = append(tags, r.Cadence)
+			}
+			if r.Checked != "" {
+				tags = append(tags, "checked "+r.Checked)
+			}
+			meta := ""
+			if len(tags) > 0 {
+				meta = "(" + strings.Join(tags, ", ") + ")"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", r.Label, claudepool.FormatRenewalSummary(r), meta)
+		}
+		return tw.Flush()
+	default:
+		return fmt.Errorf("unknown claude-pool renewal action %q", p.RenewalAction)
+	}
 }

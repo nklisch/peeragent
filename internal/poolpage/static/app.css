@@ -357,3 +357,27 @@ main{max-width:var(--content-max,1680px);padding:var(--page-pad,16px);font-famil
 #availability a:nth-child(odd){border-inline-start:none}
 #availability a:last-child{grid-column:1/-1}
 }
+.renewal-sort{display:inline-flex;align-items:center;gap:6px;color:var(--mute);font-size:13px;cursor:pointer}
+.renewal-sort input{accent-color:var(--acc);margin:0}
+#claude-section .overview::after{grid-row:1/-1}
+#claude-section .renewal-line{grid-column:1/-2;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding-top:6px;margin-top:2px;border-top:1px dashed var(--line);font-size:12px;color:var(--ink)}
+@container accounts (width >= 940px){
+#claude-section .renewal-line{grid-row:2}
+}
+@container accounts (width < 940px){
+#claude-section .renewal-line{grid-row:4}
+}
+@media(max-width:560px){
+#claude-section .renewal-line{grid-column:1/3;grid-row:4}
+}
+.renewal-label{color:var(--mute);font-weight:550}
+.renewal-empty .renewal-text{color:var(--mute)}
+.renewal-soon .renewal-text,.renewal-text-soon{color:var(--warn);font-weight:600}
+.renewal-check .renewal-text,.renewal-text-bad{color:var(--bad);font-weight:550}
+.overview .renewal-pill,.billing .renewal-pill{font-size:11px;padding:1px 7px;font-weight:600;text-transform:none}
+.overview .renewal-pill:before{display:none}
+.billing{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;font-size:12px}
+.billing-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.billing-title{font-weight:600;color:var(--ink)}
+.billing-meta{color:var(--mute);overflow-wrap:anywhere}
+.billing-meta code{font:11px ui-monospace,SFMono-Regular,Menlo,monospace}
