@@ -402,7 +402,7 @@ func TestProviderDeadlinesAndPartialUpdates(t *testing.T) {
 	h.Set(unified+"7d-status", "rejected")
 	h.Set(unified+"7d-reset", now.Add(2*time.Hour).Format(time.RFC3339))
 	h.Set("Retry-After", now.Add(5*time.Minute).Format(http.TimeFormat))
-	o := observe(429, h, now)
+	o := observe(429, h, now, "fable")
 	if o.after != 5*time.Minute || !o.holds[general].Equal(now.Add(2*time.Hour)) {
 		t.Fatal("wrong reset")
 	}
@@ -474,4 +474,70 @@ func TestMissingLoginDuringProbe(t *testing.T) {
 	if _, err := f.Probe(t.Context(), "blue"); err != signIn || f.view(t).Accounts[0].SignIn != "needs_sign_in" {
 		t.Fatal("missing login did not block account")
 	}
+}
+
+func TestFableUnspecifiedRejectionIsLocal(t *testing.T) {
+	for _, mode := range []string{"bare", "aggregate", "long wait", "shared"} {
+		t.Run(mode, func(t *testing.T) {
+			f := active(t)
+			g := f.gateway(t, func(w http.ResponseWriter, r *http.Request) {
+				switch mode {
+				case "aggregate":
+					w.Header().Set(unified+"status", "rejected")
+				case "long wait":
+					w.Header().Set("Retry-After", "1800")
+				case "shared":
+					w.Header().Set(unified+"7d-status", "rejected")
+				}
+				w.WriteHeader(429)
+			})
+			g.wait = func(context.Context, time.Duration) bool { return true }
+			s := httptest.NewServer(g)
+			defer s.Close()
+			resp := request(t, s.URL, "fable", "local-test", "")
+			raw, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			must(t, err)
+			group := "fable"
+			if mode == "shared" {
+				group = general
+			}
+			if resp.StatusCode != 429 || !strings.Contains(string(raw), "pool usage limit ("+group+")") {
+				t.Fatal(resp.StatusCode, string(raw))
+			}
+			v := f.view(t)
+			for _, a := range v.Accounts {
+				if !a.CooldownUntil.IsZero() || a.Holds[group].IsZero() || a.available("opus", false) != (mode != "shared") {
+					t.Fatal(a)
+				}
+			}
+		})
+	}
+}
+
+func TestFullFableWeekOnPin(t *testing.T) {
+	f := active(t)
+	now := time.Now().UTC()
+	must(t, f.Update(now, func(_ *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		recordWindows(st, "blue", []accountpool.Window{{Window: "fable", ResetAt: now.Add(time.Hour)}}, accountpool.QuotaFromProbe, now)
+		return nil, nil
+	}))
+	g := f.gateway(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "fable") {
+			t.Error("sent pinned Fable to a full account")
+		}
+		fmt.Fprint(w, "ok")
+	})
+	s := httptest.NewServer(g)
+	defer s.Close()
+	resp := request(t, s.URL, "fable", "strict", "")
+	raw, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	must(t, err)
+	delay, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+	if resp.StatusCode != 429 || !strings.Contains(string(raw), "account usage limit (fable)") || delay < 3550 || delay > 3600 {
+		t.Fatal(resp.StatusCode, string(raw), resp.Header)
+	}
+	turn(t, s.URL, "haiku", "strict", "", 200)
 }

@@ -686,14 +686,17 @@ function overview(pool, provider, a) {
   const windows = groups.flatMap(g => (g.quota?.windows || []).map(w => ({ ...w, group: g.group, stale: g.quota.stale })));
 
   const sorted = [...windows].sort((x, y) => x.fraction - y.fraction);
-  const tight = sorted.find(w => provider !== "agy" || w.group === "gemini") || sorted[0];
-  const state = a.place?.state || groups[0]?.state;
+  const tight = provider === "claude"
+    ? sorted.find(w => ["5h", "weekly", "apps", a.family].includes(w.window))
+    : sorted.find(w => provider !== "agy" || w.group === "gemini") || sorted[0];
+  const state = provider === "claude" ? groups[0]?.state : a.place?.state || groups[0]?.state;
   const [word, tone] = STATE_WORDS[state] || [state || "unknown", "warn"];
   const fable = windows.find(w => w.window === "fable");
   const place = a.place;
   let extra = "";
   if (provider === "claude") {
-    if (!fable) extra = "Fable not reported";
+    if (a.holds?.fable) extra = "Fable on hold";
+    else if (!fable) extra = "Fable not reported";
     else if (fable.fraction <= (100 - a.limits.fable) / 100 + 1e-9) extra = "Fable at limit";
   } else if (a.reset_options?.available_resets || a.banked_resets) extra = "Reset available";
   else if (a.running?.length) extra = a.running.length + " running";
@@ -1158,6 +1161,7 @@ function renderCards(container, poolView, provider, order = poolView.orders?.[0]
     if (order?.entries) {
       a.place = { ...p, rank: i + 1 };
       a.hideRank = Boolean(order.noRank);
+      a.family = order.group;
       if (provider !== "claude") {
         a.groups = a.groups.filter(g => g.group === order.group);
         a.running = a.running?.filter(job => job.group === order.group);

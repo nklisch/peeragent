@@ -229,14 +229,27 @@ func (g *gateway) attempt(r *http.Request, name string, m *message) (*http.Respo
 		resp, err := g.send(r, access, body)
 		o := observation{status: 502}
 		if err == nil {
-			o = observe(resp.StatusCode, resp.Header, time.Now().UTC())
+			o = observe(resp.StatusCode, resp.Header, time.Now().UTC(), m.family)
 			if o.status == 401 && rejected == "" && attempt < 2 {
 				resp.Body.Close()
 				rejected = access
 				continue
 			}
 		}
-		if !o.transient() || attempt == 2 || o.after > patience {
+		// A bare Fable 429 may be the model week. Keep the normal retry
+		// schedule, but never cool unrelated models on that evidence.
+		if !o.transient() {
+			return resp, o
+		}
+		if o.status == 429 && m.family == "fable" &&
+			(o.after > 0 || attempt == 2) {
+			delay := o.after
+			if delay == 0 {
+				delay = 30 * time.Second
+			}
+			o.holds[m.family] = time.Now().UTC().Add(delay)
+		}
+		if attempt == 2 || o.after > patience {
 			return resp, o
 		}
 		if resp != nil {
@@ -263,6 +276,10 @@ func (g *gateway) attempt(r *http.Request, name string, m *message) (*http.Respo
 }
 
 func problem(w http.ResponseWriter, status int, until time.Time) {
+	writeProblem(w, status, until, http.StatusText(status))
+}
+
+func writeProblem(w http.ResponseWriter, status int, until time.Time, message string) {
 	kind := "api_error"
 	switch status {
 	case 400, 413:
@@ -283,7 +300,7 @@ func problem(w http.ResponseWriter, status int, until time.Time) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": "Claude gateway: " + http.StatusText(status)}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": "Claude gateway: " + message}})
 }
 
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -335,6 +352,20 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		retry := v.FirstBack[key.family]
+		scope, group := "pool", general
+		if pin != "" {
+			scope = "account"
+			for _, a := range v.Accounts {
+				if a.Name == pin {
+					retry = a.blockedUntil(key.family, true)
+					if a.available(general, true) {
+						group = key.family
+					}
+				}
+			}
+		} else if v.Routes[general] != "" {
+			group = key.family
+		}
 		for i, a := range v.Accounts {
 			if tried[a.Name] {
 				v.Accounts[i].Enabled = false
@@ -348,11 +379,15 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			if last == 0 {
 				last = 503
-				if retry.After(now) || pin != "" && !retry.IsZero() {
+				if retry.After(now) {
 					last = 429
 				}
 			}
-			problem(w, last, retry)
+			if last == 429 && retry.After(now) {
+				writeProblem(w, last, retry, scope+" usage limit ("+group+")")
+			} else {
+				problem(w, last, retry)
+			}
 			return
 		}
 		// A branch reservation balances concurrent first turns. Release a

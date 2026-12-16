@@ -293,6 +293,12 @@ stop the pool decided, `metadata.usage_scope` (`pool` or `account`), with the
 pool's own words in `summary`. A running job's `--status` shows the account it
 is on. `usage_resets_at` is rounded up to the second.
 
+When Claude Code passes through a peeragent gateway quota refusal in its
+JSON error result, the job stops as `usage_limited`. `metadata.usage_scope`
+identifies the `pool` or pinned `account`. `metadata.usage_group` identifies
+shared Claude capacity (`claude`) or the affected model family (for example
+`fable`).
+
 A finished Claude job whose JSON result includes token usage carries it in
 `metadata.usage` (`input_tokens`, `cache_creation_input_tokens`,
 `cache_read_input_tokens`, and `output_tokens`), and keeps Claude's raw JSON

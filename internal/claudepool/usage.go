@@ -50,6 +50,18 @@ type usageWindow struct {
 	Reset time.Time `json:"resets_at"`
 }
 
+// The provider's weekly_scoped rows identify the model by display name.
+type scopedWindow struct {
+	Kind    string    `json:"kind"`
+	Percent *float64  `json:"percent"`
+	Reset   time.Time `json:"resets_at"`
+	Scope   struct {
+		Model struct {
+			Name string `json:"display_name"`
+		} `json:"model"`
+	} `json:"scope"`
+}
+
 type usageReply struct {
 	Type     string `json:"type"`
 	Response struct {
@@ -59,12 +71,15 @@ type usageReply struct {
 		Data    struct {
 			Available bool `json:"rate_limits_available"`
 			Limits    struct {
-				Short  usageWindow   `json:"five_hour"`
-				Week   usageWindow   `json:"seven_day"`
-				Apps   usageWindow   `json:"seven_day_oauth_apps"`
-				Opus   usageWindow   `json:"seven_day_opus"`
-				Sonnet usageWindow   `json:"seven_day_sonnet"`
-				Models []usageWindow `json:"model_scoped"`
+				Short  usageWindow    `json:"five_hour"`
+				Week   usageWindow    `json:"seven_day"`
+				Apps   usageWindow    `json:"seven_day_oauth_apps"`
+				Opus   usageWindow    `json:"seven_day_opus"`
+				Sonnet usageWindow    `json:"seven_day_sonnet"`
+				Fable  usageWindow    `json:"seven_day_fable"`
+				Haiku  usageWindow    `json:"seven_day_haiku"`
+				Scoped []scopedWindow `json:"limits"`
+				Models []usageWindow  `json:"model_scoped"`
 			} `json:"rate_limits"`
 		} `json:"response"`
 	} `json:"response"`
@@ -109,6 +124,14 @@ func parseUsage(r io.Reader) ([]accountpool.Window, error) {
 				add(key, m)
 			}
 		}
+		for _, row := range l.Scoped {
+			key := strings.ToLower(strings.TrimSpace(row.Scope.Model.Name))
+			if row.Kind == "weekly_scoped" && model(key) {
+				add(key, usageWindow{Used: row.Percent, Reset: row.Reset})
+			}
+		}
+		add("fable", l.Fable)
+		add("haiku", l.Haiku)
 		add("opus", l.Opus)
 		add("sonnet", l.Sonnet)
 		if len(windows) == 0 {

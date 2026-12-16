@@ -113,3 +113,89 @@ func TestFableSplitAndAffinity(t *testing.T) {
 		t.Fatal("routed on stale reading")
 	}
 }
+
+func TestScopedUsage(t *testing.T) {
+	data := strings.Replace(reply, `"model_scoped"`, `"limits":[
+        {"kind":"weekly_scoped","scope":{"model":{"display_name":" Haiku "}},"percent":100},
+        {"kind":"weekly_scoped","scope":{"model":{"display_name":" FABLE "}},"percent":100,"resets_at":"2099-02-01T00:00:00Z"},
+        {"kind":"other","scope":{"model":{"display_name":"Opus"}},"percent":100}],
+        "ignored"`, 1)
+	w, err := parseUsage(strings.NewReader(data))
+	if err != nil || len(w) != 4 || w[2].Window != "haiku" || w[3].Window != "fable" || w[3].Fraction != 0 || w[3].ResetAt.Month() != time.February {
+		t.Fatal(w, err)
+	}
+}
+
+func TestSharedAndModelWindows(t *testing.T) {
+	now := time.Now().UTC()
+	cfg := accountpool.Config{Accounts: []accountpool.Account{{Name: "sky", Enabled: true, Automatic: true}}}
+	for _, tc := range []struct {
+		name                     string
+		short, week, fable       float64
+		generalRoute, fableRoute string
+	}{
+		{"fable only", 1, 1, 0, "sky", ""},
+		{"weekly only", 1, 0, 1, "", ""},
+		{"short only", 0, 1, 1, "", ""},
+		{"both", 1, 0, 0, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var st accountpool.State
+			recordWindows(&st, "sky", []accountpool.Window{
+				{Window: "5h", Fraction: tc.short},
+				{Window: "weekly", Fraction: tc.week, ResetAt: now.Add(2 * time.Minute)},
+				{Window: "fable", Fraction: tc.fable, ResetAt: now.Add(time.Minute)},
+			}, accountpool.QuotaFromProbe, now)
+			v := snapshot(cfg, st, now)
+			for _, key := range []string{general, "opus", "sonnet", "haiku"} {
+				if v.Routes[key] != tc.generalRoute {
+					t.Fatal(v.Routes)
+				}
+			}
+			if v.Routes["fable"] != tc.fableRoute || v.Choose("fable", "", "sky") != tc.fableRoute {
+				t.Fatal(v.Routes)
+			}
+			if got := snapshot(cfg, st, now.Add(time.Minute)).Routes["fable"]; got != tc.generalRoute {
+				t.Fatal("after model reset", got)
+			}
+			if got := snapshot(cfg, st, now.Add(2*time.Minute)).Routes["fable"]; tc.short > 0 && got != "sky" {
+				t.Fatal("after both resets", got)
+			}
+		})
+	}
+}
+
+func TestFableOrderIndependentOfGeneral(t *testing.T) {
+	f := active(t)
+	now := time.Now().UTC()
+	must(t, f.Update(now, func(c *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		st.Active = map[string]string{general: "blue"}
+		for i, name := range []string{"blue", "green"} {
+			recordWindows(st, name, []accountpool.Window{{Window: "fable", Fraction: .8, ResetAt: now.Add(time.Duration(2-i) * time.Hour)}}, accountpool.QuotaFromProbe, now)
+		}
+		return nil, nil
+	}))
+	if v := f.view(t); v.Routes["fable"] != "green" || v.Routes["opus"] != "blue" {
+		t.Fatal(v.Routes)
+	}
+	must(t, f.TakeOver("blue", "fable"))
+	if v := f.view(t); v.Routes["fable"] != "blue" {
+		t.Fatal(v.Routes)
+	}
+}
+
+func TestSharedUpdateDoesNotReopenSpentFable(t *testing.T) {
+	now := time.Now().UTC()
+	var st accountpool.State
+	cfg := accountpool.Config{Accounts: []accountpool.Account{{Name: "sky", Enabled: true, Automatic: true}}}
+	recordWindows(&st, "sky", []accountpool.Window{{Window: "fable", ResetAt: now.Add(time.Hour)}}, accountpool.QuotaFromProbe, now)
+	later := now.Add(3 * interval)
+	recordWindows(&st, "sky", []accountpool.Window{{Window: "weekly", Fraction: .8}}, accountpool.QuotaFromJob, later)
+	if v := snapshot(cfg, st, later); v.Routes["fable"] != "" || v.Routes["sonnet"] != "sky" {
+		t.Fatal(v.Routes)
+	}
+	recordWindows(&st, "sky", []accountpool.Window{{Window: "fable", Fraction: 1}}, accountpool.QuotaFromProbe, later)
+	if v := snapshot(cfg, st, later); v.Routes["fable"] != "sky" {
+		t.Fatal(v.Routes)
+	}
+}

@@ -135,10 +135,18 @@ stop qualifying for automatic routing. The page displays the next
 automatic account per family and the last completed account when different.
 With the gateway off it shows a preview.
 
-Automatic routing keeps an eligible account until a shared or model limit
-is reached. Other work favors subscriptions that have spent their Fable
-week, then the earliest model reset or weekly reset, then priority.
-Explicit pins bypass configured limits but respect provider holds.
+The five-hour and shared weekly limits apply to all models, including
+Fable. Each model week limits only that family. A full window with a known
+reset stays spent across partial reads until that reset or a newer reading
+of the same window. A Fable 429 without a named shared rejection holds
+only Fable. The account badge shows shared availability.
+
+Fable keeps its own account, even when general work moves. On a fresh
+choice it prefers the earliest Fable reset (weekly reset if missing), then
+account priority. Other work keeps an eligible route and on rotation favors
+subscriptions that have spent their Fable week, then the earliest model
+reset or weekly reset, then priority. Explicit pins bypass configured
+thresholds but respect full windows and provider holds.
 The gateway honors independent model holds, shared resets and Retry-After.
 Permission failures cool down with increasing delays. A bare rate limit,
 transport failure or transient server error gets up to three attempts on

@@ -84,6 +84,19 @@ func TestClaudeOverviewAndDetails(t *testing.T) {
 	if v = get(); v.Routes["fable"] != "" || v.Routes["claude"] != "blue" {
 		t.Fatal(v.Routes)
 	}
+	if v.Accounts[0].Groups[0].State != "ready" {
+		t.Fatal("model stop marked account spent")
+	}
+	for _, order := range v.Orders {
+		p := order.Entries[0]
+		if order.Group == "fable" {
+			if p.State != "spent" || p.Reason != "fable limit until" {
+				t.Fatal(p)
+			}
+		} else if p.State != "ready" {
+			t.Fatal(order)
+		}
+	}
 }
 
 func TestClaudeRenewalsPagePrivacyAndErrors(t *testing.T) {
@@ -109,7 +122,9 @@ func TestClaudeRenewalsPagePrivacyAndErrors(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	windows := []accountpool.Window{{ID: "weekly", Window: "weekly", Fraction: .6, ResetAt: now.UTC().Add(time.Hour)}}
+	// The renewal clock is fixed. Background store writes prune reset
+	// deadlines using wall time, so use a reading with no reported reset.
+	windows := []accountpool.Window{{ID: "weekly", Window: "weekly", Fraction: .6}}
 	if err := store.KeepReadings("slot-a", accountpool.Readings{Groups: map[string]accountpool.GroupQuota{"claude": {Windows: windows}}}, "probe", now.UTC()); err != nil {
 		t.Fatal(err)
 	}

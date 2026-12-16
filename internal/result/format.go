@@ -162,6 +162,9 @@ func FormatText(res Result) string {
 	if res.Metadata.UsageScope != "" {
 		fmt.Fprintf(&b, "- usage_scope: %s\n", res.Metadata.UsageScope)
 	}
+	if res.Metadata.UsageGroup != "" {
+		fmt.Fprintf(&b, "- usage_group: %s\n", res.Metadata.UsageGroup)
+	}
 	if res.Metadata.MessagePath != "" {
 		fmt.Fprintf(&b, "- message_path: %s\n", res.Metadata.MessagePath)
 	}

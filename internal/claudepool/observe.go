@@ -11,6 +11,12 @@ import (
 	"github.com/nklisch/peeragent/internal/accountpool"
 )
 
+// A full window with a known deadline stays spent across partial reads.
+// Only a newer reading of that window or its own reset can reopen it.
+func expiredSample(w accountpool.Window, now time.Time) bool {
+	return !w.ReadAt.IsZero() && now.Sub(w.ReadAt) > 2*interval && (w.Fraction > 0 || !w.ResetAt.After(now))
+}
+
 // A Messages reply may have just one shared window. Never erase a model
 // week on that account or give an old sample a new timestamp.
 func recordWindows(st *accountpool.State, name string, windows []accountpool.Window, source string, at time.Time) {
@@ -30,7 +36,7 @@ func recordWindows(st *accountpool.State, name string, windows []accountpool.Win
 			if w.ReadAt.IsZero() {
 				w.ReadAt = old.ReadAt
 			}
-			if when.Sub(w.ReadAt) > 2*interval {
+			if expiredSample(w, when) {
 				continue
 			}
 			i := slices.IndexFunc(windows, func(x accountpool.Window) bool { return x.Window == w.Window })
@@ -74,7 +80,7 @@ type observation struct {
 	windows []accountpool.Window
 }
 
-func observe(status int, h http.Header, now time.Time) observation {
+func observe(status int, h http.Header, now time.Time, family string) observation {
 	o := observation{status: status, after: retryAfter(h.Get("Retry-After"), now), holds: map[string]time.Time{}}
 	for _, key := range []string{"5h", "7d", "7d-fable", "7d-opus", "7d-sonnet", "7d-haiku", ""} {
 		prefix := unified
@@ -88,7 +94,10 @@ func observe(status int, h http.Header, now time.Time) observation {
 		reset := resetAt(h.Get(prefix + "reset"))
 		if status == 429 && h.Get(prefix+"status") == "rejected" && (key != "" || len(o.holds) == 0) {
 			scope := general
-			if model(window) {
+			if key == "" && family == "fable" {
+				// An aggregate rejection alone does not establish a shared stop.
+				scope = family
+			} else if model(window) {
 				scope = window
 			}
 			if !reset.After(now) {
@@ -185,7 +194,7 @@ func (s Store) commit(name, family string, previous map[string]string, automatic
 		}
 		a.ServedAt[family] = now
 		st.Accounts[name] = a
-		if !automatic || st.Active[general] != previous[general] || st.Active[family] != previous[family] {
+		if !automatic || family != "fable" && st.Active[general] != previous[general] || st.Active[family] != previous[family] {
 			return nil, nil
 		}
 		v := snapshot(*cfg, *st, now)

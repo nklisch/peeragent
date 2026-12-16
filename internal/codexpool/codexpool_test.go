@@ -256,3 +256,15 @@ func TestParseRateLimitsProLiteWeeklyOnlyAndTwoWindow(t *testing.T) {
 		t.Fatalf("prolite reset options = %+v", r.ResetOptions)
 	}
 }
+
+func TestSeparateLimitCannotExhaustSharedCodex(t *testing.T) {
+	separate := `"rateLimits":{"limitId":"other","primary":{"usedPercent":100}}`
+	if _, err := ParseRateLimitsResponse([]byte("{"+separate+"}"), time.Now()); err == nil {
+		t.Fatal("accepted unrelated limit")
+	}
+	r, err := ParseRateLimitsResponse([]byte("{"+separate+`,"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":25}}}}`), time.Now())
+	w := r.Groups[QuotaGroupCodex].Windows
+	if err != nil || len(w) != 1 || w[0].Fraction != .75 {
+		t.Fatal(r, err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/nklisch/peeragent/internal/executil"
@@ -69,7 +70,11 @@ func buildArgs(opts Options) []string {
 	return append(args, opts.Prompt)
 }
 
+// Claude Code wraps gateway messages in its JSON error result.
+var gatewayLimit = regexp.MustCompile(`Claude gateway: (pool|account) usage limit \((claude|fable|opus|sonnet|haiku)\)`)
+
 type claudeJSONResult struct {
+	IsError   bool                 `json:"is_error"`
 	Result    string               `json:"result"`
 	SessionID string               `json:"session_id"`
 	Usage     *executil.TokenUsage `json:"usage"`
@@ -94,6 +99,13 @@ func normalizeJSONResult(result *Result) {
 	if parsed.Usage != nil {
 		usage := *parsed.Usage
 		result.Usage = &usage
+	}
+	if parsed.IsError {
+		if match := gatewayLimit.FindStringSubmatch(parsed.Result); match != nil {
+			result.UsageLimited = true
+			result.UsageScope, result.UsageGroup = match[1], match[2]
+			result.FailureMessage = match[0]
+		}
 	}
 	if parsed.Result != "" {
 		result.Stdout = parsed.Result

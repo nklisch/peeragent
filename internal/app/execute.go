@@ -193,6 +193,7 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 			ExitCode:        execResult.ExitCode,
 			AgentLogPath:    execResult.AgentLogPath,
 			UsageScope:      execResult.UsageScope,
+			UsageGroup:      execResult.UsageGroup,
 			Account:         execResult.Account,
 			SessionAccount:  sessionAccountOf(delegation, execResult),
 			Attempts:        execResult.Attempts,

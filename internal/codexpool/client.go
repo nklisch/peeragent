@@ -490,10 +490,12 @@ func ParseRateLimitsResponse(raw []byte, at time.Time) (Readings, error) {
 		return Readings{}, errors.New("codex rate-limit response is not the JSON expected")
 	}
 	snap := payload.RateLimits
-	if snap == nil {
-		if byID, ok := payload.RateLimitsByLimitID["codex"]; ok {
-			snap = &byID
-		}
+	// A model-specific snapshot cannot stand in for the shared group.
+	if byID, ok := payload.RateLimitsByLimitID["codex"]; ok {
+		snap = &byID
+	}
+	if snap != nil && snap.LimitID != "" && snap.LimitID != QuotaGroupCodex {
+		snap = nil
 	}
 	if snap == nil {
 		return Readings{}, errors.New("codex answer carries no rateLimits snapshot")

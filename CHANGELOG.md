@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.25.1
+
+- Fable chooses its own Claude account. A spent Fable week or Fable-only rejection leaves Opus, Sonnet and Haiku available. Shared five-hour and weekly limits still cover every model.
+- The accounts page distinguishes model limits from account availability. Claude gateway quota errors passed through by Claude Code name the affected group in job results.
+- Codex ignores unrelated limit IDs when reading shared capacity.
+
 ## v0.25.0
 
 - Added a private Claude subscription renewal calendar stored in `renewals.json` beside the Claude pool store, managed with `peeragent claude-pool renewal set|list|remove` (or by hand-editing the file).

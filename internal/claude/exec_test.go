@@ -237,3 +237,17 @@ func TestExecWithRunnerLeavesUsageNilWhenAbsent(t *testing.T) {
 		t.Fatalf("Usage = %#v, want nil", got.Usage)
 	}
 }
+
+func TestGatewayUsageScope(t *testing.T) {
+	for _, tc := range []struct{ raw, scope, group string }{
+		{`{"is_error":true,"result":"API Error: 429 Claude gateway: pool usage limit (fable)"}`, "pool", "fable"},
+		{`{"is_error":true,"result":"Claude gateway: account usage limit (claude)"}`, "account", "claude"},
+		{`{"result":"Claude gateway: pool usage limit (fable)"}`, "", ""},
+	} {
+		r := Result{Stdout: tc.raw}
+		normalizeJSONResult(&r)
+		if r.UsageScope != tc.scope || r.UsageGroup != tc.group || r.UsageLimited != (tc.scope != "") {
+			t.Fatal(r)
+		}
+	}
+}

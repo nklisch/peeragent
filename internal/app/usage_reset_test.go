@@ -26,3 +26,12 @@ func TestUsageStopNamesItsReset(t *testing.T) {
 		t.Fatalf("reset %v summary %q", got.Metadata.UsageResetsAt, got.Summary)
 	}
 }
+
+func TestClaudeModelStopMetadata(t *testing.T) {
+	got := ResultFromExecution(input.Delegation{Agent: "claude", Model: "fable"}, executil.Result{
+		UsageLimited: true, UsageScope: "pool", UsageGroup: "fable", FailureMessage: "Claude gateway: pool usage limit (fable)",
+	}, nil)
+	if got.Status != result.StatusUsageLimited || got.Metadata.UsageScope != "pool" || got.Metadata.UsageGroup != "fable" || !strings.Contains(got.Summary, "fable") {
+		t.Fatal(got)
+	}
+}

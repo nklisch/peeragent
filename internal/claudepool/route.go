@@ -41,9 +41,12 @@ func (a Account) blockedUntil(family string, pinned bool) time.Time {
 	later(a.Holds[general])
 	later(a.Holds[family])
 	q := a.Groups[0].Quota
-	if q != nil && !q.Stale && !pinned {
+	if q != nil && !q.Stale {
 		for _, w := range q.Windows {
-			if model(w.Window) && family != w.Window || w.Window == "5h" && a.SkipShort {
+			if model(w.Window) && family != w.Window {
+				continue
+			}
+			if (pinned || w.Window == "5h" && a.SkipShort) && w.Fraction > 0 {
 				continue
 			}
 			if w.Fraction <= float64(100-a.Limits[w.Window])/100+1e-9 {
@@ -175,7 +178,7 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 			g.Quota = &accountpool.QuotaView{Quota: *q, Stale: now.Sub(q.ReadAt) > 2*interval}
 			g.Quota.Windows = nil
 			for _, w := range q.Live(now) {
-				if !w.ReadAt.IsZero() && now.Sub(w.ReadAt) > 2*interval && !g.Quota.Stale {
+				if expiredSample(w, now) && !g.Quota.Stale {
 					continue
 				}
 				g.Quota.Windows = append(g.Quota.Windows, w)
@@ -210,7 +213,7 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 	v.Routes[general] = current
 	for _, key := range []string{"fable", "sonnet", "opus", "haiku"} {
 		preferred := st.Active[key]
-		if preferred == "" {
+		if preferred == "" && key != "fable" {
 			preferred = current
 		}
 		v.Routes[key] = v.Choose(key, preferred, "")
@@ -263,7 +266,11 @@ func (v View) spendOrder(family string) accountpool.SpendOrder {
 	}
 	var rest []accountpool.Place
 	for _, a := range remaining.Accounts {
-		rest = append(rest, accountpool.Unavailable(a.AccountStatus, "spent", a.blockedUntil(family, false)))
+		p := accountpool.Unavailable(a.AccountStatus, "spent", a.blockedUntil(family, false))
+		if p.State == "spent" && a.available(general, false) {
+			p.Reason = family + " limit until"
+		}
+		rest = append(rest, p)
 	}
 	order.Finish(rest)
 	return order
@@ -290,7 +297,7 @@ func (s Store) Snapshot(now time.Time) (View, error) {
 func remember(st *accountpool.State, v View) {
 	st.Active = map[string]string{general: v.Routes[general]}
 	for key, name := range v.Routes {
-		if name != "" && name != v.Routes[general] {
+		if name != "" && (key == "fable" || name != v.Routes[general]) {
 			st.Active[key] = name
 		}
 	}

@@ -96,10 +96,11 @@ type Metadata struct {
 	// result (Antigravity's ACP server log or Claude's raw JSON result), kept
 	// in the job folder.
 	AgentLogPath string `json:"agent_log_path,omitempty"`
-	// UsageScope is set on a stop the Antigravity account pool decided:
+	// UsageScope is set on a stop the account pool decided:
 	// "pool" when no account in it has room for the model, "account" for a
 	// job pinned with --account.
 	UsageScope string `json:"usage_scope,omitempty"`
+	UsageGroup string `json:"usage_group,omitempty"`
 	// Account is the pool account that served the job's last attempt, and
 	// Attempts each attempt across the pool's accounts.
 	Account string `json:"account,omitempty"`

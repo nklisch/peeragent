@@ -48,6 +48,8 @@ type Result struct {
 	// UsageScope is set on a stop the account pool decided: "pool" when no
 	// account in the pool has room, "account" for a job pinned to one.
 	UsageScope string
+	// UsageGroup identifies the shared or model-specific quota that stopped work.
+	UsageGroup string
 	// Usage is the token usage reported by the target for this attempt, when
 	// the target's result envelope includes it.
 	Usage *TokenUsage
