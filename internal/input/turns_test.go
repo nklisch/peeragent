@@ -7,9 +7,9 @@ import (
 
 func TestTurnCommandsParseTheirOneShape(t *testing.T) {
 	getwd := func() (string, error) { return "/work", nil }
-	park, err := Parse([]string{"park", "197233", "--optional", "/s/x.exit", "bench-queue:6716", "--first", "--text"}, nil, getwd)
+	park, err := Parse([]string{"park", "197233", "--optional", "/s/x.exit", "heavy:124bcd616fc04d5ab21a11891f75cc55", "--first", "--text"}, nil, getwd)
 	if err != nil || park.Turn == nil || park.Turn.Command != "park" || !park.Turn.First || park.JSON ||
-		strings.Join(park.Turn.Handles, ",") != "197233,bench-queue:6716" || strings.Join(park.Turn.Optional, ",") != "/s/x.exit" {
+		strings.Join(park.Turn.Handles, ",") != "197233,heavy:124bcd616fc04d5ab21a11891f75cc55" || strings.Join(park.Turn.Optional, ",") != "/s/x.exit" {
 		t.Fatalf("park %#v %v", park.Turn, err)
 	}
 	list, err := Parse([]string{"list", "--session", "abc"}, nil, getwd)

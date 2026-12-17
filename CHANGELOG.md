@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.27.0
+
+- `peeragent park` takes heavy's handles alone (`heavy:JOB_ID`, a job number, an exit file or `pid:PID`): heavy runs every machine's jobs, a Steam Deck run included (`heavy --machine steamdeck`), so the `bench-queue:` and `screenshot:` handles and their waiters are gone and a sealed wait set is waited on with one `heavy wait`.
+
 ## v0.26.0
 
 - A turn's end is a typed record. Inside a peer turn, `peeragent park HANDLE...` checks each handle with its runner (a heavy job number, exit file or `pid:PID`; `bench-queue:ID`; `screenshot:ID`) and registers it, with `--first` and `--optional`; `peeragent finish --report FILE` keeps the report of the kind the launch declared with `--returns`. The worker seals `turn_end` (suspended with its wait set, finished with its report, canceled, limited or failed) with the result, listing live heavy jobs the turn left outside its set.

@@ -41,10 +41,9 @@ const (
 // WaitMember is one handle a turn registered with park, as its runner named it
 // when park checked it.
 type WaitMember struct {
-	// Kind is the runner: heavy, bench-queue or screenshot.
+	// Kind is the handle's owner: heavy, which runs every machine's jobs.
 	Kind string `json:"kind"`
-	// Handle is what the runner waits on: heavy's job number, a bench machine's
-	// job id, a screenshot request id.
+	// Handle is what heavy waits on: the job's number.
 	Handle string `json:"handle"`
 	// Given is the handle as the turn typed it, when that differs (an exit
 	// file, a pid:PID client).

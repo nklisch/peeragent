@@ -242,7 +242,7 @@ the complete variable list and protection scope.
 
 A job is one turn of an agent session, and its end is a typed record, never
 read from its prose. Inside the turn, `peeragent park H...` checks each handle
-with its runner (heavy, a bench machine's queue, the screenshot agent) and adds
+with heavy, which runs every machine's jobs, and adds
 it to the turn's wait set file, and `peeragent finish --report F` keeps the
 report the launch declared with `--returns`. When the target exits, the worker
 seals the turn's end into `job.json` and `result.json` with the result:

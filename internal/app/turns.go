@@ -85,7 +85,7 @@ func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error
 		}
 	}
 	if len(raw) == 0 {
-		return ParkReceipt{}, errors.New("park names at least one handle: a heavy job number, exit file or pid:PID, bench-queue:ID or screenshot:ID")
+		return ParkReceipt{}, errors.New("park names at least one heavy handle: heavy:JOB_ID, a job number, an exit file or pid:PID")
 	}
 	var handles []RunnerHandle
 	for _, each := range raw {

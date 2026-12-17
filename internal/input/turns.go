@@ -121,7 +121,7 @@ func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 	case "park":
 		turn.Handles = positionals
 		if len(turn.Handles)+len(turn.Optional) == 0 {
-			return req, errors.New("park names the handles this turn waits on: a heavy job number, exit file or pid:PID, bench-queue:ID or screenshot:ID")
+			return req, errors.New("park names the heavy jobs this turn waits on: heavy:JOB_ID, a job number, an exit file or pid:PID")
 		}
 	case "finish":
 		if turn.Report == "" || len(positionals) > 0 {

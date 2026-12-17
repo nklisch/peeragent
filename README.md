@@ -740,8 +740,9 @@ background monitor:
 bin/peeragent wait <job-id>
 ```
 
-A peer that waits on a long job runs `peeragent park <handle>...` (a heavy job
-number or exit file, `bench-queue:ID`, `screenshot:ID`) and ends its turn;
+A peer that waits on a long heavy job runs `peeragent park <handle>...`
+(`heavy:JOB_ID` as heavy's receipt prints it, a job number or an exit file) and
+ends its turn;
 `wait` resumes its session once when those jobs end, with their results, and
 follows the new job, until a turn hands back. A turn that names its report with
 `peeragent finish --report <file>` hands it back in `turn_end.report`, of the

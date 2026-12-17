@@ -373,15 +373,15 @@ func TestParkTakesEachRunnersHandleForms(t *testing.T) {
 		"197233":                                 {Kind: RunnerHeavy, Handle: "197233"},
 		"pid:4242":                               {Kind: RunnerHeavy, Handle: "pid:4242"},
 		"/storage/scratch/x/build.exit":          {Kind: RunnerHeavy, Handle: "/storage/scratch/x/build.exit"},
-		"bench-queue:steamdeck:6716":             {Kind: RunnerBenchQueue, Handle: "steamdeck:6716"},
-		"screenshot:20261214-050000-aaaa":        {Kind: RunnerScreenshot, Handle: "20261214-050000-aaaa"},
 	} {
 		got, err := ParseRunnerHandle(raw)
 		if err != nil || got.Kind != want.Kind || got.Handle != want.Handle || got.Given != raw {
 			t.Fatalf("%s: %#v %v", raw, got, err)
 		}
 	}
-	if _, err := ParseRunnerHandle("deck:12"); err == nil || !strings.Contains(err.Error(), "bench-queue") {
-		t.Fatalf("an unknown runner: %v", err)
+	for _, other := range []string{"bench-queue:steamdeck:6716", "screenshot:20261214-050000-aaaa"} {
+		if _, err := ParseRunnerHandle(other); err == nil || !strings.Contains(err.Error(), "heavy --machine steamdeck") {
+			t.Fatalf("%s: a handle heavy does not own was taken: %v", other, err)
+		}
 	}
 }

@@ -182,13 +182,12 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
 ```
 
 - `park`, inside a peer turn, registers the handles the turn waits on in its
-  wait set (`wait-set.json`): `heavy:JOB_ID` (as heavy's receipt prints it inside
-  a peer turn), a heavy job number, `#N`, job id, exit file or `pid:PID`;
-  `bench-queue:ID` or `bench-queue:MACHINE:ID`; `screenshot:ID`.
-  Each handle is checked with its runner before it is kept (`heavy wait
-  --longest 1s --json`, `bench-queue show --json`, the repository's
-  `tools/screenshots.py wait --max-minutes 0`); a handle its runner does not
-  know is refused, and one that has already ended counts at once. Members are
+  wait set (`wait-set.json`). Every handle is heavy's, since heavy runs every
+  machine's jobs, a Steam Deck run included: `heavy:JOB_ID` (as heavy's receipt
+  prints it inside a peer turn), a job number, `#N`, job id, exit file or
+  `pid:PID`; any other `kind:` prefix is refused. Each handle is checked with
+  heavy before it is kept (`heavy wait --longest 1s --json`); a handle heavy does
+  not know is refused, and one that has already ended counts at once. Members are
   required unless named with `--optional`; `--first` makes the whole set wake at
   its first member's end. Parking again adds to the set. The turn then ends; its
   worker seals the set into `turn_end` with the result.
@@ -201,9 +200,9 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   (`report` when it declared none), and drops any wait set: a turn either parks
   or finishes. The report stays readable after its file and folder are removed.
 - `wait <job-id>` follows a job to its hand-off. When a turn ends suspended, it
-  waits on the set through each member's runner (`heavy wait [--all]`,
-  `bench-queue wait --reconnect-for 3600`, `tools/screenshots.py wait`), then
-  resumes the session once with a prompt holding each runner's answer and a
+  waits on the set with one `heavy wait` (`--all` over the required members, or
+  at the first end with `--first`), then resumes the session once with a prompt
+  holding heavy's answer, each optional member's state and a
   line to read its inbox first, and follows the new job. The resume is claimed
   in `resume.json` with the new job's id, created exclusively, before that job
   is created or spawned: any number of followers resume a turn once. A claim

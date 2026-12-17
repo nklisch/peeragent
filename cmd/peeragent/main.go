@@ -73,8 +73,8 @@ Usage:
   peeragent park <handle>... [--first] [--optional <handle>]...
                                   Inside a peer turn: register what this turn waits on, then
                                   end the turn; it is resumed once when they end. A handle is
-                                  a heavy job number, exit file or pid:PID, bench-queue:ID or
-                                  screenshot:ID, checked with its runner now; one already
+                                  heavy's: heavy:JOB_ID (as its receipt prints), a job number,
+                                  exit file or pid:PID, checked with heavy now; one already
                                   ended counts at once. --first resumes at the first to end.
   peeragent park --job <job-id> <handle>...
                                   A follower adds live jobs a suspended turn left outside its
