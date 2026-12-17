@@ -575,6 +575,31 @@ func newID() (string, error) {
 	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(suffix[:]), nil
 }
 
+// WritePrivateFile syncs the new contents before replacing a private pool
+// record. A rename alone can leave an empty file across a sudden restart.
+func WritePrivateFile(path string, content []byte) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".pending-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(content)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := replaceFile(f.Name(), path); err != nil {
+		return err
+	}
+	return SyncDir(dir)
+}
+
 func AtomicWriteFile(path string, content []byte, perm os.FileMode) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, content, perm); err != nil {

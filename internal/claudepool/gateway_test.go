@@ -174,6 +174,36 @@ func active(t *testing.T) rehearsal {
 	return f
 }
 
+func TestGatewayAfterEmptyRoutingFile(t *testing.T) {
+	f := active(t)
+	// Both subscriptions have spent 20% of the week. Only green can serve.
+	must(t, f.Limit("blue", "weekly", 10))
+	path := f.Path("state.json")
+	must(t, os.Truncate(path, 0))
+	server := httptest.NewServer(f.gateway(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-p1" {
+			t.Error("lost the weekly limit across restart")
+		}
+		fmt.Fprint(w, "{}")
+	}))
+	defer server.Close()
+	turn(t, server.URL, "opus", "local-test", "", http.StatusOK)
+	data, err := os.ReadFile(path)
+	must(t, err)
+	if !json.Valid(data) || f.view(t).Served["opus"] != "green" {
+		t.Fatal("the completed turn did not rebuild routing state")
+	}
+
+	// A partial record might contain holds. Leave it for diagnosis.
+	must(t, os.WriteFile(path, []byte("{"), 0600))
+	turn(t, server.URL, "opus", "local-test", "", http.StatusServiceUnavailable)
+	must(t, os.WriteFile(path, []byte("{}"), 0600))
+	must(t, os.Truncate(f.Path("pool.json"), 0))
+	if _, _, err := f.Load(); err == nil {
+		t.Fatal("accepted an empty account configuration")
+	}
+}
+
 func TestProviderAndRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

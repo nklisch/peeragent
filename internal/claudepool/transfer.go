@@ -149,30 +149,14 @@ func privateRead(path string) ([]byte, error) {
 }
 
 func privateWrite(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".pending-")
-	if err != nil {
+	if jobs.WritePrivateFile(path, data) != nil {
 		return interrupted
 	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil || closeErr != nil || os.Rename(f.Name(), path) != nil {
-		return interrupted
-	}
-	return syncDir(dir)
+	return nil
 }
 
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return interrupted
-	}
-	defer d.Close()
-	if d.Sync() != nil {
+	if jobs.SyncDir(dir) != nil {
 		return interrupted
 	}
 	return nil

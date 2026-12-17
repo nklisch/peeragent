@@ -9,6 +9,10 @@ import (
 
 const errorSharingViolation syscall.Errno = 32 // ERROR_SHARING_VIOLATION
 
+// SyncDir is a no-op on Windows, where File.Sync requires a writable file
+// handle. WritePrivateFile flushes the file before the replacement.
+func SyncDir(string) error { return nil }
+
 // windowsContention reports the errors Windows returns while another process
 // briefly holds a file: a reader without delete sharing, or a just-removed file
 // still pending deletion.

@@ -131,9 +131,6 @@ func (s Store) load(db *sql.DB) (Config, State, error) {
 		}
 		cfg.migratedLimits = true
 	}
-	if err := readJSON(s.Path("state.json"), &st); err != nil {
-		return cfg, st, err
-	}
 	var quota quotaFile
 	if db == nil {
 		if err := readJSON(s.Path("quota.json"), &quota); err != nil {
@@ -147,6 +144,12 @@ func (s Store) load(db *sql.DB) (Config, State, error) {
 		if err := json.Unmarshal(data, &quota); err != nil {
 			return cfg, st, err
 		}
+	}
+	// An interrupted write can leave a zero-byte routing file. Once SQLite
+	// supplies the readings, rebuild that transient state on the next update.
+	// Keep migration, configuration and even partially written JSON strict.
+	if err := readJSON(s.Path("state.json"), &st); err != nil && (db == nil || !errors.Is(err, errEmptyJSON)) {
+		return cfg, st, err
 	}
 	st = quota.overlay(st)
 	var prime primeFile
@@ -325,6 +328,8 @@ func (s Store) Configured() (bool, error) {
 	return len(cfg.Accounts) > 0, err
 }
 
+var errEmptyJSON = errors.New("empty JSON file")
+
 func readJSON(path string, into any) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -332,6 +337,9 @@ func readJSON(path string, into any) error {
 	}
 	if err != nil {
 		return err
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("read %s: %w", path, errEmptyJSON)
 	}
 	if err := json.Unmarshal(data, into); err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
@@ -407,7 +415,7 @@ func writeJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	return jobs.AtomicWriteFile(path, append(data, '\n'), 0o600)
+	return jobs.WritePrivateFile(path, append(data, '\n'))
 }
 
 // Keep transient job state compatible with older workers without duplicating

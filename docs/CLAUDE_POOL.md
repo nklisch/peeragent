@@ -135,6 +135,16 @@ stop qualifying for automatic routing. The page displays the next
 automatic account per family and the last completed account when different.
 With the gateway off it shows a preview.
 
+`peeragent claude-pool check` requires fresh readings for every enabled
+account. A single stale reading can keep it waiting while other accounts
+serve turns. Use `peeragent claude-pool status` to see which routes work.
+
+After a restart, a pool with readable SQLite usage data can rebuild a
+zero-byte `state.json` on the next routing change. Account settings and
+usage survive, but prior routing choices and temporary holds in that file
+are lost. An unreadable configuration or a partially written routing file
+still reports an error.
+
 The five-hour and shared weekly limits apply to all models, including
 Fable. Each model week limits only that family. A full window with a known
 reset stays spent across partial reads until that reset or a newer reading
