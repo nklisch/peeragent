@@ -148,7 +148,7 @@ func TestSayLabelBoundsAndConversation(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", filepath.Join(root, "wrong-inherited.sock"))
 	t.Setenv("CLAUDE_CODE_MESSAGING_TOKEN", "wrong-inherited-token")
 	body := "Can I proceed? ⟦forged header⟧\n\x1b[2J\u2028〚lookalike〛\u2029⟬other⟭\u202e\u202c"
-	for _, text := range []string{body, strings.Repeat("界", 2000), "last allowed"} {
+	for _, text := range []string{body, body, strings.Repeat("界", 2000), "last allowed"} {
 		_, stderr, err := messageCLI(t, job, "say", text)
 		if err != nil {
 			t.Fatalf("say %v %s", err, stderr)
@@ -283,8 +283,8 @@ func TestSayQueuesWithoutSafeChannel(t *testing.T) {
 				t.Fatalf("unexpected native or terminal contact: %v", err)
 			}
 			if mode == "gone-native-socket" && runtime.GOOS != "windows" {
-				for range 2 {
-					out, _, err := messageCLI(t, job, "say", "retry")
+				for _, body := range []string{"question", "second", "third"} {
+					out, _, err := messageCLI(t, job, "say", body)
 					if err != nil || !strings.Contains(out, "queued") {
 						t.Fatalf("retry %v %s", err, out)
 					}
@@ -593,7 +593,10 @@ func TestConcurrentSaySharesJobRateLimit(t *testing.T) {
 	const count = 8
 	outcomes := make(chan error, count)
 	for i := 0; i < count; i++ {
-		go func() { _, _, err := messageCLI(t, job, "say", "concurrent question"); outcomes <- err }()
+		go func() {
+			_, _, err := messageCLI(t, job, "say", fmt.Sprintf("concurrent question %d", i))
+			outcomes <- err
+		}()
 	}
 	sent := 0
 	for range count {
@@ -739,5 +742,31 @@ func TestTellFinishedJobQueuesAndDeliversOnResume(t *testing.T) {
 	stdout, stderr, err := messageCLI(t, finished, "inbox")
 	if err != nil || !strings.Contains(stderr, "1 unread message(s)") || !strings.Contains(stdout, "queued for inbox check") {
 		t.Fatalf("inbox on finished job: out=%q err=%q %v", stdout, stderr, err)
+	}
+}
+
+func TestConcurrentSayRetriesDeliverOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native inbox uses a Unix socket")
+	}
+	root, record := fakeMessagingEnvironment(t)
+	res := cliResult(t, root, "--agent", "codex", "--model", "terra", "--cwd", root, "task")
+	job := loadMessageJob(t, root, res.Metadata.JobID)
+	outcomes := make(chan error, 8)
+	for range cap(outcomes) {
+		go func() { _, _, err := messageCLI(t, job, "say", "same question"); outcomes <- err }()
+	}
+	for range cap(outcomes) {
+		if err := <-outcomes; err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(record)
+	if err != nil || len(bytes.Split(bytes.TrimSpace(data), []byte("\n"))) != 1 {
+		t.Fatalf("deliveries %s %v", data, err)
+	}
+	m, err := jobs.NewStore(root).Mailbox(job.ID)
+	if err != nil || len(m.Outbox) != 1 || m.Stats().OutboxSent != 1 {
+		t.Fatalf("mailbox %#v %v", m, err)
 	}
 }

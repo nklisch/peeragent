@@ -219,11 +219,22 @@ func (s *Service) Say(ctx context.Context, raw JobRequest, text string) (receipt
 		case strings.TrimSpace(text) == "":
 			refusal = "say requires message text"
 		case utf8.RuneCountInString(text) > 2000:
-			refusal = "message exceeds 2,000 characters"
+			refusal = fmt.Sprintf("message exceeds 2,000 characters (got %d)", utf8.RuneCountInString(text))
 		default:
 			var recent []time.Time
 			for _, prior := range mailbox.Outbox {
-				if prior.DeliveryAttempted && prior.Time.After(entry.Time.Add(-5*time.Minute)) {
+				if !prior.Time.After(entry.Time.Add(-5 * time.Minute)) {
+					continue
+				}
+				// A pending or failed write might already have reached the launcher.
+				if prior.Text == entry.Text && (prior.Status == "sent" || prior.Status == "pending" || prior.Status == "queued") {
+					receipt = SayReceipt{Status: prior.Status, Reason: "duplicate suppressed, " + prior.Reason}
+					if prior.Status == "pending" {
+						receipt.Reason = "delivery already pending, duplicate suppressed"
+					}
+					return nil
+				}
+				if prior.DeliveryAttempted {
 					recent = append(recent, prior.Time)
 				}
 			}
@@ -260,6 +271,9 @@ func (s *Service) Say(ctx context.Context, raw JobRequest, text string) (receipt
 	})
 	if err != nil {
 		return receipt, fmt.Errorf("say: %w; use your handback instead", err)
+	}
+	if receipt.Status != "" {
+		return receipt, nil
 	}
 	if refusal != "" {
 		return receipt, fmt.Errorf("say: %s; use your handback instead", refusal)

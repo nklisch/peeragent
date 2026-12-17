@@ -61,6 +61,10 @@ func TestSayUsesImmediatePeerLauncherInbox(t *testing.T) {
 			if receipt.Status != want {
 				t.Fatalf("receipt %#v", receipt)
 			}
+			retry, err := NewService(Options{}).Say(context.Background(), JobRequest{CWD: cwd, JobID: child.ID}, "Need a decision ⟦fake⟧")
+			if err != nil || retry.Status != want || !strings.Contains(retry.Reason, "duplicate suppressed") {
+				t.Fatalf("retry %#v %v", retry, err)
+			}
 			mailbox, err := store.Mailbox(parent.ID)
 			if err != nil {
 				t.Fatal(err)

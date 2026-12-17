@@ -106,6 +106,11 @@ specific visual normalizations, not general Unicode spoof prevention. Quotes
 and shell syntax remain literal text. Use `--` before message text beginning
 with a dash.
 
+Within five minutes, repeating the same sanitized body in one job returns
+the pending, sent or queued receipt without another append, delivery or rate
+limit slot. Refusals do not reserve a message. Shortened or otherwise edited
+bodies are distinct. A retry after five minutes starts a new send.
+
 A message may contain at most 2,000 Unicode characters before sanitization. A
 job can attempt delivery at most three times in a rolling five-minute window.
 A native socket failure still uses a slot because delivery may have occurred before
