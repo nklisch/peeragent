@@ -840,14 +840,20 @@ Cancel the job:
 bin/peeragent --cancel <job-id>
 ```
 
-Workspace-write Codex jobs use `.peeragent/jobs/` at the checkout root so the
-sandbox can lock the inbox and acknowledge messages. Ignore `.peeragent/` in Git
-if the checkout does not already exclude it. Other Git jobs use
-`<git-dir>/peeragent/jobs/`. Outside Git, jobs use `.peeragent/jobs/` in the target
-directory. Each linked worktree has its own job storage.
+Git jobs live under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
+The state root defaults to the user cache's `peeragent` directory. Set
+`PEERAGENT_STATE_DIR` to an absolute path outside checkout cleanup. The hash
+uses the checkout root. Workspace-write Codex gets write access to its own job
+directory. Outside Git, jobs use `.peeragent/jobs/` in the target directory.
+Existing Git-admin and checkout-local jobs keep their original files and locks.
 
-Job controls, messaging, listings, and session resumes read both locations and
-update existing jobs in their original folders. Job controls find newly launched jobs by
+After worktree removal, use `--status ID`, `--jobs` from the repository, or
+`--jobs --all` from anywhere. Each Git launch removes terminal record folders
+older than 30 days across the store. Set `PEERAGENT_JOB_RETENTION` to a positive
+Go duration such as `168h` to change that age. Repository cleanup should leave
+the state directory alone and wait for any checkout-local jobs to finish.
+
+Job controls find newly launched jobs by
 id from any directory. `--resume <agent-session>` uses the directory recorded
 when that session was last observed. An explicit `--cwd <path>` always
 wins when it contains the job. If that folder has no such job and the index
@@ -861,7 +867,7 @@ The lookup index lives at `<user-cache>/peeragent/index/` (Go's `os.UserCacheDir
 `%LocalAppData%` on Windows). `PEERAGENT_STATE_DIR` overrides the `peeragent`
 state root. Its job entries retain compact metadata; session entries contain working
 directories, keyed by agent and session id; short launch-lock files contain their holder process identity. Directories use mode `0700` and files `0600` on Unix. Clearing
-it does not remove jobs, but requires `--cwd` for lookup again. An index write
+only the index preserves job folders, but requires `--cwd` for lookup again. An index write
 failure is reported in `metadata.index_warning`; the job still runs and can be
 controlled with `--cwd`.
 

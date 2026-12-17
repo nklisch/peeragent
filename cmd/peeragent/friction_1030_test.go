@@ -93,7 +93,7 @@ func TestFrictionRetryOutcomes(t *testing.T) {
 }
 
 // Controls and resume read existing Git-admin and worktree-local jobs in place.
-// New workspace-write Codex jobs use a folder inside the checkout.
+// New workspace-write Codex jobs use a folder outside the checkout.
 func TestGitJobStorageControls(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		name := "git-directory"
@@ -106,7 +106,7 @@ func TestGitJobStorageControls(t *testing.T) {
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("git init: %v %s", err, out)
 			}
-			store := jobs.Store{Root: jobs.NewStore(cwd).Root}
+			store := jobs.Store{Root: filepath.Join(cwd, ".git", "peeragent", "jobs")}
 			if legacy {
 				store = jobs.Store{Root: filepath.Join(cwd, ".peeragent", "jobs")}
 			}
@@ -172,7 +172,7 @@ func TestGitJobStorageControls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			expected := filepath.Join(canonical, ".peeragent", "jobs", newJob.ID)
+			expected := filepath.Join(jobs.NewStore(canonical).Root, newJob.ID)
 			if filepath.Dir(newJob.LogPath) != expected {
 				t.Fatalf("new job folder: %s, want %s", newJob.LogPath, expected)
 			}
@@ -213,5 +213,40 @@ func TestGitJobStorageControls(t *testing.T) {
 				t.Fatalf("original job was duplicated: %v", err)
 			}
 		})
+	}
+}
+
+func TestGitJobControlsAfterWorktreeRemoval(t *testing.T) {
+	repo, _ := fakeCodexEnvironment(t)
+	t.Setenv("PEERAGENT_FAKE_MODE", "friction-success")
+	git := func(args ...string) {
+		t.Helper()
+		if data, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s %v", args, data, err)
+		}
+	}
+	git("init", "--quiet")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "fixture")
+	linked := filepath.Join(t.TempDir(), "linked")
+	git("worktree", "add", "--detach", linked)
+	res := cliResult(t, repo, "--agent", "codex", "--model", "terra", "--cwd", linked, "task")
+	id := res.Metadata.JobID
+	git("worktree", "remove", linked)
+	status := cliResult(t, repo, "--status", id)
+	if status.Metadata.IndexedOnly || status.Status != result.StatusSuccess {
+		t.Fatalf("status %#v", status)
+	}
+	for _, args := range [][]string{{"--jobs"}, {"--jobs", "--all"}, {"--jobs", "--cwd", linked}} {
+		out, diag, err := controlOutput(t, repo, args...)
+		if err != nil {
+			t.Fatalf("%v: %v %s", args, err, diag)
+		}
+		rows := decodeJobLines(t, out)
+		if len(rows) != 1 || rows[0].JobID != id || rows[0].Status != result.StatusSuccess {
+			t.Fatalf("%v: %s", args, out)
+		}
+	}
+	if _, err := jobs.NewStore(linked).ReadPrompt(id); err != nil {
+		t.Fatal(err)
 	}
 }

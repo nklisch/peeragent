@@ -391,12 +391,20 @@ when available.
 ## Working Directory
 
 The default working directory for new tasks is the current host directory.
-Workspace-write Codex jobs use `.peeragent/jobs/` at the worktree root, where
-the inbox can write its lock and acknowledgement files. If Codex starts from a
-subdirectory, peeragent grants write access to that job's directory. Other Git
-jobs use `<git-dir>/peeragent/jobs/`. Outside Git, jobs use `.peeragent/jobs/`
-in the target directory. Job controls, messaging, listings, and session scans
-read both locations and update jobs in their original folders. The working
+Git jobs live under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
+The state root defaults to the user cache's `peeragent` directory. Set
+`PEERAGENT_STATE_DIR` to an absolute path outside checkout cleanup. The hash
+uses the checkout root. Workspace-write Codex gets write access to its own job
+directory. Outside Git, jobs use `.peeragent/jobs/` in the target directory.
+Existing Git-admin and checkout-local jobs keep their original files and locks.
+
+After worktree removal, use `--status ID`, `--jobs` from the repository, or
+`--jobs --all` from anywhere. Each Git launch removes terminal record folders
+older than 30 days across the store. Set `PEERAGENT_JOB_RETENTION` to a positive
+Go duration such as `168h` to change that age. Repository cleanup should leave
+the state directory alone and wait for any checkout-local jobs to finish.
+
+The working
 directory recorded in metadata and the index remains the target directory.
 
 Job controls without `--cwd` first look up the job id in the per-user index.

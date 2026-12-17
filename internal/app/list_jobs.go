@@ -12,7 +12,11 @@ import (
 // ListJobs includes all lifecycle states, newest first. --all broadens directory
 // scope using the per-user index; it does not crawl unrelated filesystem trees.
 func (s *Service) ListJobs(ctx context.Context, cwd string, all bool) ([]result.JobStatus, error) {
-	dirs := []string{cwd}
+	removed, err := jobs.NewStore(cwd).RemovedWorktrees()
+	if err != nil {
+		return nil, err
+	}
+	dirs := append([]string{cwd}, removed...)
 	var requests []JobRequest
 	var indexed []jobs.IndexedJob
 	metadata := map[string]jobs.IndexedJob{}

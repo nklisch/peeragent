@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestGitJobStoreIsPerWorktree(t *testing.T) {
@@ -13,6 +14,7 @@ func TestGitJobStoreIsPerWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(root, "state"))
 	repo := filepath.Join(root, "repo")
 	git := func(args ...string) {
 		t.Helper()
@@ -26,7 +28,7 @@ func TestGitJobStoreIsPerWorktree(t *testing.T) {
 	worktree := filepath.Join(root, "worktree")
 	git("-C", repo, "worktree", "add", "--quiet", "--detach", worktree)
 	primary, linked := NewStore(repo), NewStore(worktree)
-	if primary.Root != filepath.Join(repo, ".git", "peeragent", "jobs") || primary.Root == linked.Root {
+	if primary.Root != checkoutJobs(filepath.Join(root, "state", "records"), repo) || primary.Root == linked.Root {
 		t.Fatalf("stores not isolated: %#v %#v", primary, linked)
 	}
 	sub := filepath.Join(worktree, "nested")
@@ -62,7 +64,7 @@ func TestGitJobStoreIsPerWorktree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := filepath.Join(top, ".peeragent", "jobs", job.ID)
+		want := filepath.Join(store.Root, job.ID)
 		if got := filepath.Dir(job.LogPath); got != want {
 			t.Fatalf("Codex job folder = %s, want %s", got, want)
 		}
@@ -73,7 +75,7 @@ func TestGitJobStoreIsPerWorktree(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(filepath.Join(want, "lock.guard")); err != nil {
-			t.Fatalf("mailbox guard not in the workspace: %v", err)
+			t.Fatalf("mailbox guard missing: %v", err)
 		}
 		job, err = store.Create(cwd, ExecSpec{Agent: "codex", FullAccess: true}, "full-access job")
 		if err != nil {
@@ -83,9 +85,40 @@ func TestGitJobStoreIsPerWorktree(t *testing.T) {
 			t.Fatalf("full-access job folder = %s, want %s", filepath.Dir(job.LogPath), want)
 		}
 	}
+	store := NewStore(sub)
+	job, err := store.Create(sub, ExecSpec{Agent: "gemini"}, "audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(filepath.Dir(job.LogPath), "target.log")
+	if err := os.WriteFile(log, []byte("conversation"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	job.Status = StatusComplete
+	if err := store.Save(job); err != nil {
+		t.Fatal(err)
+	}
+	git("-C", repo, "worktree", "remove", worktree)
+	if _, err := NewStore(sub).Load(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(log); err != nil || string(data) != "conversation" {
+		t.Fatalf("lost log %s %v", data, err)
+	}
+	t.Setenv("PEERAGENT_JOB_RETENTION", "1h")
+	if err := pruneRecords(store.records, time.Now().Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("expired log %v", err)
+	}
+	if ids, err := linked.ListIDs(); err != nil || len(ids) != 3 {
+		t.Fatalf("running jobs %v %v", ids, err)
+	}
 }
 
 func TestGitJobStoreDoesNotHideCorruptPrimary(t *testing.T) {
+	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
 	cwd := t.TempDir()
 	out, err := exec.Command("git", "init", "--quiet", cwd).CombinedOutput()
 	if err != nil {

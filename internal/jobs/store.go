@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/nklisch/peeragent/internal/agent"
 )
 
 // Status is the persisted lifecycle vocabulary for an asynchronous job.
@@ -106,6 +104,11 @@ type ExecSpec struct {
 
 type Store struct {
 	Root          string
+	gitRoot       string
+	records       string
+	commonDir     string
+	checkout      string
+	rootErr       error
 	workspaceRoot string
 	legacyRoot    string
 }
@@ -114,22 +117,39 @@ const jobLockTimeout = 5 * time.Second
 
 func NewStore(cwd string) Store {
 	local := filepath.Join(cwd, ".peeragent", "jobs")
-	out, err := exec.Command("git", "-C", cwd, "rev-parse", "--absolute-git-dir", "--show-toplevel").Output()
+	out, _ := exec.Command("git", "-C", cwd, "rev-parse", "--absolute-git-dir", "--show-toplevel", "--path-format=absolute", "--git-common-dir").Output()
 	gitDir, top, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	top, common, _ := strings.Cut(top, "\n")
 	gitDir = strings.TrimSpace(gitDir)
 	if !filepath.IsAbs(gitDir) {
-		return Store{Root: local}
+		store := Store{Root: local}
+		// The index keeps the original cwd, even for nested launches.
+		if _, err := os.Stat(cwd); os.IsNotExist(err) {
+			return removedCheckoutStore(cwd, store)
+		}
+		return store
 	}
 	// Bare repositories can report a Git directory even when --show-toplevel fails.
-	store := Store{Root: filepath.Join(gitDir, "peeragent", "jobs"), workspaceRoot: local}
-	if top = strings.TrimSpace(top); err == nil && filepath.IsAbs(top) {
+	store := Store{gitRoot: filepath.Join(gitDir, "peeragent", "jobs"), workspaceRoot: local}
+	if top = strings.TrimSpace(top); filepath.IsAbs(top) {
 		store.workspaceRoot = filepath.Join(top, ".peeragent", "jobs")
 	}
 	if store.workspaceRoot != local {
 		store.legacyRoot = local
 	}
+	store.records, store.rootErr = recordsRoot()
+	store.checkout = filepath.Dir(filepath.Dir(store.workspaceRoot))
+	store.commonDir = strings.TrimSpace(common)
+	if store.rootErr != nil {
+		store.Root = store.gitRoot
+		store.gitRoot = ""
+	} else {
+		store.Root = checkoutJobs(store.records, store.checkout)
+	}
 	return store
 }
+
+func (s Store) roots() []string { return []string{s.Root, s.gitRoot, s.legacyRoot, s.workspaceRoot} }
 
 // JobRef names a job and the folder its record is in.
 type JobRef struct {
@@ -143,12 +163,20 @@ func (s Store) Create(cwd string, spec ExecSpec, prompt string) (Job, error) {
 		return Job{}, err
 	}
 	now := time.Now().UTC()
-	root := s.Root
-	if s.workspaceRoot != "" && agent.ID(spec.Agent) == agent.CodexID && !spec.FullAccess {
-		// Workspace-write protects Git's admin directory, including mailbox locks.
-		root = s.workspaceRoot
+	if s.rootErr != nil {
+		return Job{}, s.rootErr
 	}
-	dir := filepath.Join(root, id)
+	if s.records != "" {
+		if s.commonDir != "" && filepath.Dir(filepath.Dir(s.gitRoot)) != s.commonDir {
+			if err := writeIndexFile(filepath.Join(s.worktreeIndex(), checkoutKey(s.checkout)), []byte(s.checkout)); err != nil {
+				return Job{}, fmt.Errorf("record linked worktree: %w", err)
+			}
+		}
+		if err := pruneRecords(s.records, now); err != nil {
+			return Job{}, fmt.Errorf("prune job records: %w", err)
+		}
+	}
+	dir := filepath.Join(s.Root, id)
 	job := Job{
 		messagingRecorded: true,
 		MessagingEnabled:  !spec.NoPreamble,
@@ -163,7 +191,7 @@ func (s Store) Create(cwd string, spec ExecSpec, prompt string) (Job, error) {
 		ResultPath:        filepath.Join(dir, "result.json"),
 		PromptPath:        filepath.Join(dir, "prompt.txt"),
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Job{}, err
 	}
 	if err := s.Save(job); err != nil {
@@ -210,7 +238,7 @@ func (s Store) Save(job Job) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	return AtomicWriteFile(filepath.Join(dir, "job.json"), append(content, '\n'), 0o644)
@@ -232,7 +260,7 @@ func (s Store) WritePrompt(id string, prompt string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	return AtomicWriteFile(filepath.Join(dir, "prompt.txt"), []byte(prompt), 0o644)
@@ -255,7 +283,7 @@ func (s Store) WritePID(id string, pid int) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	return s.WithJobLockBlocking(id, func() error {
@@ -312,8 +340,7 @@ func (s Store) WithJobLock(id string, fn func() error) error {
 	if err != nil {
 		return err
 	}
-	// A lock never recreates a record folder: removing a worktree removes its
-	// job records, and a folder made again would hold only a stray lock.
+	// A lock never recreates a removed record folder.
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("lock job %s: %w", id, ErrRecordRemoved)
 	}
@@ -491,7 +518,7 @@ func (s Store) jobDir(id string) (string, error) {
 		return primary, nil
 	}
 	// Keep each job in its original folder, including locks held by older workers.
-	for _, root := range []string{s.Root, s.legacyRoot, s.workspaceRoot} {
+	for _, root := range s.roots() {
 		if root == "" {
 			continue
 		}

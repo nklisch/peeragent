@@ -251,11 +251,20 @@ wait is kept and folded into the next event's record. Progress keeps the bounded
 wait because the worker reads none of the target's output while it waits, and the
 holder can be the target's own `peeragent inbox`.
 
-Workspace-write Codex jobs use `.peeragent/jobs/` at the worktree root so the
-target can update its inbox. Other Git jobs use `<git-dir>/peeragent/jobs/`.
-Outside Git, jobs use `.peeragent/jobs/` in the target directory. The store
-reads both locations and keeps each job's updates and locks in its original
-folder. A private
+Git jobs live under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
+The state root defaults to the user cache's `peeragent` directory. Set
+`PEERAGENT_STATE_DIR` to an absolute path outside checkout cleanup. The hash
+uses the checkout root. Workspace-write Codex gets write access to its own job
+directory. Outside Git, jobs use `.peeragent/jobs/` in the target directory.
+Existing Git-admin and checkout-local jobs keep their original files and locks.
+
+After worktree removal, use `--status ID`, `--jobs` from the repository, or
+`--jobs --all` from anywhere. Each Git launch removes terminal record folders
+older than 30 days across the store. Set `PEERAGENT_JOB_RETENTION` to a positive
+Go duration such as `168h` to change that age. Repository cleanup should leave
+the state directory alone and wait for any checkout-local jobs to finish.
+
+A private
 per-user index maps job ids and agent/session pairs to absolute working
 directories. Separate atomic files avoid contention between launches. The
 CLI consults it before applying the current-directory default; application job

@@ -13,7 +13,7 @@ import (
 // Separate per-job files avoid lost updates between simultaneous launches.
 // Job entries may be legacy directory strings or compact JSON metadata.
 
-func indexPath(kind, key string) (string, error) {
+func stateRoot() (string, error) {
 	root := os.Getenv("PEERAGENT_STATE_DIR")
 	if root == "" {
 		base, err := os.UserCacheDir()
@@ -21,6 +21,14 @@ func indexPath(kind, key string) (string, error) {
 			return "", err
 		}
 		root = filepath.Join(base, "peeragent")
+	}
+	return filepath.Abs(root)
+}
+
+func indexPath(kind, key string) (string, error) {
+	root, err := stateRoot()
+	if err != nil {
+		return "", err
 	}
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
 	return filepath.Join(root, "index", kind, hash), nil
@@ -178,7 +186,7 @@ func IndexedDirectories() ([]string, error) {
 func (s Store) ListIDs() ([]string, error) {
 	seen := map[string]bool{}
 	var ids []string
-	for _, root := range []string{s.Root, s.legacyRoot, s.workspaceRoot} {
+	for _, root := range s.roots() {
 		if root == "" {
 			continue
 		}
