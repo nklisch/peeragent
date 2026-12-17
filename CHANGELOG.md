@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.28.0
+
+- A suspended turn whose session went on without its resume claim (a later job of the session, resumed by hand) counts as resumed by that job: `continued_by` names it, `peeragent wait` follows it instead of resuming the turn a second time, `list --session` rows name it in `resumed_by`, and `list --parked` lists only registered turns nobody has resumed.
+
 ## v0.27.0
 
 - `peeragent park` takes heavy's handles alone (`heavy:JOB_ID`, a job number, an exit file or `pid:PID`): heavy runs every machine's jobs, a Steam Deck run included (`heavy --machine steamdeck`), so the `bench-queue:` and `screenshot:` handles and their waiters are gone and a sealed wait set is waited on with one `heavy wait`.

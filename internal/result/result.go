@@ -60,6 +60,10 @@ type Result struct {
 	// Resume is a suspended turn's one resume; ResumeOf the turn this job resumes.
 	Resume   *jobs.ResumeClaim `json:"resume,omitempty"`
 	ResumeOf *jobs.JobRef      `json:"resume_of,omitempty"`
+	// ContinuedBy is the next job of a suspended turn's session when that
+	// session went on without its resume claim (resumed by hand): the turn
+	// counts as resumed, and no follower resumes it again.
+	ContinuedBy *jobs.JobRef `json:"continued_by,omitempty"`
 	// KeyReused says a launch's caller key already named this job, so no
 	// second turn started.
 	KeyReused bool `json:"key_reused,omitempty"`

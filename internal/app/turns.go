@@ -267,7 +267,34 @@ func TurnRecord(res *result.Result, store jobs.Store, job jobs.Job) error {
 		return err
 	}
 	res.ResumeOf = job.ResumeOf
+	if end != nil && end.Kind == jobs.TurnSuspended && res.Resume == nil {
+		if res.ContinuedBy, err = continuedBy(job); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// continuedBy is the next job of a suspended, unclaimed turn's session: a
+// resume started without the claim (by hand, or by a follower from before the
+// claim existed). The session went on there, so the turn counts as resumed.
+func continuedBy(job jobs.Job) (*jobs.JobRef, error) {
+	session := job.Session()
+	if session == "" {
+		return nil, nil
+	}
+	refs, err := sessionRefs(session)
+	if err != nil {
+		return nil, err
+	}
+	var next *jobs.JobRef
+	for i, ref := range refs {
+		// Job ids begin with their UTC launch time, so a later id is a later launch.
+		if ref.ID > job.ID && (next == nil || ref.ID < next.ID) {
+			next = &refs[i]
+		}
+	}
+	return next, nil
 }
 
 // JobRecord is one job's whole record by id: its result (the final message
@@ -370,8 +397,8 @@ func (s *Service) OpenContinuations(ctx context.Context) ([]result.Result, error
 		if err != nil {
 			return nil, err
 		}
-		if res.TurnEnd == nil || res.TurnEnd.Kind != jobs.TurnSuspended || res.Resume != nil {
-			// Resumed or gone since it was listed: drop it from the list.
+		if res.TurnEnd == nil || res.TurnEnd.Kind != jobs.TurnSuspended || res.Resume != nil || res.ContinuedBy != nil {
+			// Resumed, continued by a later job of its session, or gone since it was listed: drop it from the list.
 			_ = jobs.CloseContinuation(ref.ID)
 			continue
 		}
@@ -419,6 +446,11 @@ func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, i
 		end := res.TurnEnd
 		if end == nil || end.Kind != jobs.TurnSuspended {
 			return res, endCode(end, res), nil
+		}
+		if res.Resume == nil && res.ContinuedBy != nil {
+			say(fmt.Sprintf("peeragent wait: job %s's session went on as job %s without its resume claim; following that job", id, res.ContinuedBy.ID))
+			id, cwd = res.ContinuedBy.ID, res.ContinuedBy.CWD
+			continue
 		}
 		if res.Resume != nil {
 			next, err := s.followClaim(ctx, store, job, *res.Resume, say)

@@ -385,3 +385,38 @@ func TestParkTakesEachRunnersHandleForms(t *testing.T) {
 		}
 	}
 }
+
+func TestATurnWhoseSessionWentOnByHandIsNeitherListedNorResumedAgain(t *testing.T) {
+	fakeHeavy(t)
+	followInterval = 20 * time.Millisecond
+	t.Cleanup(func() { followInterval = 2 * time.Second })
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	cwd := t.TempDir()
+	parked := suspendedTurn(t, service, cwd)
+	// Someone resumed the session by hand, with no claim on the parked turn.
+	byHand, err := service.Launch(context.Background(), normalizedDelegation(t, input.Delegation{Agent: "codex", Model: "astra", CWD: cwd, TaskText: "carry on", Resume: parked.Session()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launcher.count() != 1 {
+		t.Fatalf("%d jobs started by hand", launcher.count())
+	}
+	open, err := service.OpenContinuations(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range open {
+		if each.Metadata.JobID == parked.ID {
+			t.Fatalf("a turn whose session went on is still listed as parked")
+		}
+	}
+	res, code, err := service.Follow(context.Background(), WaitRequest{JobID: parked.ID, CWD: cwd})
+	if err != nil || code != WaitExitFinished || res.Metadata.JobID != byHand.Metadata.JobID || launcher.count() != 1 {
+		t.Fatalf("follow: %v exit %d job %s, started %d", err, code, res.Metadata.JobID, launcher.count())
+	}
+	rows, err := service.SessionJobs(context.Background(), parked.Session())
+	if err != nil || len(rows) != 2 || rows[0].ResumedBy != byHand.Metadata.JobID {
+		t.Fatalf("lineage %#v %v", rows, err)
+	}
+}

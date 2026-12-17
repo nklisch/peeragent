@@ -218,6 +218,10 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   session began with, the commit and branch its work began at, each member's
   answer, and the session's unread mail as pending messages (`origin` names the
   job it continues).
+- A suspended turn whose session went on without the claim (a later job of its
+  session, resumed by hand) counts as resumed by that job: `continued_by` names
+  it, `wait` follows it instead of resuming the turn again, the turn's row
+  names it in `resumed_by`, and `list --parked` leaves the turn out.
 - `wait --parked` follows every suspended turn no follower has resumed yet.
 - `job <job-id>` reads one job by id: its result (the final message once it
   ended) with `turn_end`, the live `wait_set` and `report` while it runs,
