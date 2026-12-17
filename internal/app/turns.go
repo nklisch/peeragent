@@ -288,10 +288,30 @@ func continuedBy(job jobs.Job) (*jobs.JobRef, error) {
 		return nil, err
 	}
 	var next *jobs.JobRef
+	var nextAt time.Time
 	for i, ref := range refs {
-		// Job ids begin with their UTC launch time, so a later id is a later launch.
-		if ref.ID > job.ID && (next == nil || ref.ID < next.ID) {
-			next = &refs[i]
+		if ref.ID == job.ID {
+			continue
+		}
+		// A job id begins with its UTC launch second: an earlier second is an
+		// earlier launch, and within one second the records' times decide.
+		refSecond, _, _ := strings.Cut(ref.ID, "-")
+		jobSecond, _, _ := strings.Cut(job.ID, "-")
+		if refSecond < jobSecond {
+			continue
+		}
+		later, err := jobs.NewStore(ref.CWD).Load(ref.ID)
+		if err != nil {
+			if refSecond == jobSecond {
+				continue
+			}
+			later.CreatedAt = job.CreatedAt.Add(time.Second)
+		}
+		if !later.CreatedAt.After(job.CreatedAt) {
+			continue
+		}
+		if next == nil || later.CreatedAt.Before(nextAt) {
+			next, nextAt = &refs[i], later.CreatedAt
 		}
 	}
 	return next, nil
