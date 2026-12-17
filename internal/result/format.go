@@ -22,7 +22,7 @@ func FormatText(res Result) string {
 	if res.Metadata.JobID != "" {
 		fmt.Fprintf(&b, "Job: %s\n", res.Metadata.JobID)
 		if res.Status == StatusRunning {
-			fmt.Fprintf(&b, "Wait: peeragent --wait %s\n", res.Metadata.JobID)
+			fmt.Fprintf(&b, "Wait: peeragent wait %s\n", res.Metadata.JobID)
 		}
 		b.WriteString("\n")
 	}

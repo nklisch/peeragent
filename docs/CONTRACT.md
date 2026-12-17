@@ -163,6 +163,80 @@ Options:
   it sends SIGTERM to the async process group, then sends SIGKILL after a
   5-second grace period when the group is still running.
 
+## Turns
+
+A job is one turn of an agent session. A turn ends in one of five kinds, sealed
+into `turn_end` with the result: `suspended` (it parked on jobs it waits on),
+`finished` (it handed back, with the report it declared when it did), `canceled`,
+`limited` (a usage, capacity, output or sign-in stop) or `failed`. A follower
+acts on the kind alone; no report text is parsed.
+
+```text
+peeragent park <handle>... [--first] [--optional <handle>]...
+peeragent park --job <job-id> <handle>...
+peeragent finish --report <file>
+peeragent wait <job-id> [--cwd DIR] [--fresh-in DIR] [--json | --text]
+peeragent wait --parked
+peeragent job <job-id> [--cwd DIR] [--json | --text]
+peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
+```
+
+- `park`, inside a peer turn, registers the handles the turn waits on in its
+  wait set (`wait-set.json`): `heavy:JOB_ID` (as heavy's receipt prints it inside
+  a peer turn), a heavy job number, `#N`, job id, exit file or `pid:PID`;
+  `bench-queue:ID` or `bench-queue:MACHINE:ID`; `screenshot:ID`.
+  Each handle is checked with its runner before it is kept (`heavy wait
+  --longest 1s --json`, `bench-queue show --json`, the repository's
+  `tools/screenshots.py wait --max-minutes 0`); a handle its runner does not
+  know is refused, and one that has already ended counts at once. Members are
+  required unless named with `--optional`; `--first` makes the whole set wake at
+  its first member's end. Parking again adds to the set. The turn then ends; its
+  worker seals the set into `turn_end` with the result.
+- The sealed end lists in `turn_end.unwatched` the live heavy jobs the turn
+  submitted that its set leaves out. Nothing resumes or cancels on them; the
+  follower adds one with `park --job <job-id> <handle>` while the turn is
+  unresumed, or leaves it.
+- `finish --report <file>`, inside a peer turn, keeps the report's text (at most
+  256 KiB) in `report.json`, of the kind the launch declared with `--returns`
+  (`report` when it declared none), and drops any wait set: a turn either parks
+  or finishes. The report stays readable after its file and folder are removed.
+- `wait <job-id>` follows a job to its hand-off. When a turn ends suspended, it
+  waits on the set through each member's runner (`heavy wait [--all]`,
+  `bench-queue wait --reconnect-for 3600`, `tools/screenshots.py wait`), then
+  resumes the session once with a prompt holding each runner's answer and a
+  line to read its inbox first, and follows the new job. The resume is claimed
+  in `resume.json` with the new job's id, created exclusively, before that job
+  is created or spawned: any number of followers resume a turn once. A claim
+  whose claimer is gone (by its recorded boot, PID and start identity) is taken
+  over: a claimed job created but never started is started, and a claim whose
+  job was never created is cleared and claimed again. A Codex resume retries a
+  usage or capacity stop up to the suspended job's `--retry-capacity`, or 3.
+  Exits `0` when the last turn finished, `1` when it failed, was canceled or
+  was limited, and `4` when a resume could not start. Progress goes to stderr;
+  the hand-off's result (with `turn_end`) to stdout.
+- A suspended turn whose folder no longer exists is refused with exit `4`;
+  `--fresh-in DIR` continues it as a new conversation in DIR, with the task its
+  session began with, the commit and branch its work began at, each member's
+  answer, and the session's unread mail as pending messages (`origin` names the
+  job it continues).
+- `wait --parked` follows every suspended turn no follower has resumed yet.
+- `job <job-id>` reads one job by id: its result (the final message once it
+  ended) with `turn_end`, the live `wait_set` and `report` while it runs,
+  `resume` (the claim) and `resume_of`.
+- `list --session S` lists a session's jobs oldest first wherever each ran,
+  with each row's `turn_end` kind and `resumed_by`; `--checkout DIR` one
+  checkout's jobs; `--parked` the open suspended turns. The session listing
+  reads `index/session-jobs/`, which holds every job of a session that began
+  after it existed; an older session is completed there once from the full
+  index the first time it is read.
+
+A launch takes `--key <key>`, the caller's key for one intended turn: a launch
+under a key that already started a job whose record still exists returns that
+job (`key_reused: true`) and starts no second turn. `--returns <kind>` declares
+the kind of report the turn hands back with `finish`. Every launch's result
+names `metadata.wait_command`, `peeragent wait <job-id>`, and the async launch
+prints it to stderr.
+
 ## Job Messages
 
 ```text
@@ -391,12 +465,15 @@ when available.
 ## Working Directory
 
 The default working directory for new tasks is the current host directory.
-Git jobs live under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
+Every job lives under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
 The state root defaults to the user cache's `peeragent` directory. Set
 `PEERAGENT_STATE_DIR` to an absolute path outside checkout cleanup. The hash
-uses the checkout root. Workspace-write Codex gets write access to its own job
-directory. Outside Git, jobs use `.peeragent/jobs/` in the target directory.
-Existing Git-admin and checkout-local jobs keep their original files and locks.
+uses the checkout root, or the target directory itself outside Git, so removing
+a worktree or a scratch folder never takes a job's record, report or inbox.
+Workspace-write Codex gets write access to its own job directory. Existing
+Git-admin and checkout-local jobs keep their original files and locks. A state
+folder that cannot hold records leaves a job outside Git in the directory's own
+`.peeragent/jobs/`.
 
 After worktree removal, use `--status ID`, `--jobs` from the repository, or
 `--jobs --all` from anywhere. Each Git launch removes terminal record folders
@@ -856,6 +933,8 @@ spaces. Relative directories resolve against the caller's directory.
 - `4`: Async job lookup failed.
 - `5`: `--wait` or `--wait-any` returned a job that ended with messages to it
   unread. The result is printed as usual; only the exit code differs.
+- `peeragent wait` exits `0` when the last turn finished, `1` when it failed,
+  was canceled or was limited, and `4` when a resume could not start.
 - `6`: `--wait`, `--wait-any` or `--result` returned a job that ended with its
   record folder gone (most often its worktree removed) and no final result
   kept. The result reads `interrupted` with stop reason `worktree_removed`
@@ -896,12 +975,18 @@ Windows retains the worker's native handle until its wait completes.
   target.log     raw target stdout+stderr written after the attempt exits
   message.txt    latest completed agent message, written as received (untruncated)
   result.json    final result, written by child, cancellation, or lost-worker recovery
+  wait-set.json  what the turn parked on, mode 0600
+  report.json    the report the turn finished with, mode 0600
+  resume.json    a suspended turn's one resume claim, created exclusively, mode 0600
   lock.guard     persistent kernel-lock inode; lock contains the transient owner identity
 ```
 
 The private per-user lookup index is stored under
-`<os.UserCacheDir()>/peeragent/index/{jobs,sessions}/`, or
-`$PEERAGENT_STATE_DIR/index/{jobs,sessions}/` when overridden. Keys are hashed;
+`<os.UserCacheDir()>/peeragent/index/{jobs,sessions,session-jobs,keys,parked}/`, or
+`$PEERAGENT_STATE_DIR/index/...` when overridden. `session-jobs/<hash>/` holds one
+file a job of the session (its folder) and `complete` once it holds them all;
+`keys/` maps a caller key to its job; `parked/` lists suspended turns until
+their resume is claimed. Keys are hashed;
 session values are absolute working directories. Job values are compact JSON
 metadata; legacy path-only job entries are still accepted. Index directories use `0700` and
 files `0600` on Unix. Independent atomic entries support concurrent launches

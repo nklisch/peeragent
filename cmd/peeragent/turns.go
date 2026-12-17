@@ -1,0 +1,241 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/nklisch/peeragent/internal/app"
+	"github.com/nklisch/peeragent/internal/input"
+	"github.com/nklisch/peeragent/internal/jobs"
+	"github.com/nklisch/peeragent/internal/result"
+)
+
+// runTurnCommand runs job, list, park, finish and wait.
+func runTurnCommand(ctx context.Context, req input.Request) error {
+	turn := req.Turn
+	switch turn.Command {
+	case "job":
+		res, err := applicationService.JobRecord(ctx, app.JobRequest{CWD: turn.CWD, JobID: turn.JobID})
+		if err != nil {
+			return err
+		}
+		if err := writeResult(req, res); err != nil {
+			return err
+		}
+		if res.Status == result.StatusNotFound {
+			return exitStatus(4)
+		}
+		if !req.JSON {
+			printTurn(os.Stdout, res)
+		}
+		return nil
+	case "list":
+		var records []result.JobStatus
+		var err error
+		switch {
+		case turn.Session != "":
+			records, err = applicationService.SessionJobs(ctx, turn.Session)
+		case turn.Checkout != "":
+			records, err = applicationService.ListJobs(ctx, turn.Checkout, false)
+		default:
+			var open []result.Result
+			if open, err = applicationService.OpenContinuations(ctx); err != nil {
+				return err
+			}
+			return writeTurnResults(req, open)
+		}
+		if err != nil {
+			return err
+		}
+		if req.JSON {
+			encoder := json.NewEncoder(os.Stdout)
+			for _, record := range records {
+				if err := encoder.Encode(record); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		_, err = fmt.Fprint(os.Stdout, result.FormatJobStatuses(records))
+		return err
+	case "park":
+		return park(ctx, req)
+	case "finish":
+		store, id, err := currentJob()
+		if err != nil {
+			return fmt.Errorf("finish records the report of the running peer turn: %w", err)
+		}
+		receipt, err := applicationService.Finish(store, id, turn.Report)
+		if err != nil {
+			return err
+		}
+		if req.JSON {
+			return json.NewEncoder(os.Stdout).Encode(receipt)
+		}
+		fmt.Printf("peeragent: job %s finishes with its %s report (%s, %d bytes); end your turn now\n", id, receipt.Report.Kind, receipt.Report.Path, len(receipt.Report.Text))
+		if receipt.Dropped > 0 {
+			fmt.Printf("peeragent: the %d handle(s) this turn parked on are dropped: a turn either parks or finishes\n", receipt.Dropped)
+		}
+		return nil
+	case "wait":
+		return follow(ctx, req)
+	}
+	return &usageError{}
+}
+
+func park(ctx context.Context, req input.Request) error {
+	turn := req.Turn
+	parkReq := app.ParkRequest{Handles: turn.Handles, Optional: turn.Optional, First: turn.First}
+	if turn.JobID != "" {
+		parkReq.Store, parkReq.JobID, parkReq.Follower = jobs.NewStore(turn.CWD), turn.JobID, true
+	} else {
+		store, id, err := currentJob()
+		if err != nil {
+			return fmt.Errorf("park registers what the running peer turn waits on (a follower adds to a suspended turn with --job JOB): %w", err)
+		}
+		parkReq.Store, parkReq.JobID = store, id
+	}
+	receipt, err := applicationService.Park(ctx, parkReq)
+	if err != nil {
+		return err
+	}
+	if req.JSON {
+		return json.NewEncoder(os.Stdout).Encode(receipt)
+	}
+	for _, member := range receipt.Members {
+		state := member.State
+		if member.Ended {
+			state += ", already ended: counts at once"
+		}
+		required := ""
+		if !member.Required {
+			required = " (optional)"
+		}
+		fmt.Printf("parked: %s %s%s (%s)\n", member.Kind, member.Handle, required, state)
+	}
+	if receipt.Sealed {
+		fmt.Printf("peeragent: job %s's wait set now holds %d handle(s) (%s); its follower resumes it once when they end\n", receipt.JobID, len(receipt.Members), receipt.Mode)
+		return nil
+	}
+	fmt.Printf("peeragent: this turn waits on %d handle(s) (%s). End your turn now: peeragent resumes you once when they end, with their results.\n", len(receipt.Members), receipt.Mode)
+	if receipt.Ended == len(receipt.Members) {
+		fmt.Println("peeragent: every one has already ended: read their results now and carry on instead of ending your turn.")
+	}
+	return nil
+}
+
+func follow(ctx context.Context, req input.Request) error {
+	turn := req.Turn
+	var mu sync.Mutex
+	say := func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		fmt.Fprintln(os.Stderr, line)
+	}
+	if !turn.Parked {
+		res, code, err := applicationService.Follow(ctx, app.WaitRequest{JobID: turn.JobID, CWD: turn.CWD, FreshIn: turn.FreshIn, Say: say})
+		if err != nil {
+			say("peeragent wait: " + err.Error())
+		}
+		if res.Metadata.JobID != "" || res.Status != "" {
+			if writeErr := writeResult(req, res); writeErr != nil {
+				return writeErr
+			}
+			if !req.JSON {
+				printTurn(os.Stdout, res)
+			}
+		}
+		if code != 0 {
+			return exitStatus(code)
+		}
+		return nil
+	}
+	open, err := applicationService.OpenContinuations(ctx)
+	if err != nil {
+		return err
+	}
+	if len(open) == 0 {
+		say("peeragent wait --parked: no suspended turn waits for a follower")
+		return nil
+	}
+	var wg sync.WaitGroup
+	worst := 0
+	for _, each := range open {
+		wg.Add(1)
+		go func(id, cwd string) {
+			defer wg.Done()
+			res, code, err := applicationService.Follow(ctx, app.WaitRequest{JobID: id, CWD: cwd, Say: say})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "peeragent wait: "+err.Error())
+			}
+			if encoded, encodeErr := result.FormatJSON(res); encodeErr == nil {
+				fmt.Fprintln(os.Stdout, string(encoded))
+			}
+			if code > worst {
+				worst = code
+			}
+		}(each.Metadata.JobID, each.Metadata.CWD)
+	}
+	wg.Wait()
+	if worst != 0 {
+		return exitStatus(worst)
+	}
+	return nil
+}
+
+func writeTurnResults(req input.Request, results []result.Result) error {
+	for _, res := range results {
+		if req.JSON {
+			encoded, err := result.FormatJSON(res)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(os.Stdout, string(encoded))
+			continue
+		}
+		fmt.Printf("%s suspended on %s (%s), in %s\n", res.Metadata.JobID, membersText(res.TurnEnd), res.TurnEnd.WaitSet.Mode, res.Metadata.CWD)
+	}
+	return nil
+}
+
+func membersText(end *jobs.TurnEnd) string {
+	if end == nil || end.WaitSet == nil {
+		return "nothing"
+	}
+	var parts []string
+	for _, member := range end.WaitSet.Members {
+		parts = append(parts, member.Kind+" "+member.Handle)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// printTurn adds a turn's end to a text result: how it ended, its report's
+// head, and what it parked on.
+func printTurn(out *os.File, res result.Result) {
+	end := res.TurnEnd
+	if end == nil {
+		if res.WaitSet != nil {
+			fmt.Fprintf(out, "Parked so far: %s (%s)\n", membersText(&jobs.TurnEnd{WaitSet: res.WaitSet}), res.WaitSet.Mode)
+		}
+		return
+	}
+	fmt.Fprintf(out, "Turn end: %s\n", end.Kind)
+	if end.Kind == jobs.TurnSuspended {
+		fmt.Fprintf(out, "Waits on: %s (%s)\n", membersText(end), end.WaitSet.Mode)
+	}
+	for _, live := range end.Unwatched {
+		fmt.Fprintf(out, "Left live outside its wait set: %s %s (%s)\n", live.Kind, live.Job, live.State)
+	}
+	if res.Resume != nil {
+		fmt.Fprintf(out, "Resumed as: job %s\n", res.Resume.Job)
+	}
+	if end.Report != nil {
+		fmt.Fprintf(out, "Report (%s, %s):\n%s\n", end.Report.Kind, end.Report.Path, jobs.TrimmedReport(end.Report.Text, 2000))
+	}
+}

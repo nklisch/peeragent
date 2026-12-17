@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/heavy"
 	"github.com/nklisch/peeragent/internal/jobs"
@@ -374,6 +375,7 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 	res.PendingHeavySteps = heavy.Pending(job.CWD, pid, session)
 	targetStatus := JobStatusFromResult(res.Status)
 	recordMissing := false
+	var sealed *jobs.TurnEnd
 	// The result waits for the lock as long as another process holds it: a
 	// holder slow to let go never turns a finished job into a failed one.
 	err := store.WithJobLockBlocking(job.ID, func() error {
@@ -400,6 +402,23 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 		}
 		res.Metadata.ResumeWarning = current.ResumeWarning
 		setResultJobMetadata(&res, current)
+		// Seal the turn with its result: what it parked on or finished with,
+		// and the live jobs it submitted outside its wait set.
+		set, err := store.ReadWaitSet(job.ID)
+		if err != nil {
+			return err
+		}
+		report, err := store.ReadReport(job.ID)
+		if err != nil {
+			return err
+		}
+		sealed = jobs.EndOfTurn(targetStatus, set, report, time.Now())
+		var live []jobs.LiveJob
+		for _, step := range res.PendingHeavySteps {
+			live = append(live, jobs.LiveJob{Kind: RunnerHeavy, Job: step.Job, State: step.State, Command: step.Command})
+		}
+		sealed.Unwatched = jobs.UnwatchedJobs(set, live)
+		res.TurnEnd, current.TurnEnd = sealed, sealed
 		if err := WriteJobResult(current.ResultPath, res); err != nil {
 			return err
 		}
@@ -419,6 +438,12 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 	removeErr := store.RemovePID(job.ID)
 	if err != nil {
 		return err
+	}
+	if session != "" {
+		removeErr = errors.Join(removeErr, jobs.IndexSessionJob(session, job.ID, job.CWD))
+	}
+	if sealed != nil && sealed.Kind == jobs.TurnSuspended {
+		removeErr = errors.Join(removeErr, jobs.OpenContinuation(job.ID, job.CWD))
 	}
 	return removeErr
 }

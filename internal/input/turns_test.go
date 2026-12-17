@@ -1,0 +1,42 @@
+package input
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestTurnCommandsParseTheirOneShape(t *testing.T) {
+	getwd := func() (string, error) { return "/work", nil }
+	park, err := Parse([]string{"park", "197233", "--optional", "/s/x.exit", "bench-queue:6716", "--first", "--text"}, nil, getwd)
+	if err != nil || park.Turn == nil || park.Turn.Command != "park" || !park.Turn.First || park.JSON ||
+		strings.Join(park.Turn.Handles, ",") != "197233,bench-queue:6716" || strings.Join(park.Turn.Optional, ",") != "/s/x.exit" {
+		t.Fatalf("park %#v %v", park.Turn, err)
+	}
+	list, err := Parse([]string{"list", "--session", "abc"}, nil, getwd)
+	if err != nil || list.Turn.Session != "abc" || !list.JSON {
+		t.Fatalf("list %#v %v", list.Turn, err)
+	}
+	if _, err := Parse([]string{"list", "--session", "abc", "--parked"}, nil, getwd); err == nil {
+		t.Fatal("list took two scopes")
+	}
+	if _, err := Parse([]string{"list"}, nil, getwd); err == nil || !strings.Contains(err.Error(), "--jobs --all") {
+		t.Fatalf("an unscoped list: %v", err)
+	}
+	wait, err := Parse([]string{"wait", "20261217T080729Z-37f3d9d0", "--cwd", "/w", "--fresh-in", "/r"}, nil, getwd)
+	if err != nil || wait.Turn.JobID != "20261217T080729Z-37f3d9d0" || wait.Turn.CWD != "/w" || wait.Turn.FreshIn != "/r" {
+		t.Fatalf("wait %#v %v", wait.Turn, err)
+	}
+	if _, err := Parse([]string{"wait", "not-a-job"}, nil, getwd); err == nil {
+		t.Fatal("wait took a malformed job id")
+	}
+	if _, err := Parse([]string{"finish"}, nil, getwd); err == nil {
+		t.Fatal("finish took no report")
+	}
+	launch, err := Parse([]string{"--agent", "codex", "--model", "luna", "--async", "--key", "judge:ev-1", "--returns", "handoff", "--", "work"}, nil, getwd)
+	if err != nil || launch.Key != "judge:ev-1" || launch.Returns != "handoff" {
+		t.Fatalf("launch %#v %v", launch, err)
+	}
+	if _, err := Parse([]string{"--agent", "codex", "--model", "luna", "--returns", "Hand Off", "--", "work"}, nil, getwd); err == nil {
+		t.Fatal("a return kind of two words was taken")
+	}
+}

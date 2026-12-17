@@ -32,6 +32,10 @@ func TestRemovedWorktreeJobsAndResumeCLI(t *testing.T) {
 	if err := os.RemoveAll(cwd); err != nil {
 		t.Fatal(err)
 	}
+	// The record of a job launched before records left the folder went with it.
+	if err := os.RemoveAll(filepath.Dir(job.LogPath)); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.RemoveAll(filepath.Join(os.Getenv("PEERAGENT_STATE_DIR"), "index", "results")); err != nil {
 		t.Fatal(err)
 	}
@@ -84,11 +88,25 @@ func TestRemovedWorktreeJobsAndResumeCLI(t *testing.T) {
 
 // removedWorktreeJob is a job in its own worktree, with the test process as
 // its recorded worker, whose worktree is then removed with the record in it.
+// legacyTestJob is a job launched before records left their folder: its
+// record lives in the folder and goes with it.
+func legacyTestJob(t *testing.T, cwd string) (jobs.Job, jobs.Store) {
+	t.Helper()
+	store := jobs.Store{Root: filepath.Join(cwd, ".peeragent", "jobs")}
+	job, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Model: "gpt-6.1-sol", Effort: "high", JSON: true}, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.IndexJob(job.ID, cwd); err != nil {
+		t.Fatal(err)
+	}
+	return job, store
+}
+
 func removedWorktreeJob(t *testing.T) jobs.Job {
 	t.Helper()
 	cwd := t.TempDir()
-	job := indexedTestJob(t, cwd)
-	store := jobs.NewStore(cwd)
+	job, store := legacyTestJob(t, cwd)
 	if err := app.RecordJobProgress(store, job.ID, executil.Progress{Event: "thread.started", AgentSession: "removed-session"}); err != nil {
 		t.Fatal(err)
 	}
@@ -186,8 +204,8 @@ func TestJobEndedWithItsWorktreeWithoutAResult(t *testing.T) {
 	}
 	// Control: a job with no worker on record at all reads the same.
 	bare := t.TempDir()
-	job := indexedTestJob(t, bare)
-	if err := app.RecordJobProgress(jobs.NewStore(bare), job.ID, executil.Progress{Event: "thread.started", AgentSession: "bare-session"}); err != nil {
+	job, bareStore := legacyTestJob(t, bare)
+	if err := app.RecordJobProgress(bareStore, job.ID, executil.Progress{Event: "thread.started", AgentSession: "bare-session"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(bare); err != nil {

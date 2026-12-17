@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strings"
@@ -156,8 +157,49 @@ func (s *Service) launchJob(ctx context.Context, delegation input.Delegation, st
 	if err := ctx.Err(); err != nil {
 		return failedDelegationResult(delegation, err), err
 	}
-	return protectSession(delegation, func(previous []jobs.Job) (result.Result, error) { return s.launch(delegation, start, previous) })
+	launch := func() (result.Result, error) {
+		return protectSession(delegation, func(previous []jobs.Job) (result.Result, error) { return s.launch(delegation, start, previous) })
+	}
+	if delegation.Key == "" {
+		return launch()
+	}
+	// A caller key names one intended turn: a relaunch under it returns the
+	// job it started, so a retried request never starts a second turn.
+	var res result.Result
+	var launchErr error
+	keyed, reused, err := jobs.WithLaunchKey(delegation.Key, func(prior jobs.KeyedLaunch) (bool, error) {
+		_, err := jobs.NewStore(prior.CWD).Load(prior.ID)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return err == nil, err
+	}, func() (jobs.KeyedLaunch, error) {
+		res, launchErr = launch()
+		if launchErr != nil {
+			return jobs.KeyedLaunch{}, launchErr
+		}
+		return jobs.KeyedLaunch{ID: res.Metadata.JobID, CWD: delegation.CWD}, nil
+	})
+	if launchErr != nil {
+		return res, launchErr
+	}
+	if err != nil {
+		return failedDelegationResult(delegation, err), err
+	}
+	if reused {
+		prior, err := s.JobStatus(ctx, JobRequest{CWD: keyed.CWD, JobID: keyed.ID})
+		if err != nil {
+			return failedDelegationResult(delegation, err), err
+		}
+		prior.KeyReused = true
+		prior.Metadata.WaitCommand = waitCommand(keyed.ID)
+		return prior, nil
+	}
+	return res, nil
 }
+
+// waitCommand is the one command that follows a job to its hand-off.
+func waitCommand(id string) string { return "peeragent wait " + id }
 
 func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Job) error, previous []jobs.Job) (result.Result, error) {
 	for _, prior := range previous {
@@ -184,7 +226,7 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	}
 	delegation.TaskText = movedFolderNote(delegation, previous) + delegation.TaskText
 	store := jobs.NewStore(delegation.CWD)
-	job, err := store.Create(delegation.CWD, execSpecFromDelegation(delegation), delegation.TaskText)
+	job, err := store.CreateWithID(delegation.JobID, delegation.CWD, execSpecFromDelegation(delegation), delegation.TaskText)
 	if err != nil {
 		wrapped := fmt.Errorf("create async job: %w", err)
 		return failedDelegationResult(delegation, wrapped), wrapped
@@ -196,6 +238,10 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	if delegation.Resume != "" {
 		job.Origin = originOf(previous)
 	}
+	if delegation.Origin != nil {
+		job.Origin = delegation.Origin
+	}
+	job.Key, job.ResumeOf = delegation.Key, delegation.ResumeOf
 
 	for _, prior := range previous {
 		if prior.IndexedOnly {
@@ -203,6 +249,7 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 		}
 		job.InboxSources = append(job.InboxSources, jobs.InboxSource{JobID: prior.ID, CWD: prior.CWD})
 	}
+	job.InboxSources = append(job.InboxSources, delegation.InboxFrom...)
 	if branch, err := exec.Command("git", "-C", job.CWD, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
 		job.Branch = strings.TrimSpace(string(branch))
 	}
@@ -216,6 +263,9 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 		return failedJobResult(delegation, job, err), err
 	}
 	_, indexErr := jobs.WriteIndexedJob(jobs.JobIndexEntry(job))
+	if indexErr == nil && job.Session() != "" {
+		indexErr = jobs.IndexSessionJob(job.Session(), job.ID, job.CWD)
+	}
 	if indexErr == nil {
 		indexErr = jobs.PruneJobIndex()
 	}
@@ -252,6 +302,7 @@ func execSpecFromDelegation(delegation input.Delegation) jobs.ExecSpec {
 		ResumeAccount:   delegation.ResumeAccount,
 		JSON:            true,
 		FullAccess:      delegation.FullAccess,
+		Returns:         delegation.Returns,
 	}
 }
 
@@ -274,6 +325,7 @@ func runningJobResult(delegation input.Delegation, job jobs.Job) result.Result {
 			Model:            delegation.Model,
 			ExitCode:         0,
 			JobID:            job.ID,
+			WaitCommand:      waitCommand(job.ID),
 		},
 	}
 }

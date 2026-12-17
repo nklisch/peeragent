@@ -72,6 +72,13 @@ type Job struct {
 	// Origin is the job that began a resumed session's work, whose prompt is
 	// the task a fresh conversation continues.
 	Origin *JobRef `json:"origin,omitempty"`
+	// Key is the caller's key for this launch: a launch with the same key
+	// returns this job instead of starting another.
+	Key string `json:"key,omitempty"`
+	// ResumeOf is the suspended turn this job resumes.
+	ResumeOf *JobRef `json:"resume_of,omitempty"`
+	// TurnEnd is the turn's sealed end, written by its worker with the result.
+	TurnEnd *TurnEnd `json:"turn_end,omitempty"`
 }
 
 // A pointer distinguishes an absent legacy marker from an explicitly disabled
@@ -100,6 +107,8 @@ type ExecSpec struct {
 	// account the resumed session lives on, found at launch.
 	Account       string `json:"account,omitempty"`
 	ResumeAccount string `json:"resume_account,omitempty"`
+	// Returns is the kind of report the turn hands back with finish --report.
+	Returns string `json:"returns,omitempty"`
 }
 
 type Store struct {
@@ -122,12 +131,26 @@ func NewStore(cwd string) Store {
 	top, common, _ := strings.Cut(top, "\n")
 	gitDir = strings.TrimSpace(gitDir)
 	if !filepath.IsAbs(gitDir) {
-		store := Store{Root: local}
-		// The index keeps the original cwd, even for nested launches.
+		// The index keeps the original cwd, even for nested launches; a removed
+		// checkout or folder is found by walking up to its records.
 		if _, err := os.Stat(cwd); os.IsNotExist(err) {
-			return removedCheckoutStore(cwd, store)
+			return removedCheckoutStore(cwd, Store{Root: local})
 		}
-		return store
+		// Outside Git the folder itself is the checkout: its records live in
+		// the user's store like a Git checkout's, so removing the folder (a
+		// scratch folder, most often) never takes them. Jobs launched before
+		// keep their files in the folder's own .peeragent/jobs.
+		// A state folder that cannot hold records (an index failure warns and
+		// never stops a launch) leaves them in the folder, as before.
+		records, err := recordsRoot()
+		if err == nil {
+			err = os.MkdirAll(records, 0o700)
+		}
+		if err != nil {
+			return Store{Root: local}
+		}
+		checkout := filepath.Clean(cwd)
+		return Store{Root: checkoutJobs(records, checkout), records: records, checkout: checkout, workspaceRoot: local}
 	}
 	// Bare repositories can report a Git directory even when --show-toplevel fails.
 	store := Store{gitRoot: filepath.Join(gitDir, "peeragent", "jobs"), workspaceRoot: local}
@@ -158,8 +181,22 @@ type JobRef struct {
 }
 
 func (s Store) Create(cwd string, spec ExecSpec, prompt string) (Job, error) {
-	id, err := newID()
-	if err != nil {
+	return s.CreateWithID("", cwd, spec, prompt)
+}
+
+// NewJobID allocates a job id before its record exists, for a launch that must
+// record the id elsewhere first (a resume claim, a caller key).
+func NewJobID() (string, error) { return newID() }
+
+// CreateWithID creates a job under an id allocated by NewJobID; an empty id
+// allocates one.
+func (s Store) CreateWithID(id, cwd string, spec ExecSpec, prompt string) (Job, error) {
+	if id == "" {
+		var err error
+		if id, err = newID(); err != nil {
+			return Job{}, err
+		}
+	} else if err := ValidateID(id); err != nil {
 		return Job{}, err
 	}
 	now := time.Now().UTC()

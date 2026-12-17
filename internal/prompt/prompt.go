@@ -15,7 +15,15 @@ const MessagingPreamble = MessagingPreambleIntro + "\n" +
 	"Your final handback carries the final status, so don't repeat it in a message.\n" +
 	"After asking a question, watch your inbox for the answer: run `peeragent inbox` every few minutes, between steps,\n" +
 	"until it arrives, and keep doing independent work meanwhile.\n" +
-	"Never use terminal, desktop or keyboard input to contact the launching session."
+	"Never use terminal, desktop or keyboard input to contact the launching session.\n" +
+	TurnPreamble
+
+// TurnPreamble is how a turn waits and hands back: by command, so its end is a
+// record its follower reads, never a line parsed from its final message.
+const TurnPreamble = "To wait on a long job you started (a heavy job, a bench machine's job, a screenshot request), run\n" +
+	"`peeragent park HANDLE...` and end your turn: you are resumed once when they all end, with their results.\n" +
+	"Never poll a job in the foreground. When your task names a report file to hand back, run\n" +
+	"`peeragent finish --report FILE` before you end your turn."
 
 func BuildForAgent(agentName string, taskText string) string {
 	return BuildWithOptions(agentName, taskText, false)

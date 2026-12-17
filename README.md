@@ -108,16 +108,16 @@ Example prompts:
 
 The host assistant remains responsible for reading the wrapper result and
 explaining the outcome to you. For substantive work, the skill prefers
-`--async`, starts `--wait <job-id>` through native background monitors or
-completion wake-ups when available, and reads the terminal result.
+`--async`, starts `peeragent wait <job-id>` through native background monitors
+or completion wake-ups when available, and reads the hand-off result.
 
 ## Why Peeragent Uses Skills And A CLI
 
 Peeragent deliberately uses a host skill that invokes the bundled CLI instead of
 registering an MCP server. The skill prefers `--async` for substantive work and
-runs `--wait <job-id>` through native host monitoring or completion wake-ups
-when available. Short tasks can remain blocking; `--status`, `--result`, and
-`--wait` provide explicit job controls.
+runs `peeragent wait <job-id>` through native host monitoring or completion
+wake-ups when available. Short tasks can remain blocking; `peeragent job`,
+`--result` and `--wait` provide explicit job controls.
 
 MCP is not registered because it provides request/response tools, not a portable
 completion wake-up for detached work. Blocking calls compete with host MCP
@@ -733,14 +733,27 @@ backoff `10m`; retries are disabled unless requested):
 bin/peeragent --agent gemini --model neon --async "Refactor the result formatter and run tests."
 ```
 
-Wait for the terminal result, preferably through the host harness's native
+Follow it to its hand-off, preferably through the host harness's native
 background monitor:
 
 ```sh
-bin/peeragent --wait <job-id>
+bin/peeragent wait <job-id>
 ```
 
-Wait for whichever of several jobs finishes first, using the same native monitor:
+A peer that waits on a long job runs `peeragent park <handle>...` (a heavy job
+number or exit file, `bench-queue:ID`, `screenshot:ID`) and ends its turn;
+`wait` resumes its session once when those jobs end, with their results, and
+follows the new job, until a turn hands back. A turn that names its report with
+`peeragent finish --report <file>` hands it back in `turn_end.report`, of the
+kind the launch declared with `--returns`. `wait` exits `0` finished, `1`
+failed, canceled or limited, and `4` when a resume could not start (a removed
+folder: `--fresh-in <dir>` continues the turn as a new conversation there).
+Any number of followers resume a turn once. `peeragent job <job-id>` reads one
+job's record and `peeragent list --session S | --checkout DIR | --parked` a
+scope of them.
+
+`--wait <job-id>` waits for one turn's end without resuming it, and
+`--wait-any` for whichever of several turns ends first:
 
 ```sh
 bin/peeragent --wait-any <job-id> <other-job-id>
@@ -840,12 +853,15 @@ Cancel the job:
 bin/peeragent --cancel <job-id>
 ```
 
-Git jobs live under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
+Every job lives under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
 The state root defaults to the user cache's `peeragent` directory. Set
 `PEERAGENT_STATE_DIR` to an absolute path outside checkout cleanup. The hash
-uses the checkout root. Workspace-write Codex gets write access to its own job
-directory. Outside Git, jobs use `.peeragent/jobs/` in the target directory.
-Existing Git-admin and checkout-local jobs keep their original files and locks.
+uses the checkout root, or the target directory itself outside Git, so removing
+a worktree or a scratch folder never takes a job's record, report or inbox.
+Workspace-write Codex gets write access to its own job directory. Existing
+Git-admin and checkout-local jobs keep their original files and locks. A state
+folder that cannot hold records leaves a job outside Git in the directory's own
+`.peeragent/jobs/`.
 
 After worktree removal, use `--status ID`, `--jobs` from the repository, or
 `--jobs --all` from anywhere. Each Git launch removes terminal record folders

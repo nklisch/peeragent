@@ -202,16 +202,30 @@ even with `--resume`:
 <resolved-peeragent-bin> --async --agent codex --model luna --retry-capacity 12 --prompt-file <brief>
 ```
 
-After launch returns a `job_id`, start peeragent's attached waiter:
+After launch returns a `job_id`, follow it to its hand-off (the launch prints
+this command as `metadata.wait_command`):
 
 ```bash
-<resolved-peeragent-bin> --wait <job-id> [--cwd <same-cwd>]
+<resolved-peeragent-bin> wait <job-id>
 ```
 
-For several outstanding jobs, attach one waiter to
-`--wait-any <job-id> <other-job-id>`. It validates all IDs first, prints the
-first terminal result (ties in argument order), and exits `0` on terminal
-outcomes; rearm with the remaining IDs.
+`wait` follows the job through every suspended turn: a peer that ran `peeragent
+park HANDLE...` and ended its turn is resumed once, when those jobs end, with
+their results, and `wait` prints the result of the turn that finally hands back,
+with `turn_end` (`finished` with the report it declared through `--returns`, or
+`canceled`, `limited`, `failed`). It exits `0` finished, `1` stopped otherwise,
+`4` when a resume could not start: a turn whose folder was removed continues as
+a fresh conversation with `wait <job-id> --fresh-in <replacement-folder>`. Any
+number of followers resume a turn once. When a turn's end lists live jobs it left
+outside its wait set (`turn_end.unwatched`), add one with `peeragent park --job
+<job-id> <handle>` before the resume, or leave it.
+
+`--wait <job-id>` and `--wait-any <job-id> <other-job-id>` wait for one turn's
+end without resuming it. `peeragent job <job-id>` reads one job's whole record;
+`peeragent list --session <s> | --checkout <dir> | --parked` lists a session's
+jobs wherever they ran, one checkout's, or the suspended turns no follower has
+resumed (`peeragent wait --parked` follows them all). A launch with `--key <key>`
+returns the job an earlier launch under that key started instead of a second.
 
 `--wait`, `--wait-any` and `--result` exit `6` when the job's worktree was
 removed and its final result was not kept (summary opens `ended: its worktree
@@ -225,15 +239,15 @@ the result carries top-level `inbox_unread` and `oldest_unread_age`: its work ma
 ignore that direction. Resume it with `peeragent --resume-unread <job-id>`, which
 resumes its session asynchronously with those messages as the prompt.
 
-**Use native harness monitors / background wake-ups for `--wait`:**
+**Use native harness monitors / background wake-ups for `wait`:**
 
-- **Antigravity (`agy`)**: Run `--wait <job-id>` via `run_command` with a short
+- **Antigravity (`agy`)**: Run `wait <job-id>` via `run_command` with a short
   wait (`WaitMsBeforeAsync: 500`) so it backgrounds immediately, then end your
   turn and rely on the system's reactive completion wakeup. Do not poll or
   sleep.
-- **Claude Code / Codex**: Run `--wait <job-id>` through the harness's native
+- **Claude Code / Codex**: Run `wait <job-id>` through the harness's native
   background task or monitor facility and wait for its completion notification.
-- **No native monitor**: Run `--wait` in the foreground when tool timeouts
+- **No native monitor**: Run `wait` in the foreground when tool timeouts
   suffice, or check `--status <job-id>` at reasonable checkpoints and call
   `--result` once terminal. Never tight-poll.
 

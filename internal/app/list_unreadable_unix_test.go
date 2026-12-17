@@ -41,13 +41,20 @@ func TestAnUnreadableJobIsOneRowOfTheListing(t *testing.T) {
 		return id
 	}
 	good, locked, hidden := launch(cwd), launch(cwd), launch(closed)
+	folderOf := func(dir, id string) string {
+		job, err := jobs.NewStore(dir).Load(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Dir(job.LogPath)
+	}
 	// The locked job's folder takes no lock file: its mailbox cannot be read.
-	lockedDir := filepath.Join(cwd, ".peeragent", "jobs", locked)
+	lockedDir := folderOf(cwd, locked)
 	if err := os.Chmod(lockedDir, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
-	closedRoot := filepath.Join(closed, ".peeragent", "jobs")
+	closedRoot := filepath.Dir(folderOf(closed, hidden))
 	if err := os.Chmod(closedRoot, 0); err != nil {
 		t.Fatal(err)
 	}

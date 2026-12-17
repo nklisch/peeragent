@@ -1,0 +1,677 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/agent"
+	"github.com/nklisch/peeragent/internal/input"
+	"github.com/nklisch/peeragent/internal/jobs"
+	"github.com/nklisch/peeragent/internal/result"
+)
+
+// Exit codes of `peeragent wait`: the hand-off of a finished turn, a turn that
+// ended without finishing (failed, canceled or limited), and a resume that
+// could not start.
+const (
+	WaitExitFinished = 0
+	WaitExitStopped  = 1
+	WaitExitRefused  = 4
+)
+
+// A Codex resume retries a usage or capacity stop this many times unless the
+// suspended job's launch chose its own count.
+const defaultResumeRetryCapacity = 3
+
+// The longest report a turn keeps in its record; a longer file is refused,
+// naming the limit, since a report is read by an orchestrator, not archived.
+const maxReportBytes = 256 << 10
+
+// How often a follower reads a running turn, and how long it waits on a
+// claimer still starting the resume it claimed.
+var (
+	followInterval   = 2 * time.Second
+	claimerPatience  = 30 * time.Second
+	claimerPollEvery = time.Second
+)
+
+// ParkRequest registers handles in a turn's wait set: the current turn's
+// (inside a peer turn, Store and JobID from its environment) or, with Follower,
+// a suspended turn's sealed set, which its follower adds to before the resume.
+type ParkRequest struct {
+	Store    jobs.Store
+	JobID    string
+	Follower bool
+	Handles  []string
+	Optional []string
+	First    bool
+}
+
+// ParkReceipt is what park registered: the whole set after it, and how many
+// members had already ended, which count at once.
+type ParkReceipt struct {
+	JobID   string            `json:"job_id"`
+	Mode    string            `json:"mode"`
+	Members []jobs.WaitMember `json:"members"`
+	Added   int               `json:"added"`
+	Ended   int               `json:"ended"`
+	Sealed  bool              `json:"sealed,omitempty"`
+}
+
+// Park checks each handle with its runner, then adds it to the wait set. A
+// turn that already finished with a report cannot park; a sealed set takes
+// members only until its resume is claimed.
+func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error) {
+	job, err := req.Store.Load(req.JobID)
+	if err != nil {
+		return ParkReceipt{}, fmt.Errorf("load job %s: %w", req.JobID, err)
+	}
+	optional := map[string]bool{}
+	var raw []string
+	for _, handle := range req.Optional {
+		optional[strings.TrimSpace(handle)] = true
+		raw = append(raw, handle)
+	}
+	for _, handle := range req.Handles {
+		if !optional[strings.TrimSpace(handle)] {
+			raw = append(raw, handle)
+		}
+	}
+	if len(raw) == 0 {
+		return ParkReceipt{}, errors.New("park names at least one handle: a heavy job number, exit file or pid:PID, bench-queue:ID or screenshot:ID")
+	}
+	var handles []RunnerHandle
+	for _, each := range raw {
+		handle, err := ParseRunnerHandle(each)
+		if err != nil {
+			return ParkReceipt{}, err
+		}
+		handles = append(handles, handle)
+	}
+	members, err := CheckHandles(ctx, job.CWD, handles)
+	if err != nil {
+		return ParkReceipt{}, err
+	}
+	for i := range members {
+		members[i].Required = !optional[strings.TrimSpace(handles[i].Given)]
+	}
+	receipt := ParkReceipt{JobID: req.JobID}
+	err = req.Store.WithJobLock(req.JobID, func() error {
+		current, err := req.Store.Load(req.JobID)
+		if err != nil {
+			return err
+		}
+		var set jobs.WaitSet
+		if req.Follower {
+			end, err := req.Store.DeriveTurnEnd(current)
+			if err != nil {
+				return err
+			}
+			if end == nil || end.Kind != jobs.TurnSuspended || end.WaitSet == nil {
+				return fmt.Errorf("job %s is not a suspended turn; park --job adds to the wait set of a turn that ended suspended", req.JobID)
+			}
+			if claim, err := req.Store.ReadResumeClaim(req.JobID); err != nil || claim != nil {
+				if err != nil {
+					return err
+				}
+				return fmt.Errorf("job %s was already resumed as job %s; its wait set is closed", req.JobID, claim.Job)
+			}
+			set = *end.WaitSet
+			receipt.Sealed = true
+			receipt.Added = mergeMembers(&set, members, req.First)
+			sealed := *end
+			sealed.WaitSet = &set
+			current.TurnEnd = &sealed
+			if err := req.Store.WriteWaitSet(req.JobID, set); err != nil {
+				return err
+			}
+			if err := req.Store.Save(current); err != nil {
+				return err
+			}
+		} else {
+			if report, err := req.Store.ReadReport(req.JobID); err != nil || report != nil {
+				if err != nil {
+					return err
+				}
+				return errors.New("this turn already finished with its report; a turn either parks or finishes")
+			}
+			prior, err := req.Store.ReadWaitSet(req.JobID)
+			if err != nil {
+				return err
+			}
+			if prior != nil {
+				set = *prior
+			}
+			receipt.Added = mergeMembers(&set, members, req.First)
+			if err := req.Store.WriteWaitSet(req.JobID, set); err != nil {
+				return err
+			}
+		}
+		receipt.Mode, receipt.Members = set.Mode, set.Members
+		for _, member := range set.Members {
+			if member.Ended {
+				receipt.Ended++
+			}
+		}
+		return nil
+	})
+	return receipt, err
+}
+
+// mergeMembers adds members not already in the set and returns how many it
+// added; a member parked again keeps the latest required flag. --first makes
+// the whole set wake at its first member's end.
+func mergeMembers(set *jobs.WaitSet, members []jobs.WaitMember, first bool) int {
+	if first {
+		set.Mode = jobs.WaitFirst
+	}
+	if set.Mode == "" {
+		set.Mode = jobs.WaitAll
+	}
+	added := 0
+	for _, member := range members {
+		replaced := false
+		for i := range set.Members {
+			if set.Members[i].Kind == member.Kind && set.Members[i].Handle == member.Handle {
+				set.Members[i] = member
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			set.Members = append(set.Members, member)
+			added++
+		}
+	}
+	return added
+}
+
+// FinishReceipt is what finish recorded.
+type FinishReceipt struct {
+	JobID   string          `json:"job_id"`
+	Report  jobs.TurnReport `json:"report"`
+	Dropped int             `json:"dropped_wait_set,omitempty"`
+}
+
+// Finish records the report the turn hands back, of the kind its launch
+// declared (report when it declared none), and drops any wait set: a turn that
+// finishes is the hand-off.
+func (s *Service) Finish(store jobs.Store, id, path string) (FinishReceipt, error) {
+	job, err := store.Load(id)
+	if err != nil {
+		return FinishReceipt{}, fmt.Errorf("load job %s: %w", id, err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return FinishReceipt{}, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return FinishReceipt{}, fmt.Errorf("read report: %w", err)
+	}
+	if info.Size() > maxReportBytes {
+		return FinishReceipt{}, fmt.Errorf("report %s is %d bytes; a report is at most %d bytes: keep detail in files it names", abs, info.Size(), maxReportBytes)
+	}
+	text, err := os.ReadFile(abs)
+	if err != nil {
+		return FinishReceipt{}, fmt.Errorf("read report: %w", err)
+	}
+	if strings.TrimSpace(string(text)) == "" {
+		return FinishReceipt{}, fmt.Errorf("report %s is empty", abs)
+	}
+	kind := job.Spec.Returns
+	if kind == "" {
+		kind = "report"
+	}
+	receipt := FinishReceipt{JobID: id, Report: jobs.TurnReport{Kind: kind, Path: abs, Text: string(text), At: time.Now().UTC()}}
+	err = store.WithJobLock(id, func() error {
+		set, err := store.ReadWaitSet(id)
+		if err != nil {
+			return err
+		}
+		if set != nil {
+			receipt.Dropped = len(set.Members)
+			if err := store.ClearWaitSet(id); err != nil {
+				return err
+			}
+		}
+		return store.WriteReport(id, receipt.Report)
+	})
+	return receipt, err
+}
+
+// TurnRecord adds what a turn registered to a job's result: its sealed end, or
+// while it runs the wait set and report it registered so far, and its resume.
+func TurnRecord(res *result.Result, store jobs.Store, job jobs.Job) error {
+	end, err := store.DeriveTurnEnd(job)
+	if err != nil {
+		return err
+	}
+	res.TurnEnd = end
+	if end == nil {
+		if res.WaitSet, err = store.ReadWaitSet(job.ID); err != nil {
+			return err
+		}
+		if res.Report, err = store.ReadReport(job.ID); err != nil {
+			return err
+		}
+	}
+	if res.Resume, err = store.ReadResumeClaim(job.ID); err != nil {
+		return err
+	}
+	res.ResumeOf = job.ResumeOf
+	return nil
+}
+
+// JobRecord is one job's whole record by id: its result (the final message
+// once it ended) with what its turn registered.
+func (s *Service) JobRecord(ctx context.Context, raw JobRequest) (result.Result, error) {
+	res, err := s.JobResult(ctx, raw)
+	if err != nil || res.Status == result.StatusNotFound {
+		return res, err
+	}
+	cwd := res.Metadata.CWD
+	if cwd == "" {
+		cwd = raw.CWD
+	}
+	store := jobs.NewStore(cwd)
+	job, err := store.Load(res.Metadata.JobID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return res, nil
+	}
+	if err != nil {
+		return res, err
+	}
+	return res, TurnRecord(&res, store, job)
+}
+
+// SessionJobs lists a session's jobs, oldest first, from the session index:
+// every job of the session wherever it ran, read without walking the user's
+// whole job index once the session is indexed.
+func (s *Service) SessionJobs(ctx context.Context, session string) ([]result.JobStatus, error) {
+	refs, err := sessionRefs(session)
+	if err != nil {
+		return nil, err
+	}
+	requests := make([]JobRequest, 0, len(refs))
+	for _, ref := range refs {
+		requests = append(requests, JobRequest{CWD: ref.CWD, JobID: ref.ID})
+	}
+	records, err := s.jobStatuses(ctx, requests, true, nil)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(records, func(i, j int) bool {
+		if records[i].StartedAt.Equal(records[j].StartedAt) {
+			return records[i].JobID < records[j].JobID
+		}
+		return records[i].StartedAt.Before(records[j].StartedAt)
+	})
+	return records, nil
+}
+
+// sessionRefs is the session index, completed once for a session that began
+// before it existed: from the full job index and the folders it names, read
+// as a resume read them before, then marked complete.
+func sessionRefs(session string) ([]jobs.JobRef, error) {
+	refs, complete, err := jobs.SessionIndex(session)
+	if err != nil || complete {
+		return refs, err
+	}
+	known, err := jobs.IndexedJobs()
+	if err != nil {
+		return nil, err
+	}
+	imported, err := importArchivedJobMetadata(known)
+	if err != nil {
+		return nil, err
+	}
+	found, err := jobs.ScanSessionJobs(session, append(known, imported...))
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		seen[ref.ID] = true
+	}
+	for _, job := range found {
+		if seen[job.ID] {
+			continue
+		}
+		seen[job.ID] = true
+		refs = append(refs, jobs.JobRef{ID: job.ID, CWD: job.CWD})
+		if err := jobs.IndexSessionJob(session, job.ID, job.CWD); err != nil {
+			return nil, err
+		}
+	}
+	if err := jobs.MarkSessionIndexed(session); err != nil {
+		return nil, err
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].ID < refs[j].ID })
+	return refs, nil
+}
+
+// OpenContinuations are the suspended turns no follower has resumed yet.
+func (s *Service) OpenContinuations(ctx context.Context) ([]result.Result, error) {
+	refs, err := jobs.OpenContinuations()
+	if err != nil {
+		return nil, err
+	}
+	var out []result.Result
+	for _, ref := range refs {
+		res, err := s.JobRecord(ctx, JobRequest{CWD: ref.CWD, JobID: ref.ID})
+		if err != nil {
+			return nil, err
+		}
+		if res.TurnEnd == nil || res.TurnEnd.Kind != jobs.TurnSuspended || res.Resume != nil {
+			// Resumed or gone since it was listed: drop it from the list.
+			_ = jobs.CloseContinuation(ref.ID)
+			continue
+		}
+		out = append(out, res)
+	}
+	return out, nil
+}
+
+// WaitRequest follows a job to its hand-off. FreshIn continues a turn whose
+// folder was removed as a fresh conversation in that folder.
+type WaitRequest struct {
+	JobID   string
+	CWD     string
+	FreshIn string
+	Say     func(string)
+}
+
+// Follow waits for a job's turn to end and resumes each suspended turn once,
+// when its wait set ends, until a turn ends otherwise: that turn's result is
+// the hand-off. It returns the result with the wait's exit code.
+func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, int, error) {
+	say := req.Say
+	if say == nil {
+		say = func(string) {}
+	}
+	id, cwd := req.JobID, req.CWD
+	for {
+		res, err := s.awaitTerminal(ctx, JobRequest{CWD: cwd, JobID: id})
+		if err != nil {
+			return res, WaitExitRefused, err
+		}
+		if res.Status == result.StatusNotFound {
+			return res, WaitExitRefused, fmt.Errorf("no job %s", id)
+		}
+		cwd = res.Metadata.CWD
+		store := jobs.NewStore(cwd)
+		job, err := store.Load(id)
+		if err != nil {
+			// Its record folder is gone with only the kept result: that result is the hand-off.
+			return res, stoppedCode(res), nil
+		}
+		if err := TurnRecord(&res, store, job); err != nil {
+			return res, WaitExitRefused, err
+		}
+		end := res.TurnEnd
+		if end == nil || end.Kind != jobs.TurnSuspended {
+			return res, endCode(end, res), nil
+		}
+		if res.Resume != nil {
+			next, err := s.followClaim(ctx, store, job, *res.Resume, say)
+			if err != nil {
+				return res, WaitExitRefused, err
+			}
+			if next == "" {
+				continue // an abandoned claim was cleared: resume it here
+			}
+			id, cwd = next, res.Resume.CWD
+			continue
+		}
+		for _, live := range end.Unwatched {
+			say(fmt.Sprintf("peeragent wait: job %s left %s job %s (%s) live outside its wait set: add it with `peeragent park --job %s %s`, or leave it", id, live.Kind, live.Job, live.State, id, live.Job))
+		}
+		session := job.Session()
+		if session == "" {
+			return res, WaitExitRefused, fmt.Errorf("job %s parked but recorded no agent session to resume", id)
+		}
+		workdir, fresh := job.CWD, false
+		if _, err := os.Stat(job.CWD); err != nil {
+			if req.FreshIn == "" {
+				return res, WaitExitRefused, fmt.Errorf("job %s parked in %s, which no longer exists, so its session cannot resume there; continue it as a fresh conversation in a replacement folder with `peeragent wait %s --fresh-in DIR`", id, job.CWD, id)
+			}
+			workdir, fresh = req.FreshIn, true
+		}
+		say(fmt.Sprintf("peeragent wait: job %s suspended on %s (%s); waiting on them", id, describeMembers(*end.WaitSet), end.WaitSet.Mode))
+		ends := WaitMembers(ctx, workdir, *end.WaitSet)
+		if ctx.Err() != nil {
+			return res, WaitExitRefused, ctx.Err()
+		}
+		next, err := s.resumeTurn(ctx, store, job, session, workdir, fresh, resumePrompt(job, end, ends, fresh))
+		if errors.Is(err, jobs.ErrClaimed) {
+			continue // another follower resumed it while this one waited: follow that resume
+		}
+		if err != nil {
+			return res, WaitExitRefused, err
+		}
+		say(fmt.Sprintf("peeragent wait: resumed job %s as job %s", id, next))
+		id, cwd = next, workdir
+	}
+}
+
+func (s *Service) awaitTerminal(ctx context.Context, req JobRequest) (result.Result, error) {
+	ticker := time.NewTicker(followInterval)
+	defer ticker.Stop()
+	for {
+		res, err := s.PollJobResult(ctx, req)
+		if err != nil || res.Status != result.StatusRunning {
+			if err == nil {
+				full, fullErr := s.JobResult(ctx, req)
+				if fullErr == nil {
+					res = full
+				}
+			}
+			return res, err
+		}
+		select {
+		case <-ctx.Done():
+			return res, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func endCode(end *jobs.TurnEnd, res result.Result) int {
+	if end != nil && end.Kind == jobs.TurnFinished {
+		return WaitExitFinished
+	}
+	if end == nil {
+		return stoppedCode(res)
+	}
+	return WaitExitStopped
+}
+
+func stoppedCode(res result.Result) int {
+	if res.Status == result.StatusSuccess {
+		return WaitExitFinished
+	}
+	return WaitExitStopped
+}
+
+func describeMembers(set jobs.WaitSet) string {
+	parts := make([]string, 0, len(set.Members))
+	for _, member := range set.Members {
+		part := member.Kind + " " + member.Handle
+		if !member.Required {
+			part += " (optional)"
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// resumePrompt is what a resumed turn reads first: each runner's answer, then
+// its messages. A fresh continuation also gets the work it continues.
+func resumePrompt(job jobs.Job, end *jobs.TurnEnd, ends []string, fresh bool) string {
+	var b strings.Builder
+	if fresh {
+		origin := jobs.JobRef{ID: job.ID, CWD: job.CWD}
+		if job.Origin != nil {
+			origin = *job.Origin
+		}
+		fmt.Fprintf(&b, "You continue the work of job %s, whose folder %s was removed while it waited. The task it began with follows; then what its turn waited on reached.\n\n", job.ID, job.CWD)
+		if prompt, err := jobs.NewStore(origin.CWD).ReadPrompt(origin.ID); err == nil {
+			fmt.Fprintf(&b, "The task (job %s):\n\n%s\n\n", origin.ID, strings.TrimSpace(prompt))
+		}
+		if job.StartRevision != "" {
+			fmt.Fprintf(&b, "Its work began at commit %s on branch %s: look there and on that branch for what it already did.\n\n", job.StartRevision, job.Branch)
+		}
+	}
+	fmt.Fprintf(&b, "The jobs you parked on (%s) reached these ends:\n\n%s\n\n", end.WaitSet.Mode, strings.Join(ends, "\n\n"))
+	b.WriteString("Read your messages first (peeragent inbox): any that arrived while you were suspended come before this. Then carry on from where you parked.\n")
+	return b.String()
+}
+
+// resumeTurn claims the suspended turn's one resume, recording the resume's
+// job id with the claim before that job exists, then launches it. A claim
+// another follower holds returns jobs.ErrClaimed.
+func (s *Service) resumeTurn(ctx context.Context, store jobs.Store, job jobs.Job, session, workdir string, fresh bool, prompt string) (string, error) {
+	next, err := jobs.NewJobID()
+	if err != nil {
+		return "", err
+	}
+	self := jobs.IdentifyProcess(os.Getpid())
+	claim := jobs.ResumeClaim{Session: session, Turn: job.ID, Job: next, CWD: workdir, Fresh: fresh, Claimer: &self, ClaimedAt: time.Now().UTC()}
+	if err := store.WithJobLock(job.ID, func() error { return store.ClaimResume(job.ID, claim) }); err != nil {
+		return "", err
+	}
+	_ = jobs.CloseContinuation(job.ID)
+	if err := s.launchResume(ctx, job, claim, prompt); err != nil {
+		claim.Failed = err.Error()
+		_ = store.WithJobLock(job.ID, func() error { return store.ReplaceResumeClaim(job.ID, claim) })
+		return "", fmt.Errorf("resume job %s: %w", job.ID, err)
+	}
+	return next, nil
+}
+
+func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.ResumeClaim, prompt string) error {
+	delegation := input.Delegation{
+		TaskText:        prompt,
+		CWD:             claim.CWD,
+		Agent:           job.Spec.Agent,
+		FullAccess:      job.Spec.FullAccess || job.Spec.Access == "full-access",
+		Profile:         job.Spec.Profile,
+		Model:           job.Spec.Model,
+		Effort:          job.Spec.Effort,
+		KeepTerminalEnv: job.Spec.KeepTerminalEnv,
+		RetryCapacity:   job.Spec.RetryCapacity,
+		CapacityBackoff: job.Spec.CapacityBackoff,
+		Returns:         job.Spec.Returns,
+		JobID:           claim.Job,
+		ResumeOf:        &jobs.JobRef{ID: job.ID, CWD: job.CWD},
+	}
+	if delegation.Agent == string(agent.CodexID) && delegation.RetryCapacity == 0 {
+		delegation.RetryCapacity = defaultResumeRetryCapacity
+	}
+	if delegation.CapacityBackoff == 0 {
+		delegation.CapacityBackoff = 10 * time.Minute
+	}
+	if claim.Fresh {
+		// A new conversation in the replacement folder: the session's unread
+		// mail goes with it as its pending messages.
+		previous, err := previousSessionJobs(job.Spec.Agent, claim.Session, job.CWD)
+		if err != nil {
+			return err
+		}
+		for _, prior := range previous {
+			if !prior.IndexedOnly {
+				delegation.InboxFrom = append(delegation.InboxFrom, jobs.InboxSource{JobID: prior.ID, CWD: prior.CWD})
+			}
+		}
+		origin := jobs.JobRef{ID: job.ID, CWD: job.CWD}
+		if job.Origin != nil {
+			origin = *job.Origin
+		}
+		delegation.Origin = &origin
+	} else {
+		delegation.Resume = claim.Session
+	}
+	res, err := s.Launch(ctx, delegation)
+	if err != nil {
+		return err
+	}
+	if res.Metadata.JobID != claim.Job {
+		return fmt.Errorf("launched job %s, not the claimed job %s", res.Metadata.JobID, claim.Job)
+	}
+	return nil
+}
+
+// followClaim follows a resume another follower claimed. A claim whose
+// claimer is gone is reconciled by its recorded process identity: a job it
+// created but never started is started here; one it never created leaves the
+// claim cleared, and next is empty so the caller resumes the turn itself.
+func (s *Service) followClaim(ctx context.Context, store jobs.Store, job jobs.Job, claim jobs.ResumeClaim, say func(string)) (string, error) {
+	if claim.Failed != "" {
+		return "", fmt.Errorf("job %s's resume (job %s) could not start: %s", job.ID, claim.Job, claim.Failed)
+	}
+	deadline := time.Now().Add(claimerPatience)
+	for {
+		claimed := jobs.NewStore(claim.CWD)
+		next, err := claimed.Load(claim.Job)
+		created := err == nil
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		started := false
+		if created {
+			if next.Worker != nil || jobs.IsTerminalStatus(next.Status) {
+				started = true
+			} else if _, pidErr := claimed.ReadPID(next.ID); pidErr == nil {
+				started = true
+			}
+		}
+		if started {
+			return claim.Job, nil
+		}
+		claimerLive := claim.Claimer != nil && !claim.Claimer.Gone()
+		if claimerLive && time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(claimerPollEvery):
+			}
+			continue
+		}
+		if claimerLive {
+			return claim.Job, nil // still starting after the patience: follow it as recorded
+		}
+		if !created {
+			say(fmt.Sprintf("peeragent wait: job %s's resume claim names job %s, which its claimer never created; claiming it again", job.ID, claim.Job))
+			return "", store.WithJobLock(job.ID, func() error { return store.ClearResumeClaim(job.ID, claim.Job) })
+		}
+		say(fmt.Sprintf("peeragent wait: job %s's resume job %s was created but never started; starting it", job.ID, claim.Job))
+		executable, err := s.executable()
+		if err != nil {
+			return "", err
+		}
+		// The suspended turn's lock makes one follower the starter: a second
+		// one finds the pid the first start wrote.
+		err = store.WithJobLock(job.ID, func() error {
+			if _, pidErr := claimed.ReadPID(next.ID); pidErr == nil {
+				return nil
+			}
+			current, err := claimed.Load(next.ID)
+			if err != nil || current.Worker != nil || jobs.IsTerminalStatus(current.Status) {
+				return err
+			}
+			return s.launcher.Launch(executable, current)
+		})
+		if err != nil {
+			return "", fmt.Errorf("start claimed resume job %s: %w", next.ID, err)
+		}
+		return claim.Job, nil
+	}
+}

@@ -113,6 +113,9 @@ func recordJobProgress(store jobs.Store, id string, progress executil.Progress) 
 		if !changed {
 			return nil
 		}
+		// A job launched with no session began this one: the session index
+		// then holds every job of the session from its first.
+		beganSession := newSession && job.Spec.Resume == "" && job.AgentSession == ""
 		if progress.AgentSession != "" {
 			job.Spec.Resume = progress.AgentSession
 			job.AgentSession = progress.AgentSession
@@ -132,6 +135,12 @@ func recordJobProgress(store jobs.Store, id string, progress executil.Progress) 
 			_, err := jobs.WriteIndexedJob(jobs.JobIndexEntry(job))
 			if err == nil {
 				err = jobs.IndexSession(job.Spec.Agent, job.Session(), job.CWD)
+			}
+			if err == nil {
+				err = jobs.IndexSessionJob(job.Session(), job.ID, job.CWD)
+			}
+			if err == nil && beganSession {
+				err = jobs.MarkSessionIndexed(job.Session())
 			}
 			if err != nil {
 				job.IndexWarning = "index live session: " + err.Error()

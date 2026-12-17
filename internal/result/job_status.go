@@ -42,6 +42,10 @@ type JobStatus struct {
 	// ReadError is what could not be read of this job's record; the row
 	// shows what was read before it, or the job's indexed state.
 	ReadError string `json:"read_error,omitempty"`
+	// TurnEnd is the kind of the turn's end once it ended, and ResumedBy the
+	// job that resumed it when it suspended.
+	TurnEnd   string `json:"turn_end,omitempty"`
+	ResumedBy string `json:"resumed_by,omitempty"`
 }
 
 func FormatJobStatuses(records []JobStatus) string {

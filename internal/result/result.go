@@ -51,6 +51,18 @@ type Result struct {
 	InboxUnread     int      `json:"inbox_unread"`
 	OldestUnreadAge string   `json:"oldest_unread_age,omitempty"`
 	Metadata        Metadata `json:"metadata"`
+	// TurnEnd is the turn's sealed end once the job ended: suspended with its
+	// wait set, finished with the report it declared, canceled, limited or
+	// failed. While it runs, WaitSet and Report are what it registered so far.
+	TurnEnd *jobs.TurnEnd    `json:"turn_end,omitempty"`
+	WaitSet *jobs.WaitSet    `json:"wait_set,omitempty"`
+	Report  *jobs.TurnReport `json:"report,omitempty"`
+	// Resume is a suspended turn's one resume; ResumeOf the turn this job resumes.
+	Resume   *jobs.ResumeClaim `json:"resume,omitempty"`
+	ResumeOf *jobs.JobRef      `json:"resume_of,omitempty"`
+	// KeyReused says a launch's caller key already named this job, so no
+	// second turn started.
+	KeyReused bool `json:"key_reused,omitempty"`
 }
 
 type Verification struct {
@@ -111,6 +123,9 @@ type Metadata struct {
 	// Usage is the token usage reported by the target for this attempt, when
 	// its result envelope carries one.
 	Usage *executil.TokenUsage `json:"usage,omitempty"`
+	// WaitCommand is how a caller waits on a launched job: it follows the job
+	// through each suspended turn's resume to its hand-off.
+	WaitCommand string `json:"wait_command,omitempty"`
 }
 
 // ExitUnread is the exit code of --wait and --wait-any when the job they

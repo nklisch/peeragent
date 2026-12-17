@@ -102,7 +102,15 @@ func TestAResumeWithoutItsTaskWaitsForItsOwnAccount(t *testing.T) {
 	if opened.Metadata.AgentSession != "sess-held-b" || opened.Metadata.SessionAccount != "b" {
 		t.Fatalf("opened %+v", opened.Metadata)
 	}
+	firstJob, err := jobs.NewStore(first).Load(opened.Metadata.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.RemoveAll(first); err != nil {
+		t.Fatal(err)
+	}
+	// A job launched before records left the folder took its task with the folder.
+	if err := os.RemoveAll(filepath.Dir(firstJob.LogPath)); err != nil {
 		t.Fatal(err)
 	}
 	holdAll(t, store, map[string]time.Duration{"b": time.Hour})

@@ -63,6 +63,32 @@ Usage:
   peeragent --agent <agent> --model <model> --prompt-file <path> [flags]
   peeragent --jobs [--cwd DIR] [--all] [--json | --text]
   peeragent --version
+  peeragent job <job-id> [--cwd DIR] [--json | --text]
+                                  One job by id: its result with its turn's end (suspended
+                                  with its wait set, finished with its report, canceled,
+                                  limited or failed), its resume and the turn it resumes.
+  peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
+                                  A session's jobs wherever they ran, one checkout's, or the
+                                  suspended turns no follower has resumed yet.
+  peeragent park <handle>... [--first] [--optional <handle>]...
+                                  Inside a peer turn: register what this turn waits on, then
+                                  end the turn; it is resumed once when they end. A handle is
+                                  a heavy job number, exit file or pid:PID, bench-queue:ID or
+                                  screenshot:ID, checked with its runner now; one already
+                                  ended counts at once. --first resumes at the first to end.
+  peeragent park --job <job-id> <handle>...
+                                  A follower adds live jobs a suspended turn left outside its
+                                  wait set (its end lists them) before the resume.
+  peeragent finish --report <file>
+                                  Inside a peer turn: hand back this report, of the kind the
+                                  launch declared with --returns; drops any wait set.
+  peeragent wait <job-id> [--fresh-in DIR] | wait --parked
+                                  Follow a job to its hand-off: each suspended turn is resumed
+                                  once when its wait set ends. Exits 0 finished, 1 failed,
+                                  canceled or limited, 4 a resume could not start (a removed
+                                  folder: --fresh-in DIR continues it as a new conversation
+                                  there with its task and pending mail). Run it in the
+                                  background and let its exit wake you.
   peeragent say ["<text>"] [--prompt-file <path>]  (2,000 characters maximum)
   peeragent tell <job-id> [--cwd DIR] ['<text>'] [--prompt-file <path>]
                                   Send a message to a running job, or queue it on a
@@ -100,6 +126,11 @@ Flags:
                                   carbon and opus accept low|medium|high;
                                   zai default high, accepts medium+;
                                   claude default xhigh, accepts high|xhigh).
+  --key <key>                     The caller's key for this launch: a launch under a key
+                                  that already started a job returns that job, starting no
+                                  second turn.
+  --returns <kind>                The kind of report the turn hands back with finish
+                                  --report (one word, such as handoff).
   --profile <name>                Codex profile override.
   --account <name>                Gemini or Codex: run on this account of the
                                   account pool and no other.
@@ -127,8 +158,9 @@ Flags:
   --version                      Print the running version.
   --status <job-id>...            One job: existing result; several: JSONL or --text table.
   --result <job-id>               Print a job result, or its retained indexed summary.
-  --wait <job-id>                 Wait for and print a job's terminal result; exits 5
-                                  when the job ended with messages to it unread.
+  --wait <job-id>                 Wait for and print one turn's terminal result, without
+                                  resuming it (peeragent wait follows it); exits 5 when the
+                                  job ended with messages to it unread.
   --resume-unread <job-id>        Resume a finished job's session (async) with the
                                   messages it never read as its prompt.
   --wait-any <job-id>...          Print the first terminal job; validate all ids first.
@@ -205,6 +237,13 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 	}
 	if req.Pool != nil {
 		return runPoolCommand(ctx, req.Pool)
+	}
+	if req.Turn != nil {
+		if req.Help {
+			fmt.Print(usageText)
+			return nil
+		}
+		return runTurnCommand(ctx, req)
 	}
 	if req.MessageCommand != "" {
 		return runMessageCommand(ctx, req)
@@ -544,7 +583,9 @@ func runAsyncJob(req input.Request) error {
 		}
 		attemptReq := jobReq
 		var carried app.TurnInbox
-		if jobReq.Resume != "" {
+		// A resume carries its session's unread mail; so does a fresh
+		// continuation of a turn whose folder was removed (its InboxSources).
+		if jobReq.Resume != "" || len(current.InboxSources) > 0 {
 			carried, err = app.PrepareTurnInbox(jobs.WithMailboxCommand(ctx, nil), current)
 			if err != nil {
 				return err
@@ -794,6 +835,8 @@ func delegationFromRequest(req input.Request) input.Delegation {
 		InheritModel:           req.InheritModel,
 		InheritAccess:          req.InheritAccess,
 		Resume:                 req.Resume,
+		Key:                    req.Key,
+		Returns:                req.Returns,
 	}
 }
 

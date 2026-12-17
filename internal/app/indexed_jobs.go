@@ -112,16 +112,28 @@ func indexedEntryFromResult(res result.Result) jobs.IndexedJob {
 	return entry
 }
 
+// previousSessionJobs reads the session's own jobs through the session index,
+// so a resume's guard, option inheritance and inbox carryover read a handful
+// of records instead of every folder the user ever ran a job in.
 func previousSessionJobs(agent, session, cwd string) ([]jobs.Job, error) {
-	known, err := jobs.IndexedJobs()
+	refs, err := sessionRefs(session)
 	if err != nil {
 		return nil, err
 	}
-	imported, err := importArchivedJobMetadata(known)
-	if err != nil {
-		return nil, err
+	// The resumed folder's own jobs are read too: a job made there without
+	// the index (an older launch) still guards the session.
+	entries := make([]jobs.IndexedJob, 0, len(refs))
+	for _, ref := range refs {
+		entry, found, err := jobs.ReadIndexedJob(ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			entry = jobs.IndexedJob{ID: ref.ID, CWD: ref.CWD, AgentSession: session}
+		}
+		entries = append(entries, entry)
 	}
-	matches, err := jobs.SessionJobsFromIndex(agent, session, cwd, append(known, imported...))
+	matches, err := jobs.SessionJobsFromIndex(agent, session, cwd, entries)
 	if err != nil {
 		return nil, err
 	}

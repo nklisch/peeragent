@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -194,7 +195,8 @@ func TestSayRateRefusalNamesExactNextSend(t *testing.T) {
 func TestRemovedWorktreeRetainsWorkerRecovery(t *testing.T) {
 	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
 	cwd := t.TempDir()
-	store := jobs.NewStore(cwd)
+	// A job launched before records left the folder kept them in the folder.
+	store := jobs.Store{Root: filepath.Join(cwd, ".peeragent", "jobs")}
 	job, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Resume: "retained-session"}, "task")
 	if err != nil {
 		t.Fatal(err)

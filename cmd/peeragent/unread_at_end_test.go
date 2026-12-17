@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -16,7 +17,10 @@ import (
 // messages from its launcher, read by the job or not.
 func finishedJobWithMessages(t *testing.T, read bool) (string, jobs.Job) {
 	t.Helper()
-	fakeCodexEnvironment(t)
+	// One fake environment a test: its state folder holds the records of every job the test makes.
+	if os.Getenv("PEERAGENT_FAKE_RECORD") == "" {
+		fakeCodexEnvironment(t)
+	}
 	cwd := t.TempDir()
 	job := indexedTestJob(t, cwd)
 	job.AgentSession = "session-unread"

@@ -1,0 +1,374 @@
+package jobs
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// A turn's end, in one closed vocabulary. A follower acts on the kind alone:
+// a suspended turn is resumed once when its wait set ends; every other kind is
+// the hand-off.
+const (
+	TurnSuspended = "suspended"
+	TurnFinished  = "finished"
+	TurnCanceled  = "canceled"
+	TurnLimited   = "limited"
+	TurnFailed    = "failed"
+)
+
+// Wait set modes: resume when every required member has ended, or at the first
+// member to end.
+const (
+	WaitAll   = "all"
+	WaitFirst = "first"
+)
+
+// The files a turn writes in its own job folder. A record outside job.json so
+// park and finish never race the worker's own saves of job.json.
+const (
+	waitSetFile = "wait-set.json"
+	reportFile  = "report.json"
+	resumeFile  = "resume.json"
+)
+
+// WaitMember is one handle a turn registered with park, as its runner named it
+// when park checked it.
+type WaitMember struct {
+	// Kind is the runner: heavy, bench-queue or screenshot.
+	Kind string `json:"kind"`
+	// Handle is what the runner waits on: heavy's job number, a bench machine's
+	// job id, a screenshot request id.
+	Handle string `json:"handle"`
+	// Given is the handle as the turn typed it, when that differs (an exit
+	// file, a pid:PID client).
+	Given string `json:"given,omitempty"`
+	// JobID is heavy's job id, matched against the turn's live jobs at its end.
+	JobID    string `json:"job_id,omitempty"`
+	Required bool   `json:"required"`
+	// State is the runner's state when park checked it; Ended says it had
+	// already ended then, so it counts at once.
+	State string `json:"state,omitempty"`
+	Ended bool   `json:"ended,omitempty"`
+}
+
+// WaitSet is what a turn waits on when it ends: one mode for the whole set and
+// a required flag a member.
+type WaitSet struct {
+	Version int          `json:"version"`
+	Mode    string       `json:"mode"`
+	Members []WaitMember `json:"members"`
+}
+
+// Has reports whether the set already holds this runner's handle.
+func (w WaitSet) Has(kind, handle string) bool {
+	for _, member := range w.Members {
+		if member.Kind == kind && member.Handle == handle {
+			return true
+		}
+	}
+	return false
+}
+
+// TurnReport is the report a turn finished with, of the kind its launch
+// declared, kept in the job record so it outlives the file it was read from.
+type TurnReport struct {
+	Kind string    `json:"kind"`
+	Path string    `json:"path,omitempty"`
+	Text string    `json:"text"`
+	At   time.Time `json:"at"`
+}
+
+// LiveJob is a runner's job still live at a turn's end that the turn submitted
+// and left outside its wait set.
+type LiveJob struct {
+	Kind    string `json:"kind"`
+	Job     string `json:"job"`
+	State   string `json:"state,omitempty"`
+	Command string `json:"command,omitempty"`
+}
+
+// TurnEnd is a turn's sealed end. A suspended turn carries its wait set; a
+// finished one the report it declared, if any. Unwatched lists live jobs the
+// turn left outside its set, for the follower to add with park --job or leave:
+// nothing resumes or cancels on them.
+type TurnEnd struct {
+	Kind      string      `json:"kind"`
+	Report    *TurnReport `json:"report,omitempty"`
+	WaitSet   *WaitSet    `json:"wait_set,omitempty"`
+	Unwatched []LiveJob   `json:"unwatched,omitempty"`
+	SealedAt  time.Time   `json:"sealed_at"`
+}
+
+// ResumeClaim is the one resume of a suspended turn: the session and the
+// sealed turn are its unique key, and the resume's job id is recorded with it
+// before that job is spawned. A follower finding a claim follows its job; a
+// claim whose claimer is gone and whose job never started is taken over by
+// starting that job.
+type ResumeClaim struct {
+	Session   string           `json:"session"`
+	Turn      string           `json:"turn"`
+	Job       string           `json:"job"`
+	CWD       string           `json:"cwd"`
+	Fresh     bool             `json:"fresh,omitempty"`
+	Claimer   *ProcessIdentity `json:"claimer,omitempty"`
+	ClaimedAt time.Time        `json:"claimed_at"`
+	// Failed says why the claimed resume could not start; the turn is not
+	// resumed again.
+	Failed string `json:"failed,omitempty"`
+}
+
+var reportKind = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// ValidateReportKind refuses a return kind that is not one short lower-case word.
+func ValidateReportKind(kind string) error {
+	if !reportKind.MatchString(kind) {
+		return fmt.Errorf("a return kind is one lower-case word (letters, digits, -), such as handoff; got %q", kind)
+	}
+	return nil
+}
+
+func (s Store) turnFile(id, name string) (string, error) {
+	dir, err := s.jobDir(id)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, name), nil
+}
+
+func readTurnFile(path string, into any) (bool, error) {
+	data, err := ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(data, into); err != nil {
+		return false, fmt.Errorf("decode %s: %w", filepath.Base(path), err)
+	}
+	return true, nil
+}
+
+func writeTurnFile(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return AtomicWriteFile(path, append(data, '\n'), 0o600)
+}
+
+// ReadWaitSet is the wait set a turn registered so far, nil when it parked on nothing.
+func (s Store) ReadWaitSet(id string) (*WaitSet, error) {
+	path, err := s.turnFile(id, waitSetFile)
+	if err != nil {
+		return nil, err
+	}
+	var set WaitSet
+	found, err := readTurnFile(path, &set)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &set, nil
+}
+
+// WriteWaitSet replaces a turn's wait set; the caller holds the job lock.
+func (s Store) WriteWaitSet(id string, set WaitSet) error {
+	path, err := s.turnFile(id, waitSetFile)
+	if err != nil {
+		return err
+	}
+	set.Version = 1
+	return writeTurnFile(path, set)
+}
+
+// ClearWaitSet drops a turn's wait set when it finishes instead.
+func (s Store) ClearWaitSet(id string) error {
+	path, err := s.turnFile(id, waitSetFile)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// ReadReport is the report a turn finished with, nil when it declared none.
+func (s Store) ReadReport(id string) (*TurnReport, error) {
+	path, err := s.turnFile(id, reportFile)
+	if err != nil {
+		return nil, err
+	}
+	var report TurnReport
+	found, err := readTurnFile(path, &report)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &report, nil
+}
+
+// WriteReport records a turn's report; the caller holds the job lock.
+func (s Store) WriteReport(id string, report TurnReport) error {
+	path, err := s.turnFile(id, reportFile)
+	if err != nil {
+		return err
+	}
+	return writeTurnFile(path, report)
+}
+
+// ReadResumeClaim is a suspended turn's resume claim, nil while unclaimed.
+func (s Store) ReadResumeClaim(id string) (*ResumeClaim, error) {
+	path, err := s.turnFile(id, resumeFile)
+	if err != nil {
+		return nil, err
+	}
+	var claim ResumeClaim
+	found, err := readTurnFile(path, &claim)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &claim, nil
+}
+
+// ErrClaimed is a resume claim another follower already holds.
+var ErrClaimed = errors.New("the turn's resume is already claimed")
+
+// ClaimResume records the one resume of a suspended turn, refusing with
+// ErrClaimed when another follower holds it. The file is created exclusively,
+// so two followers can never both claim; the caller holds the job lock.
+func (s Store) ClaimResume(id string, claim ResumeClaim) error {
+	path, err := s.turnFile(id, resumeFile)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(claim, "", "  ")
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return ErrClaimed
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(append(data, '\n')); err != nil {
+		file.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	return file.Close()
+}
+
+// ReplaceResumeClaim rewrites a claim the caller has proven abandoned (its
+// claimer gone and its job never created or started) or marks it failed; the
+// caller holds the job lock.
+func (s Store) ReplaceResumeClaim(id string, claim ResumeClaim) error {
+	path, err := s.turnFile(id, resumeFile)
+	if err != nil {
+		return err
+	}
+	return writeTurnFile(path, claim)
+}
+
+// ClearResumeClaim removes a claim naming job when its claimer died before
+// creating that job, so the turn can be claimed again; the caller holds the
+// job lock.
+func (s Store) ClearResumeClaim(id, job string) error {
+	claim, err := s.ReadResumeClaim(id)
+	if err != nil || claim == nil || claim.Job != job {
+		return err
+	}
+	path, err := s.turnFile(id, resumeFile)
+	if err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+// DeriveTurnEnd is a terminal job's turn end: the sealed one when its worker
+// sealed it, otherwise read from the files the turn wrote, so a job whose
+// worker predates sealing still reads the same. A running job has none.
+func (s Store) DeriveTurnEnd(job Job) (*TurnEnd, error) {
+	if job.TurnEnd != nil {
+		return job.TurnEnd, nil
+	}
+	if !IsTerminalStatus(job.Status) {
+		return nil, nil
+	}
+	set, err := s.ReadWaitSet(job.ID)
+	if err != nil {
+		return nil, err
+	}
+	report, err := s.ReadReport(job.ID)
+	if err != nil {
+		return nil, err
+	}
+	return EndOfTurn(job.Status, set, report, job.UpdatedAt), nil
+}
+
+// EndOfTurn names a turn's end from its terminal status and what it registered.
+// A turn that parked and then finished is finished: finish drops the set.
+func EndOfTurn(status Status, set *WaitSet, report *TurnReport, at time.Time) *TurnEnd {
+	end := &TurnEnd{Report: report, SealedAt: at.UTC()}
+	switch status {
+	case StatusComplete:
+		if report == nil && set != nil && len(set.Members) > 0 {
+			end.Kind = TurnSuspended
+			end.WaitSet = set
+		} else {
+			end.Kind = TurnFinished
+		}
+	case StatusCancelled:
+		end.Kind = TurnCanceled
+	case StatusCapacity, StatusUsageLimited, StatusOutputLimit, StatusAuthRequired:
+		end.Kind = TurnLimited
+	default:
+		end.Kind = TurnFailed
+	}
+	if end.Kind != TurnSuspended && set != nil && len(set.Members) > 0 {
+		// The registered set stays readable on a turn that did not suspend.
+		end.WaitSet = set
+	}
+	return end
+}
+
+// UnwatchedJobs are the live jobs the turn submitted that its wait set leaves out.
+func UnwatchedJobs(set *WaitSet, live []LiveJob) []LiveJob {
+	var out []LiveJob
+	for _, job := range live {
+		watched := false
+		if set != nil {
+			for _, member := range set.Members {
+				if member.Kind == job.Kind && (member.Handle == job.Job || member.JobID == job.Job) {
+					watched = true
+					break
+				}
+			}
+		}
+		if !watched {
+			out = append(out, job)
+		}
+	}
+	return out
+}
+
+// TrimmedReport is a report's text cut to max bytes on a line boundary, for receipts.
+func TrimmedReport(text string, max int) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= max {
+		return text
+	}
+	cut := strings.LastIndex(text[:max], "\n")
+	if cut <= 0 {
+		cut = max
+	}
+	return text[:cut] + "\n…"
+}

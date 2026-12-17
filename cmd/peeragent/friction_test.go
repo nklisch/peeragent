@@ -142,7 +142,7 @@ func TestTextAsyncLaunchNamesJobAndWait(t *testing.T) {
 	if !strings.Contains(stderr, "--text selects the output format") || !strings.Contains(stderr, "after -- or in --prompt-file") {
 		t.Fatalf("missing text flag hint: %s", stderr)
 	}
-	if !strings.Contains(stdout, "Job: "+id+"\n") || !strings.Contains(stdout, "peeragent --wait "+id) {
+	if !strings.Contains(stdout, "Job: "+id+"\n") || !strings.Contains(stdout, "peeragent wait "+id) {
 		t.Fatalf("missing id/wait: %s", stdout)
 	}
 	// Own the launched test job through completion, as for other async CLI tests.

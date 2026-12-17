@@ -154,6 +154,16 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 	case job.Status == jobs.StatusAuthRequired || job.Status == jobs.StatusInterrupted:
 		record.Summary = result.RecoverySummary(job.Spec.Agent, ResultStatusFromJob(string(job.Status)), job.Session())
 	}
+	if end, err := jobs.NewStore(req.CWD).DeriveTurnEnd(job); err != nil {
+		return stop("turn end", err)
+	} else if end != nil {
+		record.TurnEnd = end.Kind
+	}
+	if claim, err := jobs.NewStore(req.CWD).ReadResumeClaim(job.ID); err != nil {
+		return stop("resume claim", err)
+	} else if claim != nil {
+		record.ResumedBy = claim.Job
+	}
 	mailbox, err := jobs.MailboxSnapshot(ctx, jobs.NewStore(req.CWD), job.ID)
 	if err != nil {
 		return stop("mailbox", err)

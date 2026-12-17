@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.26.0
+
+- A turn's end is a typed record. Inside a peer turn, `peeragent park HANDLE...` checks each handle with its runner (a heavy job number, exit file or `pid:PID`; `bench-queue:ID`; `screenshot:ID`) and registers it, with `--first` and `--optional`; `peeragent finish --report FILE` keeps the report of the kind the launch declared with `--returns`. The worker seals `turn_end` (suspended with its wait set, finished with its report, canceled, limited or failed) with the result, listing live heavy jobs the turn left outside its set.
+- `peeragent wait JOB` follows a job to its hand-off, resuming each suspended turn once when its wait set ends. The resume is claimed in `resume.json`, created exclusively with the new job's id before that job exists, so any number of followers resume a turn once; an abandoned claim is reconciled by the claimer's recorded process identity. A turn whose folder was removed is refused, or continued with `--fresh-in DIR` as a new conversation carrying its task and its session's pending mail. `wait --parked` follows every suspended turn no follower holds; `park --job JOB` adds a live job to a sealed set.
+- Scoped lookups: `peeragent job JOB` reads one job's record with its turn end, and `peeragent list --session S | --checkout DIR | --parked` lists a session's jobs wherever they ran, one checkout's, or the open suspended turns. A session's jobs are indexed per session, so a resume's guard, option inheritance and inbox carryover no longer walk every job.
+- Every launch keeps its record in the user's store, those outside Git included, so removing a scratch folder never takes a job's record, report or inbox.
+- A launch takes `--key KEY`: a relaunch under a key that already started a job returns that job. Every launch result names `metadata.wait_command`, and the text receipt prints `peeragent wait JOB`.
+- The peer preamble teaches `peeragent park` and `peeragent finish --report`.
+
 ## v0.25.1
 
 - Fable chooses its own Claude account. A spent Fable week or Fable-only rejection leaves Opus, Sonnet and Haiku available. Shared five-hour and weekly limits still cover every model.

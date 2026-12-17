@@ -1,0 +1,387 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nklisch/peeragent/internal/executil"
+	"github.com/nklisch/peeragent/internal/input"
+	"github.com/nklisch/peeragent/internal/jobs"
+	"github.com/nklisch/peeragent/internal/result"
+)
+
+// fakeHeavy puts a heavy on PATH whose jobs end when the test touches
+// DIR/ended-N: `wait --longest` reports each handle's state as heavy's JSON
+// does, and a plain wait returns at once with each job's end.
+func fakeHeavy(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := `#!/bin/sh
+dir="` + dir + `"
+[ "$1" = wait ] || exit 2
+shift
+slice=0; handles=""; all=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --all) all=" --all" ;;
+    --json) ;;
+    --longest) slice=1; shift ;;
+    *) handles="$handles $1" ;;
+  esac
+  shift
+done
+if [ $slice = 1 ]; then
+  sep=""; out='{"handles": ['; code=0
+  for h in $handles; do
+    case "$h" in *[!0-9]*) echo "heavy: $h is not a heavy job" >&2; exit 2 ;; esac
+    if [ -e "$dir/ended-$h" ]; then state=succeeded; else state=running; code=82; fi
+    out="$out$sep{\"handle\": \"$h\", \"job\": $h, \"job_id\": \"id$h\", \"state\": \"$state\"}"; sep=", "
+  done
+  echo "$out]}"; exit $code
+fi
+echo "wait$all$handles" >> "$dir/waits"
+for h in $handles; do echo "heavy: job #$h ended: exit 0"; done
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "heavy"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The end-of-turn listing of live heavy jobs reads nothing in a test.
+	t.Setenv("HEAVYD_DASHBOARD", "http://127.0.0.1:1/api/overview")
+	return dir
+}
+
+// finishingLauncher stands in for a worker whose turn hands back a report at
+// once, and counts the turns it started.
+type finishingLauncher struct {
+	mu      sync.Mutex
+	started []jobs.Job
+}
+
+func (f *finishingLauncher) Launch(_ string, job jobs.Job) error {
+	f.mu.Lock()
+	f.started = append(f.started, job)
+	f.mu.Unlock()
+	store := jobs.NewStore(job.CWD)
+	if err := store.WriteReport(job.ID, jobs.TurnReport{Kind: "handoff", Text: "Item: x\nall done", At: time.Now()}); err != nil {
+		return err
+	}
+	return FinishJob(store, job, result.Result{Status: result.StatusSuccess, Summary: "done", Metadata: result.Metadata{AgentSession: job.Session()}})
+}
+
+func (f *finishingLauncher) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.started)
+}
+
+// suspendedTurn launches a job in cwd, gives it a session, parks it on heavy
+// job 123 and ends its turn.
+func suspendedTurn(t *testing.T, _ *Service, cwd string) jobs.Job {
+	t.Helper()
+	service := NewService(Options{Launcher: &fakeLauncher{}, Executable: func() (string, error) { return "fake", nil }})
+	launched, err := service.Launch(context.Background(), normalizedDelegation(t, input.Delegation{Agent: "codex", Model: "astra", Effort: "high", CWD: cwd, TaskText: "build the thing", Returns: "handoff"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := jobs.NewStore(cwd)
+	id := launched.Metadata.JobID
+	if err := RecordJobProgress(store, id, executil.Progress{Event: "thread.started", AgentSession: "sess-" + id}); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := service.Park(context.Background(), ParkRequest{Store: store, JobID: id, Handles: []string{"#123"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(receipt.Members) != 1 || receipt.Members[0].Handle != "123" || receipt.Members[0].Ended || receipt.Mode != jobs.WaitAll {
+		t.Fatalf("park receipt %#v", receipt)
+	}
+	job, err := store.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishJob(store, job, result.Result{Status: result.StatusSuccess, Summary: "parked", Metadata: result.Metadata{AgentSession: job.Session()}}); err != nil {
+		t.Fatal(err)
+	}
+	job, err = store.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.TurnEnd == nil || job.TurnEnd.Kind != jobs.TurnSuspended {
+		t.Fatalf("turn end %#v", job.TurnEnd)
+	}
+	return job
+}
+
+func TestASuspendedTurnIsResumedOnceByAnyNumberOfFollowers(t *testing.T) {
+	heavyDir := fakeHeavy(t)
+	followInterval, claimerPollEvery = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { followInterval, claimerPollEvery = 2*time.Second, time.Second })
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	cwd := t.TempDir()
+	parked := suspendedTurn(t, service, cwd)
+
+	open, err := service.OpenContinuations(context.Background())
+	if err != nil || len(open) != 1 || open[0].Metadata.JobID != parked.ID {
+		t.Fatalf("open continuations %#v %v", open, err)
+	}
+	if err := os.WriteFile(filepath.Join(heavyDir, "ended-123"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	results := make([]result.Result, 3)
+	codes := make([]int, 3)
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			res, code, err := service.Follow(context.Background(), WaitRequest{JobID: parked.ID, CWD: cwd})
+			if err != nil {
+				t.Errorf("follower %d: %v", i, err)
+			}
+			results[i], codes[i] = res, code
+		}(i)
+	}
+	wg.Wait()
+	if launcher.count() != 1 {
+		t.Fatalf("%d resumes started, want exactly one", launcher.count())
+	}
+	resumed := launcher.started[0]
+	if resumed.Session() != parked.Session() || resumed.ResumeOf == nil || resumed.ResumeOf.ID != parked.ID || resumed.Spec.Returns != "handoff" {
+		t.Fatalf("resume job %#v", resumed)
+	}
+	prompt, _ := jobs.NewStore(cwd).ReadPrompt(resumed.ID)
+	if !strings.Contains(prompt, "job #123 ended") || !strings.Contains(prompt, "peeragent inbox") {
+		t.Fatalf("resume prompt %q", prompt)
+	}
+	for i, res := range results {
+		if codes[i] != WaitExitFinished || res.Metadata.JobID != resumed.ID || res.TurnEnd == nil || res.TurnEnd.Kind != jobs.TurnFinished || res.TurnEnd.Report == nil || res.TurnEnd.Report.Kind != "handoff" {
+			t.Fatalf("follower %d hand-off %#v (exit %d)", i, res.TurnEnd, codes[i])
+		}
+	}
+	open, err = service.OpenContinuations(context.Background())
+	if err != nil || len(open) != 0 {
+		t.Fatalf("still open after the resume: %#v %v", open, err)
+	}
+	lineage, err := service.SessionJobs(context.Background(), parked.Session())
+	if err != nil || len(lineage) != 2 || lineage[0].JobID != parked.ID || lineage[0].TurnEnd != jobs.TurnSuspended || lineage[0].ResumedBy != resumed.ID || lineage[1].TurnEnd != jobs.TurnFinished {
+		t.Fatalf("session lineage %#v %v", lineage, err)
+	}
+}
+
+func TestAWaitSetWakesOnEveryRequiredMemberOrOnTheFirst(t *testing.T) {
+	heavyDir := fakeHeavy(t)
+	cwd := t.TempDir()
+	both := []jobs.WaitMember{{Kind: RunnerHeavy, Handle: "1", Required: true}, {Kind: RunnerHeavy, Handle: "2", Required: true}}
+	WaitMembers(context.Background(), cwd, jobs.WaitSet{Mode: jobs.WaitAll, Members: both})
+	WaitMembers(context.Background(), cwd, jobs.WaitSet{Mode: jobs.WaitFirst, Members: both})
+	optional := []jobs.WaitMember{both[0], {Kind: RunnerHeavy, Handle: "3"}}
+	ends := WaitMembers(context.Background(), cwd, jobs.WaitSet{Mode: jobs.WaitAll, Members: optional})
+	waits, err := os.ReadFile(filepath.Join(heavyDir, "waits"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(waits)); got != "wait --all 1 2\nwait 1 2\nwait --all 1" {
+		t.Fatalf("heavy waits:\n%s", got)
+	}
+	if len(ends) != 2 || !strings.Contains(strings.Join(ends, "\n"), "heavy 3 (optional)") {
+		t.Fatalf("optional member's state missing from the resume: %q", ends)
+	}
+}
+
+func TestAResumeClaimLeftByADeadFollowerIsStartedOnce(t *testing.T) {
+	fakeHeavy(t)
+	followInterval, claimerPollEvery = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { followInterval, claimerPollEvery = 2*time.Second, time.Second })
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	cwd := t.TempDir()
+	parked := suspendedTurn(t, service, cwd)
+
+	// A follower claimed the resume and created its job, then died before spawning it.
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	gone := jobs.ProcessIdentity{PID: dead.Process.Pid}
+	store := jobs.NewStore(cwd)
+	next, err := jobs.NewJobID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ClaimResume(parked.ID, jobs.ResumeClaim{Session: parked.Session(), Turn: parked.ID, Job: next, CWD: cwd, Claimer: &gone, ClaimedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ClaimResume(parked.ID, jobs.ResumeClaim{Job: "other"}); !errors.Is(err, jobs.ErrClaimed) {
+		t.Fatalf("second claim %v, want ErrClaimed", err)
+	}
+	if _, err := store.CreateWithID(next, cwd, jobs.ExecSpec{Agent: "codex", Resume: parked.Session()}, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	res, code, err := service.Follow(context.Background(), WaitRequest{JobID: parked.ID, CWD: cwd})
+	if err != nil || code != WaitExitFinished || res.Metadata.JobID != next {
+		t.Fatalf("follow %v exit %d job %s", err, code, res.Metadata.JobID)
+	}
+	if launcher.count() != 1 || launcher.started[0].ID != next {
+		t.Fatalf("started %#v, want the claimed job once", launcher.started)
+	}
+}
+
+func TestATurnThatFinishesDropsItsWaitSetAndHandsBackItsReport(t *testing.T) {
+	fakeHeavy(t)
+	service := NewService(Options{Launcher: &fakeLauncher{}, Executable: func() (string, error) { return "fake", nil }})
+	cwd := t.TempDir()
+	launched, err := service.Launch(context.Background(), normalizedDelegation(t, input.Delegation{Agent: "codex", Model: "astra", CWD: cwd, TaskText: "work", Returns: "handoff"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, id := jobs.NewStore(cwd), launched.Metadata.JobID
+	if _, err := service.Park(context.Background(), ParkRequest{Store: store, JobID: id, Handles: []string{"7"}}); err != nil {
+		t.Fatal(err)
+	}
+	report := filepath.Join(t.TempDir(), "handoff.md")
+	if err := os.WriteFile(report, []byte("Item: x\nBranch: y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := service.Finish(store, id, report)
+	if err != nil || receipt.Dropped != 1 || receipt.Report.Kind != "handoff" {
+		t.Fatalf("finish %#v %v", receipt, err)
+	}
+	if _, err := service.Park(context.Background(), ParkRequest{Store: store, JobID: id, Handles: []string{"8"}}); err == nil {
+		t.Fatal("a finished turn parked again")
+	}
+	job, _ := store.Load(id)
+	if err := FinishJob(store, job, result.Result{Status: result.StatusSuccess}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := service.JobRecord(context.Background(), JobRequest{JobID: id})
+	if err != nil || res.TurnEnd == nil || res.TurnEnd.Kind != jobs.TurnFinished || res.TurnEnd.Report == nil || res.TurnEnd.Report.Text != "Item: x\nBranch: y\n" {
+		t.Fatalf("record %#v %v", res.TurnEnd, err)
+	}
+	// The report outlives its file.
+	if err := os.Remove(report); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ = service.JobRecord(context.Background(), JobRequest{JobID: id}); res.TurnEnd.Report == nil {
+		t.Fatal("report lost with its file")
+	}
+}
+
+func TestACallerKeyStartsOneTurn(t *testing.T) {
+	launcher := &fakeLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	cwd := t.TempDir()
+	delegation := normalizedDelegation(t, input.Delegation{Agent: "codex", Model: "astra", CWD: cwd, TaskText: "judge it", Key: "judge:ev-1:motion:" + cwd})
+	first, err := service.Launch(context.Background(), delegation)
+	if err != nil || first.KeyReused {
+		t.Fatalf("first launch %#v %v", first, err)
+	}
+	launcher.job = jobs.Job{}
+	again, err := service.Launch(context.Background(), delegation)
+	if err != nil || !again.KeyReused || again.Metadata.JobID != first.Metadata.JobID || launcher.job.ID != "" {
+		t.Fatalf("relaunch %#v %v started %q", again.Metadata, err, launcher.job.ID)
+	}
+	if again.Metadata.WaitCommand != "peeragent wait "+first.Metadata.JobID {
+		t.Fatalf("wait command %q", again.Metadata.WaitCommand)
+	}
+}
+
+func TestATurnWhoseFolderWasRemovedIsRefusedOrContinuedFresh(t *testing.T) {
+	heavyDir := fakeHeavy(t)
+	followInterval = 20 * time.Millisecond
+	t.Cleanup(func() { followInterval = 2 * time.Second })
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	cwd := filepath.Join(t.TempDir(), "worktree")
+	if err := os.Mkdir(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	parked := suspendedTurn(t, service, cwd)
+	if err := os.WriteFile(filepath.Join(heavyDir, "ended-123"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(cwd); err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := service.Follow(context.Background(), WaitRequest{JobID: parked.ID})
+	if code != WaitExitRefused || err == nil || !strings.Contains(err.Error(), "--fresh-in") || launcher.count() != 0 {
+		t.Fatalf("follow into a removed folder: exit %d %v (started %d)", code, err, launcher.count())
+	}
+	replacement := t.TempDir()
+	res, code, err := service.Follow(context.Background(), WaitRequest{JobID: parked.ID, FreshIn: replacement})
+	if err != nil || code != WaitExitFinished || launcher.count() != 1 {
+		t.Fatalf("fresh continuation: exit %d %v (started %d)", code, err, launcher.count())
+	}
+	fresh := launcher.started[0]
+	if fresh.Spec.Resume != "" || fresh.CWD != replacement || fresh.Origin == nil || fresh.Origin.ID != parked.ID || len(fresh.InboxSources) == 0 || fresh.InboxSources[0].JobID != parked.ID {
+		t.Fatalf("fresh job %#v", fresh)
+	}
+	prompt, _ := jobs.NewStore(replacement).ReadPrompt(fresh.ID)
+	if !strings.Contains(prompt, "build the thing") || !strings.Contains(prompt, "was removed") {
+		t.Fatalf("fresh prompt %q", prompt)
+	}
+	if res.Metadata.JobID != fresh.ID {
+		t.Fatalf("hand-off from %s, want %s", res.Metadata.JobID, fresh.ID)
+	}
+}
+
+func TestALaunchOutsideGitKeepsItsRecordWhenItsFolderIsRemoved(t *testing.T) {
+	service := NewService(Options{Launcher: &fakeLauncher{}, Executable: func() (string, error) { return "fake", nil }})
+	cwd := filepath.Join(t.TempDir(), "scratch")
+	if err := os.Mkdir(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launched, err := service.Launch(context.Background(), normalizedDelegation(t, input.Delegation{Agent: "codex", Model: "astra", CWD: cwd, TaskText: "work"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := jobs.NewStore(cwd)
+	job, _ := store.Load(launched.Metadata.JobID)
+	if err := FinishJob(store, job, result.Result{Status: result.StatusSuccess, Summary: "kept"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(cwd); err != nil {
+		t.Fatal(err)
+	}
+	res, err := service.JobRecord(context.Background(), JobRequest{JobID: job.ID})
+	if err != nil || res.Status != result.StatusSuccess || res.Metadata.IndexedOnly || res.Summary != "kept" || res.TurnEnd == nil {
+		t.Fatalf("record after removal %#v %v", res, err)
+	}
+	// The agent's last inbox check after its folder went reads its mailbox where the record lives.
+	mailbox, err := jobs.Store{Root: filepath.Dir(filepath.Dir(job.LogPath))}.Mailbox(job.ID)
+	if err != nil || mailbox.UnreadCount() != 0 {
+		t.Fatalf("inbox after removal: %v", err)
+	}
+	if _, err := os.Stat(cwd); !os.IsNotExist(err) {
+		t.Fatalf("removed folder made again: %v", err)
+	}
+}
+
+func TestParkTakesEachRunnersHandleForms(t *testing.T) {
+	for raw, want := range map[string]RunnerHandle{
+		"heavy:124bcd616fc04d5ab21a11891f75cc55": {Kind: RunnerHeavy, Handle: "124bcd616fc04d5ab21a11891f75cc55"},
+		"#197233":                                {Kind: RunnerHeavy, Handle: "197233"},
+		"197233":                                 {Kind: RunnerHeavy, Handle: "197233"},
+		"pid:4242":                               {Kind: RunnerHeavy, Handle: "pid:4242"},
+		"/storage/scratch/x/build.exit":          {Kind: RunnerHeavy, Handle: "/storage/scratch/x/build.exit"},
+		"bench-queue:steamdeck:6716":             {Kind: RunnerBenchQueue, Handle: "steamdeck:6716"},
+		"screenshot:20261214-050000-aaaa":        {Kind: RunnerScreenshot, Handle: "20261214-050000-aaaa"},
+	} {
+		got, err := ParseRunnerHandle(raw)
+		if err != nil || got.Kind != want.Kind || got.Handle != want.Handle || got.Given != raw {
+			t.Fatalf("%s: %#v %v", raw, got, err)
+		}
+	}
+	if _, err := ParseRunnerHandle("deck:12"); err == nil || !strings.Contains(err.Error(), "bench-queue") {
+		t.Fatalf("an unknown runner: %v", err)
+	}
+}

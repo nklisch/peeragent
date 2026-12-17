@@ -48,6 +48,11 @@ func TestIndexedMetadataSurvivesRemovedWorktreeWithoutArchive(t *testing.T) {
 			if err := os.RemoveAll(filepath.Join(state, "index", "results")); err != nil {
 				t.Fatal(err)
 			}
+			// The records of a job launched before records left the folder went
+			// with the folder: only the index's metadata remains.
+			if err := os.RemoveAll(filepath.Join(state, "records")); err != nil {
+				t.Fatal(err)
+			}
 			records, err := service.ListJobs(context.Background(), replacement, true)
 			if err != nil || len(records) != 1 {
 				t.Fatalf("list: %#v %v", records, err)

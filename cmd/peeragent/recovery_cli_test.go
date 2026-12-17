@@ -80,7 +80,7 @@ func TestRecoveryCLIAndRemovedWorktreeResult(t *testing.T) {
 			// The nested test has waited for the owned worker to exit. Remove only
 			// the completed job metadata we created. Leaving cwd and the
 			// fake CLI intact lets a fresh process resolve the archived result by id.
-			if err := os.RemoveAll(filepath.Join(repo, ".peeragent")); err != nil {
+			if err := os.RemoveAll(filepath.Join(jobs.NewStore(repo).Root, launched.Metadata.JobID)); err != nil {
 				t.Fatal(err)
 			}
 			archived := cliResult(t, cwd, "--result", launched.Metadata.JobID)

@@ -33,7 +33,7 @@ func resumeNeedsAgentAndModel(session string) error {
 		"--agent claude --model fable|sonnet|opus|haiku; --agent zai --model glm-5.2)")
 }
 
-const ValidOptions = "--agent --async --sandbox --full-access --worktree --effort --model --profile --account --resume --allow-concurrent-session --keep-terminal-env --no-preamble --cwd --prompt-file --json --text --status --result --wait --wait-any --cancel --retry-capacity --capacity-backoff --jobs --all --version --help -h"
+const ValidOptions = "--agent --key --returns --async --sandbox --full-access --worktree --effort --model --profile --account --resume --allow-concurrent-session --keep-terminal-env --no-preamble --cwd --prompt-file --json --text --status --result --wait --wait-any --cancel --retry-capacity --capacity-backoff --jobs --all --version --help -h"
 
 type JobReference struct {
 	JobID string
@@ -77,11 +77,20 @@ type Request struct {
 	WaitJobID              string
 	CancelJobID            string
 	Help                   bool
+	// Key and Returns ride a launch: the caller's key for this turn, and the
+	// kind of report the turn hands back with finish --report.
+	Key     string
+	Returns string
+	// Turn is a turn command: job, list, park, finish or wait.
+	Turn *TurnRequest
 }
 
 func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Request, error) {
 	if len(args) > 0 && (args[0] == "say" || args[0] == "tell" || args[0] == "inbox" || args[0] == "messages") {
 		return parseMessage(args, getwd)
+	}
+	if len(args) > 0 && turnCommands[args[0]] {
+		return parseTurn(args, getwd)
 	}
 	if len(args) > 0 && args[0] == "agy-pool" {
 		return parsePool("agy", args[1:])
@@ -220,6 +229,8 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		Effort:          parsed.effort,
 		Model:           parsed.model,
 		Resume:          parsed.resume,
+		Key:             parsed.key,
+		Returns:         parsed.returns,
 		// A resume that names no access mode keeps the earlier job's.
 		InheritAccess: parsed.resume != "" && !parsed.sandbox && !parsed.fullAccess && !parsed.worktree,
 	}
@@ -266,6 +277,8 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		ResultJobID:            parsed.resultJobID,
 		WaitJobID:              parsed.waitJobID,
 		CancelJobID:            parsed.cancelJobID,
+		Key:                    delegation.Key,
+		Returns:                delegation.Returns,
 	}, nil
 }
 
@@ -358,7 +371,7 @@ func isInteractiveTTY(stdin io.Reader) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-const RealCommands = "say, tell, inbox, messages, agy-pool, codex-pool, claude-pool; controls: --jobs, --status, --result, --wait, --wait-any, --cancel"
+const RealCommands = "job, list, park, finish, wait, say, tell, inbox, messages, agy-pool, codex-pool, claude-pool; controls: --jobs, --status, --result, --wait, --wait-any, --cancel"
 
 var commandWord = regexp.MustCompile(`^[a-z][a-z-]*$`)
 
@@ -396,6 +409,8 @@ type parsedArgs struct {
 	cancelJobID             string
 	help                    bool
 	positionals             []string
+	key                     string
+	returns                 string
 }
 
 func parseArgs(args []string) (parsedArgs, error) {
@@ -408,7 +423,7 @@ func parseArgs(args []string) (parsedArgs, error) {
 			break
 		}
 		switch arg {
-		case "--cwd", "--prompt-file", "--agent", "--profile", "--account", "--effort", "--model", "--resume", "--job-run", "--status", "--result", "--wait", "--wait-any", "--cancel", "--retry-capacity", "--capacity-backoff":
+		case "--cwd", "--prompt-file", "--agent", "--profile", "--account", "--effort", "--model", "--resume", "--job-run", "--status", "--result", "--wait", "--wait-any", "--cancel", "--retry-capacity", "--capacity-backoff", "--key", "--returns":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "-") {
 				return parsedArgs{}, fmt.Errorf("%s requires a non-empty value", arg)
 			}
@@ -478,6 +493,12 @@ func parseArgs(args []string) (parsedArgs, error) {
 		case "--resume":
 			i++
 			parsed.resume = strings.TrimSpace(args[i])
+		case "--key":
+			i++
+			parsed.key = args[i]
+		case "--returns":
+			i++
+			parsed.returns = strings.TrimSpace(args[i])
 		case "--no-preamble":
 			parsed.noPreamble = true
 		case "--keep-terminal-env":

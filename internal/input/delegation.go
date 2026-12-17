@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nklisch/peeragent/internal/jobs"
 )
 
 // Delegation is the shared request contract used by every inbound delegation
@@ -34,6 +36,19 @@ type Delegation struct {
 	// account a resumed session lives on, found at launch.
 	Account       string
 	ResumeAccount string
+	// Key is the caller's key for this launch: a second launch with the same
+	// key returns the first job instead of starting another turn.
+	Key string
+	// Returns is the kind of report the turn hands back with finish --report.
+	Returns string
+	// JobID is an id allocated before the launch, recorded elsewhere first (a
+	// resume claim); ResumeOf is the suspended turn the launch resumes.
+	JobID    string
+	ResumeOf *jobs.JobRef
+	// Origin is the job whose work a fresh continuation carries on, and
+	// InboxFrom the jobs whose unread mail it carries as pending messages.
+	Origin    *jobs.JobRef
+	InboxFrom []jobs.InboxSource
 }
 
 // NormalizeDelegation applies boundary defaults and validation for direct and
@@ -79,6 +94,17 @@ func NormalizeDelegation(raw Delegation, getwd func() (string, error)) (Delegati
 		return Delegation{}, err
 	}
 	raw.Profile = strings.TrimSpace(raw.Profile)
+	if raw.Key != "" {
+		if err := jobs.ValidateKey(raw.Key); err != nil {
+			return Delegation{}, err
+		}
+	}
+	raw.Returns = strings.TrimSpace(raw.Returns)
+	if raw.Returns != "" {
+		if err := jobs.ValidateReportKind(raw.Returns); err != nil {
+			return Delegation{}, fmt.Errorf("--returns: %w", err)
+		}
+	}
 	raw.Account = strings.TrimSpace(raw.Account)
 	if raw.Account != "" {
 		if raw.Agent != "gemini" && raw.Agent != "codex" {

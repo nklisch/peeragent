@@ -70,14 +70,20 @@ func SessionJobs(agent, session, cwd string) ([]Job, error) {
 
 // SessionJobsFromIndex lets the application reuse entries already read while
 // promoting legacy archives. Local files still win over the supplied snapshots.
+// An empty agent matches the session under any agent.
 func SessionJobsFromIndex(agent, session, cwd string, entries []IndexedJob) ([]Job, error) {
-	dirs := map[string]bool{cwd: true}
-	indexed, err := readIndex("sessions", agent+"\x00"+session)
-	if err != nil {
-		return nil, fmt.Errorf("lookup session directory: %w", err)
+	dirs := map[string]bool{}
+	if cwd != "" {
+		dirs[cwd] = true
 	}
-	if indexed != "" {
-		dirs[indexed] = true
+	if agent != "" {
+		indexed, err := readIndex("sessions", agent+"\x00"+session)
+		if err != nil {
+			return nil, fmt.Errorf("lookup session directory: %w", err)
+		}
+		if indexed != "" {
+			dirs[indexed] = true
+		}
 	}
 	for _, entry := range entries {
 		dirs[entry.CWD] = true
@@ -98,18 +104,59 @@ func SessionJobsFromIndex(agent, session, cwd string, entries []IndexedJob) ([]J
 			if err != nil {
 				return nil, fmt.Errorf("load job %s: %w", id, err)
 			}
-			if job.Spec.Agent == agent && job.Session() == session && !seen[job.ID] {
+			if (agent == "" || job.Spec.Agent == agent) && job.Session() == session && !seen[job.ID] {
 				matches = append(matches, job)
 			}
 			seen[job.ID] = true
 		}
 	}
 	for _, entry := range entries {
-		if entry.ID != "" && !seen[entry.ID] && entry.Agent == agent && entry.AgentSession == session {
+		if entry.ID != "" && !seen[entry.ID] && (agent == "" || entry.Agent == agent) && entry.AgentSession == session {
 			matches = append(matches, Job{ID: entry.ID, IndexedOnly: true, CWD: entry.CWD,
 				Status: entry.Status, CreatedAt: entry.StartedAt, AgentSession: entry.AgentSession, Account: entry.Account, SessionAccount: entry.SessionAccount,
 				Spec: ExecSpec{Agent: entry.Agent, Model: entry.Model, Effort: entry.Effort, Access: entry.Access,
 					FullAccess: entry.Access == "full-access", Resume: entry.AgentSession}})
+		}
+	}
+	return matches, nil
+}
+
+// ScanSessionJobs finds a session's jobs under any agent in the folders the
+// given index entries name, skipping a record it cannot read: a scan across
+// every folder the user ran a job in must not fail on one unrelated record.
+func ScanSessionJobs(session string, entries []IndexedJob) ([]Job, error) {
+	dirs := map[string]bool{}
+	for _, entry := range entries {
+		if entry.CWD != "" {
+			dirs[entry.CWD] = true
+		}
+	}
+	var matches []Job
+	seen := map[string]bool{}
+	for dir := range dirs {
+		store := NewStore(dir)
+		ids, err := store.ListIDs()
+		if err != nil {
+			continue
+		}
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			job, err := store.Load(id)
+			if err != nil {
+				continue
+			}
+			seen[id] = true
+			if job.Session() == session {
+				matches = append(matches, job)
+			}
+		}
+	}
+	for _, entry := range entries {
+		if entry.ID != "" && !seen[entry.ID] && entry.AgentSession == session {
+			seen[entry.ID] = true
+			matches = append(matches, Job{ID: entry.ID, IndexedOnly: true, CWD: entry.CWD, AgentSession: session})
 		}
 	}
 	return matches, nil

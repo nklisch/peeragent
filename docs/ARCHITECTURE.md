@@ -231,10 +231,41 @@ the complete variable list and protection scope.
 4. The child loads the execution spec and prompt from the job directory, runs
    the target CLI, writes `result.json`, updates `job.json`, and removes `pid`.
 5. The wrapper returns a job id and log location.
-6. The host starts `peeragent --wait <id>` through native monitor/completion
-   facilities when available, or `--wait-any <id>...` for several jobs. The attached waiter prints the terminal result;
-   `--status` and `--result` remain fallbacks.
+6. The host starts `peeragent wait <id>` through native monitor/completion
+   facilities when available. It follows the job through each suspended
+   turn's one resume to its hand-off and prints that result; `--wait <id>` and
+   `--wait-any <id>...` wait on one turn without resuming it, and `--status`
+   and `--result` remain fallbacks.
 ```
+
+## Turns
+
+A job is one turn of an agent session, and its end is a typed record, never
+read from its prose. Inside the turn, `peeragent park H...` checks each handle
+with its runner (heavy, a bench machine's queue, the screenshot agent) and adds
+it to the turn's wait set file, and `peeragent finish --report F` keeps the
+report the launch declared with `--returns`. When the target exits, the worker
+seals the turn's end into `job.json` and `result.json` with the result:
+suspended with its wait set, finished with its report, canceled, limited or
+failed, and the live heavy jobs the turn left outside its set. A suspended turn
+is listed in the index's `parked/` folder until it is resumed.
+
+`peeragent wait J` is the follower. It waits for J's turn to end; on a
+suspended turn it waits on the set through each member's runner, then claims
+the resume by creating `resume.json` exclusively, naming the new job's id
+allocated before that job exists, and only then launches the resume with the
+runners' answers as its prompt. Two followers cannot both claim; a follower
+that finds a claim follows the claimed job, and one whose claimer died (by its
+recorded process identity) starts the claimed job if it was created but never
+started, or clears the claim if it was never created. A turn whose folder was
+removed is refused, or continued with `--fresh-in DIR` as a new conversation
+carrying its task, its start commit and its session's unread mail.
+
+A session's jobs are found through `index/session-jobs/`, one small folder a
+session, so a resume's guard, option inheritance and inbox carryover read only
+that session's records wherever they ran, and the inbox follows the session to
+whatever folder it resumes in. A launch's `--key` is kept in `index/keys/`
+under a file lock: a second launch under the key returns the first job.
 
 Blocking callers poll persisted completion without reconciling worker loss;
 their owned process handle supplies the exit code and diagnostic log. External
@@ -251,12 +282,15 @@ wait is kept and folded into the next event's record. Progress keeps the bounded
 wait because the worker reads none of the target's output while it waits, and the
 holder can be the target's own `peeragent inbox`.
 
-Git jobs live under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
+Every job lives under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
 The state root defaults to the user cache's `peeragent` directory. Set
 `PEERAGENT_STATE_DIR` to an absolute path outside checkout cleanup. The hash
-uses the checkout root. Workspace-write Codex gets write access to its own job
-directory. Outside Git, jobs use `.peeragent/jobs/` in the target directory.
-Existing Git-admin and checkout-local jobs keep their original files and locks.
+uses the checkout root, or the target directory itself outside Git, so removing
+a worktree or a scratch folder never takes a job's record, report or inbox.
+Workspace-write Codex gets write access to its own job directory. Existing
+Git-admin and checkout-local jobs keep their original files and locks. A state
+folder that cannot hold records leaves a job outside Git in the directory's own
+`.peeragent/jobs/`.
 
 After worktree removal, use `--status ID`, `--jobs` from the repository, or
 `--jobs --all` from anywhere. Each Git launch removes terminal record folders
