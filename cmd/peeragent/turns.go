@@ -34,6 +34,9 @@ func runTurnCommand(ctx context.Context, req input.Request) error {
 		}
 		return nil
 	case "list":
+		if turn.Query {
+			return listQuery(req)
+		}
 		var records []result.JobStatus
 		var err error
 		switch {
@@ -232,4 +235,38 @@ func printTurn(out *os.File, res result.Result) {
 	if end.Report != nil {
 		fmt.Fprintf(out, "Report (%s, %s):\n%s\n", end.Report.Kind, end.Report.Path, jobs.TrimmedReport(end.Report.Text, 2000))
 	}
+}
+
+// listQuery answers a scoped list. The envelope is one object even with no
+// rows; JSON lines keep their rows on stdout and put the coverage on stderr.
+// Incomplete coverage exits 3 after printing what was found.
+func listQuery(req input.Request) error {
+	turn := req.Turn
+	env, err := applicationService.QueryJobs(app.JobQuery{Repo: turn.Repo, Checkouts: turn.Checkouts, RecordRoots: turn.RecordRoots,
+		Session: turn.Session, Active: turn.Active, Live: turn.Live, Snapshot: turn.Snapshot, Since: turn.Since, Progress: turn.Progress})
+	if err != nil {
+		return err
+	}
+	switch {
+	case !req.JSON:
+		if _, err := fmt.Fprint(os.Stdout, app.FormatQueryText(env)); err != nil {
+			return err
+		}
+	case turn.Envelope:
+		if err := json.NewEncoder(os.Stdout).Encode(env); err != nil {
+			return err
+		}
+	default:
+		enc := json.NewEncoder(os.Stdout)
+		for _, row := range env.Rows {
+			if err := enc.Encode(row); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintln(os.Stderr, app.CoverageLine(env))
+	}
+	if !env.Coverage.Complete {
+		return exitStatus(3)
+	}
+	return nil
 }

@@ -71,6 +71,16 @@ Usage:
   peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
                                   A session's jobs wherever they ran, one checkout's, or the
                                   suspended turns no follower has resumed yet.
+  peeragent list [--repo DIR] [--checkout DIR]... [--record-root DIR]... [--session S]
+                 [--snapshot | --live] [--active] [--since DUR] [--envelope] [--json | --text]
+                                  A scoped query that takes no lock and writes nothing:
+                                  --snapshot is the dated index with every running worker
+                                  checked now; --live --active inspects candidates and
+                                  unindexed names; --live discovers every requested store.
+                                  --repo spans the repository's live and removed checkouts
+                                  and implies --envelope: one object with scope, coverage,
+                                  typed errors and rows (record_dir on physical rows).
+                                  Incomplete coverage exits 3 after printing.
   peeragent park <handle>... [--first] [--optional <handle>]...
                                   Inside a peer turn: register what this turn waits on, then
                                   end the turn; it is resumed once when they end. A handle is
@@ -108,6 +118,9 @@ Usage:
   claude-pool status [--json]     Show Claude usage and model routes.
   claude-pool renewal ...         Manage private Claude subscription renewal dates.
   claude-pool --help              Manage the optional local Claude gateway.
+  peeragent catalog status|import|activate|rebuild|repair|prune
+                                  The job index's protocol and maintenance
+                                  (peeragent catalog --help).
 
 Flags:
   --agent <codex|claude|gemini|zai>
@@ -189,6 +202,9 @@ prevent the shell from executing backticks; use --prompt-file for longer text.
 `
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "catalog" {
+		return runCatalogCommand(args[1:])
+	}
 	if len(args) == 3 && args[0] == "--start-resume" {
 		return app.StartResumeWorker(args[1], args[2])
 	}
@@ -208,6 +224,10 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 		return err
 	}
 	req, err := input.Parse(args, os.Stdin, os.Getwd)
+	if err == nil && req.Turn != nil && req.Turn.Query {
+		// A listing takes no lock, even for the invoking job's notice.
+		ensureNotice = observedUnreadNotice()
+	}
 	if err != nil || !commandReadsCurrentMailbox(req) {
 		if noticeErr := ensureNotice(); noticeErr != nil {
 			return noticeErr

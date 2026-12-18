@@ -26,7 +26,7 @@ func currentJob() (jobs.Store, string, error) {
 	if !filepath.IsAbs(dir) || filepath.Base(dir) != id {
 		return jobs.Store{}, "", fmt.Errorf("invalid PEERAGENT_JOB_DIR; use your handback instead")
 	}
-	store := jobs.Store{Root: filepath.Dir(dir)}
+	store := jobs.LocalStore(filepath.Dir(dir))
 	if _, err := store.Load(id); err != nil {
 		return store, "", fmt.Errorf("load current job: %w", err)
 	}
@@ -215,4 +215,31 @@ func commandReadsCurrentMailbox(req input.Request) bool {
 		}
 	}
 	return false
+}
+
+// observedUnreadNotice is the invoking job's unread notice read lock-free:
+// messages and cursor between two revision readings, nothing acknowledged
+// or recovered on disk. A mailbox a writer is changing is reported unknown.
+func observedUnreadNotice() func() error {
+	done := false
+	return func() error {
+		if done || (os.Getenv("PEERAGENT_JOB_ID") == "" && os.Getenv("PEERAGENT_JOB_DIR") == "") {
+			return nil
+		}
+		done = true
+		if _, _, err := currentJob(); err != nil {
+			return err
+		}
+		obs, err := jobs.ObserveJob(os.Getenv("PEERAGENT_JOB_DIR"), jobs.ObserveOptions{Mailbox: true})
+		if err != nil {
+			return fmt.Errorf("read current job inbox: %w", err)
+		}
+		switch {
+		case obs.Messages == nil:
+			fmt.Fprintln(os.Stderr, "peeragent: unread messages unknown (the mailbox was being written); run peeragent inbox")
+		case obs.Messages.InboxUnread > 0:
+			fmt.Fprintf(os.Stderr, "peeragent: %d unread message(s): run peeragent inbox\n", obs.Messages.InboxUnread)
+		}
+		return nil
+	}
 }

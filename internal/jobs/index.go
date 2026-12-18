@@ -3,8 +3,10 @@ package jobs
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,9 +90,22 @@ func readIndex(kind, key string) (string, error) {
 	return string(content), nil
 }
 
-func IndexJob(id, cwd string) error { return writeIndex("jobs", id, cwd) }
+func IndexJob(id, cwd string) error {
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return err
+	}
+	return publish(func() error { return writeIndex("jobs", id, cwd) },
+		func(sel Selection) error { return catalogPublishPath(sel, id, abs) })
+}
 
 func LookupJob(id string) (string, error) {
+	if sel, err := readSelection(); err != nil {
+		return "", err
+	} else if sel.Catalogued() {
+		cwd, _, err := catalogLookupJob(sel, id)
+		return cwd, err
+	}
 	path, err := indexPath("jobs", id)
 	if err != nil {
 		return "", err
@@ -114,10 +129,42 @@ func decodeJobIndex(data []byte) (IndexedJob, error) {
 }
 
 func IndexSession(agent, session, cwd string) error {
-	return writeIndex("sessions", agent+"\x00"+session, cwd)
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return err
+	}
+	return publish(func() error { return writeIndex("sessions", agent+"\x00"+session, cwd) },
+		func(sel Selection) error { return catalogPublishSessionAlias(sel, agent, session, abs) })
+}
+
+// sessionAlias is the directory the session index names for agent's session.
+func sessionAlias(agent, session string) (string, error) {
+	if sel, err := readSelection(); err != nil {
+		return "", err
+	} else if sel.Catalogued() {
+		c, err := catalogReader(sel)
+		if err != nil {
+			return "", err
+		}
+		var cwd string
+		err = c.Read(func(tx *sql.Tx) error {
+			err := tx.QueryRow("SELECT cwd FROM session_alias WHERE key = ?", sessionAliasKey(agent, session)).Scan(&cwd)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+		return cwd, err
+	}
+	return readIndex("sessions", agent+"\x00"+session)
 }
 
 func LookupSession(agent, session string) (string, error) {
+	if sel, err := readSelection(); err != nil {
+		return "", err
+	} else if sel.Catalogued() {
+		return catalogLookupSession(sel, agent, session)
+	}
 	cwd, err := readIndex("sessions", agent+"\x00"+session)
 	if err != nil || cwd != "" {
 		return cwd, err

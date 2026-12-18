@@ -200,6 +200,12 @@ func (s *Service) launchJob(ctx context.Context, delegation input.Delegation, st
 	if err := ctx.Err(); err != nil {
 		return failedDelegationResult(delegation, err), err
 	}
+	if err := admitLaunch(); err != nil {
+		return failedDelegationResult(delegation, err), err
+	}
+	// The bounded catalog pass runs after every session, key and job lock
+	// of this launch is released.
+	defer commandMaintenance(true)
 	launch := func() (result.Result, error) {
 		return protectSession(delegation, func(previous []jobs.Job) (result.Result, error) { return s.launch(delegation, start, previous) })
 	}

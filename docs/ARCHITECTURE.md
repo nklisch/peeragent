@@ -261,7 +261,35 @@ started, or clears the claim if it was never created. A turn whose folder was
 removed is refused, or continued with `--fresh-in DIR` as a new conversation
 carrying its task, its start commit and its session's unread mail.
 
-A session's jobs are found through `index/session-jobs/`, one small folder a
+### Job catalog
+
+`internal/jobs` owns the job index under two protocols, one per state root.
+The file protocol is the legacy set of hashed index folders. The catalog is
+one SQLite database in WAL mode (`catalog.go`): query keys are columns
+(checkout, repository, session, status, turn and successor, times, worker,
+expiry) and the remaining listing fields one JSON payload, so a minor version
+adds fields without a schema change. `PRAGMA user_version` holds major and
+minor; a same-major binary accepts a higher minor and preserves its unknown
+columns and payload members on rewrite. Observations commit on a NORMAL
+connection, session aliases on a FULL one; writable connections persist the
+WAL side files so a read-only open works after the last writer closes. The
+legacy index functions (`index.go`, `index_metadata.go`, `session_index.go`,
+`records.go`, `archive.go`) are the writers' single chokepoint: each
+publication runs under the shared mode guard (`protocol.go`) and goes to the
+selected protocol. `Store.WithJobLock` takes the guard before the job lock; a
+job's own restricted child (`LocalStore`) writes only its folder and never
+opens the guard. Activation, import, comparison and status live in
+`catalog_activate.go`, `catalog_import.go` and `catalog_status.go`; serving
+code never imports. Retention on a catalog root is indexed due selection
+(`catalog_maintain.go`): each launch and finish removes at most four due
+sources outside its locks and checks one running candidate by rotating
+cursor; `peeragent catalog prune` collects a backlog. Scoped listings
+(`internal/app/query.go`) read the catalog in one read transaction, copy the
+rows and release it before probing processes or reading folders, and read
+folders lock-free between revision readings (`observe.go`, `revision.go`).
+
+A session's jobs are found through `index/session-jobs/` (or the catalog's
+`session_jobs`), one small folder a
 session, so a resume's guard, option inheritance and inbox carryover read only
 that session's records wherever they ran, and the inbox follows the session to
 whatever folder it resumes in. A launch's `--key` is kept in `index/keys/`

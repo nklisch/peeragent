@@ -124,7 +124,15 @@ type Store struct {
 	workspaceRoot string
 	legacyRoot    string
 	absent        bool
+	// local marks a job's own folder as a restricted child sees it: its
+	// inbox, say, park and finish write only there, under the job lock,
+	// without opening the state root's mode guard or catalog.
+	local bool
 }
+
+// LocalStore is the store a job's own child process writes: the folder that
+// holds its record and nothing of the shared state root.
+func LocalStore(jobsDir string) Store { return Store{Root: jobsDir, local: true} }
 
 // GitDir returns the resolved .git directory for a live Git checkout, or "".
 func (s Store) GitDir() string { return s.gitDir }
@@ -135,7 +143,7 @@ func (s Store) Pinned(jobDir string) Store {
 	if jobDir == "" {
 		return s
 	}
-	return Store{Root: filepath.Dir(jobDir), gitDir: s.gitDir, commonDir: s.commonDir, records: s.records}
+	return Store{Root: filepath.Dir(jobDir), gitDir: s.gitDir, commonDir: s.commonDir, records: s.records, local: s.local}
 }
 
 const jobLockTimeout = 5 * time.Second
@@ -232,13 +240,32 @@ func (s Store) CreateWithID(id, cwd string, spec ExecSpec, prompt string) (Job, 
 		return Job{}, s.rootErr
 	}
 	if s.records != "" {
-		if s.commonDir != "" && filepath.Dir(filepath.Dir(s.gitRoot)) != s.commonDir {
-			if err := writeIndexFile(filepath.Join(s.worktreeIndex(), checkoutKey(s.checkout)), []byte(s.checkout)); err != nil {
-				return Job{}, fmt.Errorf("record linked worktree: %w", err)
+		catalogued := false
+		err := publish(func() error {
+			if s.commonDir != "" && filepath.Dir(filepath.Dir(s.gitRoot)) != s.commonDir {
+				if err := writeIndexFile(filepath.Join(s.worktreeIndex(), checkoutKey(s.checkout)), []byte(s.checkout)); err != nil {
+					return fmt.Errorf("record linked worktree: %w", err)
+				}
 			}
+			return nil
+		}, func(sel Selection) error {
+			catalogued = true
+			if s.commonDir != "" && filepath.Dir(filepath.Dir(s.gitRoot)) != s.commonDir {
+				if err := catalogLinkCheckout(sel, s.checkout, checkoutKey(s.commonDir)); err != nil {
+					return fmt.Errorf("record linked worktree: %w", err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return Job{}, err
 		}
-		if err := pruneRecords(s.records, now); err != nil {
-			return Job{}, fmt.Errorf("prune job records: %w", err)
+		// The catalog selects due folders by index in the bounded launch
+		// pass; the file protocol keeps its walk.
+		if !catalogued {
+			if err := pruneRecords(s.records, now); err != nil {
+				return Job{}, fmt.Errorf("prune job records: %w", err)
+			}
 		}
 	}
 	dir := filepath.Join(s.Root, id)
@@ -417,7 +444,12 @@ func (s Store) WithJobLock(id string, fn func() error) error {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("lock job %s: %w", id, ErrRecordRemoved)
 	}
-	return withFileLock(filepath.Join(dir, "lock"), fn)
+	if s.local {
+		return withFileLock(filepath.Join(dir, "lock"), fn)
+	}
+	// The mode guard comes before the job lock, so a publication inside fn
+	// reuses this hold and activation never waits behind a job lock.
+	return WithMode(func(Selection) error { return withFileLock(filepath.Join(dir, "lock"), fn) })
 }
 
 // WithJobLockBlocking is WithJobLock that waits for as long as another live
@@ -486,6 +518,12 @@ func WithFileLock(lockPath string, fn func() error) error { return withFileLock(
 const emptyLockStale = time.Second
 
 func withFileLock(lockPath string, fn func() error) error {
+	return withFileLockWait(lockPath, jobLockTimeout, fn)
+}
+
+// withFileLockWait is withFileLock with its own wait: incidental maintenance
+// passes zero, a nonblocking attempt that rotates past a busy entry.
+func withFileLockWait(lockPath string, wait time.Duration, fn func() error) error {
 	// The guard inode stays in place: unlinking a kernel-locked inode would
 	// let a second opener lock a different inode and enter the same critical section.
 	guard, err := os.OpenFile(lockPath+".guard", os.O_CREATE|os.O_RDWR, 0o600)
@@ -493,7 +531,7 @@ func withFileLock(lockPath string, fn func() error) error {
 		return err
 	}
 	defer guard.Close()
-	deadline := time.Now().Add(jobLockTimeout)
+	deadline := time.Now().Add(wait)
 	for {
 		acquired, err := tryLockFile(guard)
 		if err != nil {
@@ -526,6 +564,9 @@ func withFileLock(lockPath string, fn func() error) error {
 				return err
 			}
 			defer os.Remove(lockPath)
+			if err := writeRevision(guard); err != nil {
+				return err
+			}
 			return fn()
 		}
 		if !lockBusy(err) {

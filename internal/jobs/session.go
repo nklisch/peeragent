@@ -77,7 +77,7 @@ func SessionJobsFromIndex(agent, session, cwd string, entries []IndexedJob) ([]J
 		dirs[cwd] = true
 	}
 	if agent != "" {
-		indexed, err := readIndex("sessions", agent+"\x00"+session)
+		indexed, err := sessionAlias(agent, session)
 		if err != nil {
 			return nil, fmt.Errorf("lookup session directory: %w", err)
 		}

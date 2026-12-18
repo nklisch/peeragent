@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/jobs"
 )
@@ -19,10 +21,21 @@ type TurnRequest struct {
 	Command string
 	JobID   string
 	CWD     string
-	// list: one scope.
-	Session  string
-	Checkout string
-	Parked   bool
+	// list: one scope, or a scoped query (Query) over a repository,
+	// checkouts and record roots with one source.
+	Session     string
+	Checkout    string
+	Parked      bool
+	Query       bool
+	Repo        string
+	Checkouts   []string
+	RecordRoots []string
+	Active      bool
+	Live        bool
+	Snapshot    bool
+	Envelope    bool
+	Progress    bool
+	Since       *time.Time
 	// park: the handles, those marked optional, and the set's mode. JobID set
 	// on park is a follower adding to a sealed set (--job).
 	Handles  []string
@@ -34,7 +47,7 @@ type TurnRequest struct {
 	FreshIn string
 }
 
-const turnUsage = "job JOB | list (--session S | --checkout DIR | --parked) | park HANDLE... [--first] [--optional HANDLE]... [--job JOB] | finish --report FILE | wait (JOB [--fresh-in DIR] | --parked)"
+const turnUsage = "job JOB | list (--session S | --checkout DIR | --parked | [--repo DIR] [--checkout DIR]... [--record-root DIR]... [--session S] [--snapshot | --live] [--active] [--since DUR] [--envelope]) | park HANDLE... [--first] [--optional HANDLE]... [--job JOB] | finish --report FILE | wait (JOB [--fresh-in DIR] | --parked)"
 
 func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 	turn := &TurnRequest{Command: args[0]}
@@ -47,6 +60,7 @@ func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 		return rest[i+1], nil
 	}
 	var positionals []string
+	sinceText := ""
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
 		switch {
@@ -54,6 +68,34 @@ func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 			req.JSON = true
 		case arg == "--text":
 			req.JSON = false
+		case arg == "--active":
+			turn.Active = true
+		case arg == "--live":
+			turn.Live = true
+		case arg == "--snapshot":
+			turn.Snapshot = true
+		case arg == "--envelope":
+			turn.Envelope = true
+		case arg == "--progress":
+			turn.Progress = true
+		case strings.HasPrefix(arg, "--") && strings.Contains(arg, "=") && turnEqualsFlag[arg[:strings.Index(arg, "=")]]:
+			// --flag=value, as scripts and native paths pass them.
+			name, v, _ := strings.Cut(arg, "=")
+			if strings.TrimSpace(v) == "" {
+				return req, fmt.Errorf("%s requires a non-empty value", name)
+			}
+			if err := setTurnValue(turn, &sinceText, name, v); err != nil {
+				return req, err
+			}
+		case turnValueFlag[arg]:
+			v, err := value(i, arg)
+			if err != nil {
+				return req, err
+			}
+			i++
+			if err := setTurnValue(turn, &sinceText, arg, v); err != nil {
+				return req, err
+			}
 		case arg == "--cwd" || arg == "--session" || arg == "--checkout" || arg == "--report" || arg == "--fresh-in" || arg == "--job" || arg == "--optional":
 			v, err := value(i, arg)
 			if err != nil {
@@ -66,7 +108,11 @@ func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 			case "--session":
 				turn.Session = strings.TrimSpace(v)
 			case "--checkout":
-				turn.Checkout = v
+				if turn.Checkout == "" {
+					turn.Checkout = v
+				} else {
+					turn.Checkouts = append(turn.Checkouts, v)
+				}
 			case "--report":
 				turn.Report = v
 			case "--fresh-in":
@@ -106,6 +152,12 @@ func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 		}
 		turn.JobID = positionals[0]
 	case "list":
+		if turn.Query = listQuery(turn, sinceText); turn.Query {
+			if err := validateListQuery(turn, positionals, sinceText); err != nil {
+				return req, err
+			}
+			break
+		}
 		scopes := 0
 		for _, set := range []bool{turn.Session != "", turn.Checkout != "", turn.Parked} {
 			if set {
@@ -171,4 +223,100 @@ func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 	}
 	req.CWD = turn.CWD
 	return req, nil
+}
+
+// turnValueFlag are the list query's value flags; each also takes --flag=value.
+var turnValueFlag = map[string]bool{"--repo": true, "--record-root": true, "--since": true}
+
+// turnEqualsFlag also accepts --flag=value.
+var turnEqualsFlag = map[string]bool{"--repo": true, "--record-root": true, "--since": true, "--checkout": true, "--session": true}
+
+func setTurnValue(turn *TurnRequest, since *string, name, v string) error {
+	switch name {
+	case "--repo":
+		abs, err := filepath.Abs(v)
+		if err != nil {
+			return err
+		}
+		turn.Repo = abs
+	case "--record-root":
+		abs, err := filepath.Abs(v)
+		if err != nil {
+			return err
+		}
+		turn.RecordRoots = append(turn.RecordRoots, abs)
+	case "--since":
+		*since = v
+	case "--session":
+		turn.Session = strings.TrimSpace(v)
+	case "--checkout":
+		if turn.Checkout == "" {
+			turn.Checkout = v
+		} else {
+			turn.Checkouts = append(turn.Checkouts, v)
+		}
+	}
+	return nil
+}
+
+// listQuery says the list request is a scoped query rather than one of the
+// three original scopes, whose bare forms keep their output.
+func listQuery(turn *TurnRequest, since string) bool {
+	if turn.Checkout != "" {
+		turn.Checkouts = append([]string{turn.Checkout}, turn.Checkouts...)
+	}
+	return turn.Repo != "" || len(turn.RecordRoots) > 0 || turn.Live || turn.Snapshot || turn.Active || turn.Envelope ||
+		turn.Progress || since != "" || len(turn.Checkouts) > 1 || (turn.Session != "" && len(turn.Checkouts) > 0)
+}
+
+func validateListQuery(turn *TurnRequest, positionals []string, since string) error {
+	if len(positionals) > 0 {
+		return fmt.Errorf("list takes no positional arguments; usage: peeragent %s", turnUsage)
+	}
+	if turn.Parked {
+		return errors.New("list --parked takes no other scope")
+	}
+	if turn.Live && turn.Snapshot {
+		return errors.New("list takes one source: --snapshot (the index) or --live (the stores now)")
+	}
+	if turn.Repo == "" && len(turn.Checkouts) == 0 && len(turn.RecordRoots) == 0 && turn.Session == "" {
+		return errors.New("list needs a scope: --repo DIR, --checkout DIR, --record-root DIR or --session S")
+	}
+	if turn.Repo != "" {
+		turn.Envelope = true
+	}
+	if !turn.Envelope && (len(turn.Checkouts) > 1 || len(turn.RecordRoots) > 0) {
+		return errors.New("a list over several checkouts or record roots needs --envelope (or --repo): one reply with its coverage")
+	}
+	for i, ck := range turn.Checkouts {
+		abs, err := filepath.Abs(ck)
+		if err != nil {
+			return err
+		}
+		turn.Checkouts[i] = abs
+	}
+	if since != "" {
+		d, err := parseSince(since)
+		if err != nil {
+			return err
+		}
+		cut := time.Now().UTC().Add(-d)
+		turn.Since = &cut
+	}
+	return nil
+}
+
+// parseSince reads a duration such as 48h, 90m or 2d.
+func parseSince(v string) (time.Duration, error) {
+	if days, ok := strings.CutSuffix(v, "d"); ok {
+		n, err := strconv.Atoi(days)
+		if err == nil && n > 0 {
+			return time.Duration(n) * 24 * time.Hour, nil
+		}
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("--since takes a positive duration such as 48h or 2d, got %q", v)
+	}
+	return d, nil
 }

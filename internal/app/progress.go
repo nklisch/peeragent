@@ -90,6 +90,8 @@ func recordJobProgress(store jobs.Store, id string, progress executil.Progress) 
 		if jobs.IsTerminalStatus(job.Status) {
 			return nil
 		}
+		var eventAt *time.Time
+		var eventPreview string
 		if progress.Event != "" || progress.Message != "" {
 			preview := progress.LastMessage
 			if preview == "" && progress.Message == "" && job.MessagePath != "" {
@@ -106,6 +108,7 @@ func recordJobProgress(store jobs.Store, id string, progress executil.Progress) 
 			if err := jobs.AppendProgress(job.LogPath, jobs.Progress{At: &now, Event: progress.Event, LastMessage: preview}); err != nil {
 				return fmt.Errorf("append job %s progress: %w", id, err)
 			}
+			eventAt, eventPreview = &now, preview
 		}
 		// A session and the account it was opened on are one pair: the
 		// account changes only with a session agy opened there.
@@ -132,8 +135,18 @@ func recordJobProgress(store jobs.Store, id string, progress executil.Progress) 
 		if err := store.Save(job); err != nil {
 			return err
 		}
+		if sel, held := jobs.HeldSelection(); held && sel.Catalogued() && !newSession {
+			// The catalog carries the progress of each meaningful save,
+			// dated; raw events stay in agent.log. A failed publication
+			// leaves the earlier dated observation.
+			entry := jobs.JobIndexEntry(job)
+			entry.LastEventAt, entry.LastMessage = eventAt, eventPreview
+			_, _ = jobs.WriteIndexedJob(entry)
+		}
 		if newSession {
-			_, err := jobs.WriteIndexedJob(jobs.JobIndexEntry(job))
+			entry := jobs.JobIndexEntry(job)
+			entry.LastEventAt, entry.LastMessage = eventAt, eventPreview
+			_, err := jobs.WriteIndexedJob(entry)
 			if err == nil {
 				err = jobs.IndexSession(job.Spec.Agent, job.Session(), job.CWD)
 			}

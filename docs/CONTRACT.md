@@ -233,6 +233,73 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   after it existed; an older session is completed there once from the full
   index the first time it is read.
 
+### Scoped job queries
+
+`peeragent list [--repo DIR] [--checkout DIR]... [--record-root DIR]...
+[--session S] [--snapshot | --live] [--active] [--since DUR] [--envelope]`
+answers one scoped question. It takes no job lock, acknowledges no mail,
+clears no claim, promotes no archive and repairs nothing, under either index
+protocol; inside a job its unread notice is read the same way. An action
+(wait, cancel, resume, pool allocation, removal) rechecks its own facts when it
+acts: a listed absence grants nothing.
+
+- Scope. `--repo DIR` resolves the repository once (Git's common directory)
+  and spans its main checkout, its live linked worktrees and the linked
+  checkouts recorded before their removal; each `--checkout` adds that exact
+  checkout, inside Git or not; each `--record-root` adds one job store folder.
+  Without `--repo` nothing widens to live siblings. `--session S` filters to
+  the session inside those limits, and alone searches where the session's
+  recorded jobs ran. A checkout's stores are its durable records, Git-admin
+  and local `.peeragent/jobs` folders.
+- Source. `--snapshot` reads the published index, dated, and checks every
+  running candidate's recorded worker identity now (`worker`: `alive`, `lost`,
+  `unknown`, `starting`, `abandoned_start`, `terminal_unpublished`): a lost
+  worker is checked against the record's own `job.json` and `result.json`, or
+  the archived result when its folder is gone, before it is called lost. On a
+  root still serving the file protocol the snapshot is a labeled physical scan.
+  `--live --active` inspects index candidates and every directory name in the
+  requested stores the index does not hold as settled, leaving settled history
+  unopened. `--live` discovers every requested store physically, including
+  jobs the index lacks, and reads current progress.
+- Filters. `--active` keeps running, pending, unresolved and suspended turns
+  with no successor, at any age. `--since DUR` (`48h`, `2d`) keeps terminal
+  rows ending at or after the cutoff by finish, then last event, then start;
+  active rows are kept whatever their age.
+- Reply. `--repo` implies `--envelope`; several checkouts or record roots need
+  it. The envelope is one object even with no rows: `schema`
+  (`peeragent.jobs/1`), `source` (`index`, `active` or `physical`),
+  `protocol`, `scope`, `observed_at`, `coverage` (roots examined, missing and
+  inaccessible, unresolved membership, whether the index and the physical
+  enumeration completed, limitations and counts), typed `errors` and `rows`.
+  Rows keep the listing fields and add `checkout`, `source`, `worker`,
+  `indexed_at`, `observed_at`, `busy`, `stale_lock` with `repair_command`, and
+  `record_dir`: the absolute folder on physical rows, null with
+  `record_dir_reason` otherwise. Without the envelope rows are JSON lines and
+  the coverage line goes to stderr. Incomplete coverage exits 3 after printing.
+- A job folder is read between two readings of its revision (written by every
+  job critical section into `lock.guard` at offset one) and owner file. A live
+  or uncertain owner or an intervening writer leaves the row `busy` with its
+  mailbox, claim and turn unresolved; an owner a dead process left is
+  `stale_lock`, read for its atomic facts only, and cleared only by
+  `peeragent catalog repair JOB`.
+
+### Job index protocols
+
+A state root serves one index protocol. A root without `index/protocol.json`
+serves the file indexes below. `peeragent catalog activate` switches a root to
+the job catalog, `index/jobs.sqlite`, under the exclusive mode guard
+(`index/protocol.lock`): every compatible writer takes that guard shared
+around each publication and job lock and publishes under the selection it read
+there. Activation refuses while a peeragent process without the catalog
+protocol may write the root, defers when the guard is busy and aborts to files
+when the import does not match its sources or its window (`--window`, one
+minute by default) runs out; nothing selects the catalog implicitly and no
+process is stopped. While maintenance holds the guard a new launch fails with
+a retry notice. On a catalog root a retired file index that reappears is a
+protocol conflict and new launches refuse it. `peeragent catalog status`,
+`import --preview --out FILE`, `rebuild`, `repair JOB` and `prune` are the rest
+of the maintenance surface (`peeragent catalog --help`).
+
 A launch takes `--key <key>`, the caller's key for one intended turn: a launch
 under a key that already started a job whose record still exists returns that
 job (`key_reused: true`) and starts no second turn. `--returns <kind>` declares
@@ -984,7 +1051,7 @@ Windows retains the worker's native handle until its wait completes.
   lock.guard     persistent kernel-lock inode; lock contains the transient owner identity
 ```
 
-The private per-user lookup index is stored under
+On a root serving the file protocol, the private per-user lookup index is stored under
 `<os.UserCacheDir()>/peeragent/index/{jobs,sessions,session-jobs,keys,parked}/`, or
 `$PEERAGENT_STATE_DIR/index/...` when overridden. `session-jobs/<hash>/` holds one
 file a job of the session (its folder) and `complete` once it holds them all;

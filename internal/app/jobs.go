@@ -383,6 +383,9 @@ func JobStatusFromResult(status result.Status) jobs.Status {
 // conflict rules as cancellation. It remains an application operation even
 // though the child-run CLI is the adapter that invokes it.
 func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
+	// The bounded catalog pass runs after the result is committed and the
+	// job lock released; it never postpones the job's own save.
+	defer commandMaintenance(false)
 	if res.Status == result.StatusFailed && res.FailureReason == "" {
 		res.FailureReason = res.Summary
 	}

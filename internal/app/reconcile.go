@@ -66,5 +66,17 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 		job = current
 		return store.RemovePID(job.ID)
 	})
+	if err == nil && job.Status != jobs.StatusRunning {
+		publishSettled(job)
+	}
 	return job, err
+}
+
+// publishSettled drops a settled job's running candidate from the catalog.
+// The file protocol keeps its own behavior: the terminal result's writer
+// publishes there.
+func publishSettled(job jobs.Job) {
+	if sel, err := jobs.CurrentSelection(); err == nil && sel.Catalogued() {
+		_, _ = jobs.WriteIndexedJob(jobs.JobIndexEntry(job))
+	}
 }
