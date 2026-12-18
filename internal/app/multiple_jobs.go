@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os/exec"
-	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/jobs"
@@ -41,22 +41,113 @@ func (s *Service) JobStatuses(ctx context.Context, requests []JobRequest) ([]res
 // whose record is gone and shows a job it cannot read as one row saying what
 // could not be read; a named set fails on either.
 func (s *Service) jobStatuses(ctx context.Context, requests []JobRequest, skipMissing bool, indexed map[string]jobs.IndexedJob) ([]result.JobStatus, error) {
-	records := make([]result.JobStatus, 0, len(requests))
-	heads := map[string]string{}
-	for _, raw := range requests {
-		record, found, err := s.jobStatus(ctx, raw, skipMissing, indexed, heads)
-		if err != nil {
-			if !skipMissing || ctx.Err() != nil {
-				return nil, err
+	return s.jobStatusesWithResolver(ctx, requests, skipMissing, indexed, jobs.NewStoreResolver(), nil, nil)
+}
+
+type headCache struct {
+	mu    sync.RWMutex
+	heads map[string]string
+}
+
+func newHeadCache() *headCache {
+	return &headCache{heads: map[string]string{}}
+}
+
+func (c *headCache) get(ctx context.Context, store jobs.Store, cwd string) string {
+	key := store.GitDir()
+	if key == "" {
+		return ""
+	}
+	c.mu.RLock()
+	head, ok := c.heads[key]
+	c.mu.RUnlock()
+	if ok {
+		return head
+	}
+	head = store.HeadCommit(ctx, cwd)
+	c.mu.Lock()
+	c.heads[key] = head
+	c.mu.Unlock()
+	return head
+}
+
+func (s *Service) jobStatusesWithResolver(ctx context.Context, requests []JobRequest, skipMissing bool, indexed map[string]jobs.IndexedJob, resolver *jobs.StoreResolver, listOK, onDisk map[string]bool) ([]result.JobStatus, error) {
+	heads := newHeadCache()
+	if len(requests) <= 1 || hasDuplicateJobID(requests) {
+		records := make([]result.JobStatus, 0, len(requests))
+		for _, raw := range requests {
+			record, found, err := s.jobStatus(ctx, raw, skipMissing, indexed, heads, resolver, listOK, onDisk)
+			if err != nil {
+				if !skipMissing || ctx.Err() != nil {
+					return nil, err
+				}
+				records = append(records, unreadableJobStatus(raw, indexed, err))
+				continue
 			}
-			records = append(records, unreadableJobStatus(raw, indexed, err))
+			if found {
+				records = append(records, record)
+			}
+		}
+		return records, nil
+	}
+	type slot struct {
+		record result.JobStatus
+		found  bool
+		err    error
+	}
+	slots := make([]slot, len(requests))
+	workers := listWorkerCount(len(requests))
+	var next atomic.Int64
+	var stopEarly atomic.Bool
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if stopEarly.Load() {
+					return
+				}
+				idx := int(next.Add(1) - 1)
+				if idx >= len(requests) {
+					return
+				}
+				rec, found, err := s.jobStatus(ctx, requests[idx], skipMissing, indexed, heads, resolver, listOK, onDisk)
+				slots[idx] = slot{record: rec, found: found, err: err}
+				if err != nil && (!skipMissing || ctx.Err() != nil) {
+					stopEarly.Store(true)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	records := make([]result.JobStatus, 0, len(requests))
+	for i, raw := range requests {
+		if slots[i].err != nil {
+			if !skipMissing || ctx.Err() != nil {
+				return nil, slots[i].err
+			}
+			records = append(records, unreadableJobStatus(raw, indexed, slots[i].err))
 			continue
 		}
-		if found {
-			records = append(records, record)
+		if slots[i].found {
+			records = append(records, slots[i].record)
 		}
 	}
 	return records, nil
+}
+
+func hasDuplicateJobID(requests []JobRequest) bool {
+	seen := make(map[string]bool, len(requests))
+	for _, r := range requests {
+		if r.JobID != "" {
+			if seen[r.JobID] {
+				return true
+			}
+			seen[r.JobID] = true
+		}
+	}
+	return false
 }
 
 // unreadableJobStatus is a listed job whose record could not be read: its
@@ -70,12 +161,24 @@ func unreadableJobStatus(req JobRequest, indexed map[string]jobs.IndexedJob, err
 	return record
 }
 
-func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing bool, indexed map[string]jobs.IndexedJob, heads map[string]string) (result.JobStatus, bool, error) {
+func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing bool, indexed map[string]jobs.IndexedJob, heads *headCache, resolver *jobs.StoreResolver, listOK, onDisk map[string]bool) (result.JobStatus, bool, error) {
 	req, err := s.normalizeJobRequest(ctx, raw)
 	if err != nil {
 		return result.JobStatus{}, false, err
 	}
-	job, err := loadJobRequest(&req)
+	// Fast path for listings: if ListIDs succeeded for req.CWD and did not
+	// find req.JobID on disk, avoid re-probing missing directories and index files.
+	if listOK != nil && listOK[req.CWD] && !onDisk[req.JobID] {
+		if entry, ok := indexed[req.JobID]; ok && sameJobDirectory(entry.CWD, req.CWD) {
+			record := indexedJobStatus(reconcileIndexedWorker(entry, true))
+			record.LookupWarning = req.LookupWarning
+			return record, true, nil
+		}
+		if skipMissing {
+			return result.JobStatus{}, false, nil
+		}
+	}
+	job, store, jobDir, err := loadJobRequestWithResolver(&req, resolver, indexed)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			entry, found := indexed[req.JobID]
@@ -99,6 +202,7 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 	}
 	// Once job.json is read, the row is the job's own: a later read that
 	// fails in a listing leaves the row, saying what could not be read.
+	jobStore := store.Pinned(jobDir)
 	record := baseJobStatus(req, job)
 	stop := func(what string, err error) (result.JobStatus, bool, error) {
 		if !skipMissing || ctx.Err() != nil {
@@ -107,21 +211,13 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 		record.ReadError = fmt.Sprintf("%s: %v", what, err)
 		return record, true, nil
 	}
-	reconciled, err := reconcileWorker(jobs.NewStore(req.CWD), job)
+	reconciled, err := reconcileWorker(jobStore, job)
 	if err != nil {
 		return stop("worker", err)
 	}
 	job = reconciled
 	record = baseJobStatus(req, job)
-	head, known := heads[req.CWD]
-	if !known {
-		out, err := exec.CommandContext(ctx, "git", "-C", req.CWD, "rev-parse", "--verify", "HEAD").Output()
-		if err == nil {
-			head = strings.TrimSpace(string(out))
-		}
-		heads[req.CWD] = head
-	}
-	record.HeadCommit = head
+	record.HeadCommit = heads.get(ctx, store, req.CWD)
 	progress, err := jobs.ReadProgress(job.LogPath)
 	if err != nil {
 		return stop("progress", err)
@@ -131,7 +227,7 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 	if jobs.IsTerminalStatus(job.Status) {
 		finishedAt := job.UpdatedAt
 		record.FinishedAt = &finishedAt
-		stored, exists, err := readStoredResult(job.ResultPath)
+		stored, exists, err := readStoredResultSummary(job.ResultPath)
 		if err != nil {
 			return stop("result", err)
 		}
@@ -154,30 +250,32 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 	case job.Status == jobs.StatusAuthRequired || job.Status == jobs.StatusInterrupted:
 		record.Summary = result.RecoverySummary(job.Spec.Agent, ResultStatusFromJob(string(job.Status)), job.Session())
 	}
-	if end, err := jobs.NewStore(req.CWD).DeriveTurnEnd(job); err != nil {
+	if end, err := jobStore.DeriveTurnEnd(job); err != nil {
 		return stop("turn end", err)
 	} else if end != nil {
 		record.TurnEnd = end.Kind
 	}
-	if claim, err := jobs.NewStore(req.CWD).ReadResumeClaim(job.ID); err != nil {
-		return stop("resume claim", err)
-	} else if claim != nil {
-		record.ResumedBy = claim.Job
-	} else if record.TurnEnd == jobs.TurnSuspended {
-		// A session that went on without the claim resumed the turn by hand.
-		next, err := continuedBy(job)
-		if err != nil {
-			return stop("session", err)
-		}
-		if next != nil {
-			record.ResumedBy = next.ID
+	if record.TurnEnd == jobs.TurnSuspended {
+		if claim, err := jobStore.ReadResumeClaim(job.ID); err != nil {
+			return stop("resume claim", err)
+		} else if claim != nil {
+			record.ResumedBy = claim.Job
+		} else {
+			// A session that went on without the claim resumed the turn by hand.
+			next, err := continuedBy(job)
+			if err != nil {
+				return stop("session", err)
+			}
+			if next != nil {
+				record.ResumedBy = next.ID
+			}
 		}
 	}
-	mailbox, err := jobs.MailboxSnapshot(ctx, jobs.NewStore(req.CWD), job.ID)
+	mailbox, err := jobs.MailboxSnapshot(ctx, jobStore, job.ID)
 	if err != nil {
 		return stop("mailbox", err)
 	}
-	support, err := jobs.NewStore(req.CWD).MessagingSupport(job, mailbox)
+	support, err := jobStore.MessagingSupport(job, mailbox)
 	if err != nil {
 		return stop("messaging", err)
 	}

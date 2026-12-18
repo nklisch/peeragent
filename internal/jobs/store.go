@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -116,6 +115,7 @@ type ExecSpec struct {
 
 type Store struct {
 	Root          string
+	gitDir        string
 	gitRoot       string
 	records       string
 	commonDir     string
@@ -123,49 +123,74 @@ type Store struct {
 	rootErr       error
 	workspaceRoot string
 	legacyRoot    string
+	absent        bool
+}
+
+// GitDir returns the resolved .git directory for a live Git checkout, or "".
+func (s Store) GitDir() string { return s.gitDir }
+
+// Pinned returns a Store fixed directly to a resolved job directory's parent,
+// avoiding repeated multi-root os.Stat probes for subsequent reads of that job.
+func (s Store) Pinned(jobDir string) Store {
+	if jobDir == "" {
+		return s
+	}
+	return Store{Root: filepath.Dir(jobDir), gitDir: s.gitDir, commonDir: s.commonDir, records: s.records}
 }
 
 const jobLockTimeout = 5 * time.Second
 
 func NewStore(cwd string) Store {
+	return newStore(cwd, "", nil, false)
+}
+
+func newStore(cwd string, knownRecords string, buckets map[string]bool, hasRecords bool) Store {
 	local := filepath.Join(cwd, ".peeragent", "jobs")
-	out, _ := exec.Command("git", "-C", cwd, "rev-parse", "--absolute-git-dir", "--show-toplevel", "--path-format=absolute", "--git-common-dir").Output()
-	gitDir, top, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	top, common, _ := strings.Cut(top, "\n")
-	gitDir = strings.TrimSpace(gitDir)
-	if !filepath.IsAbs(gitDir) {
-		// The index keeps the original cwd, even for nested launches; a removed
-		// checkout or folder is found by walking up to its records.
-		if _, err := os.Stat(cwd); os.IsNotExist(err) {
-			return removedCheckoutStore(cwd, Store{Root: local})
+	if _, err := os.Stat(cwd); os.IsNotExist(err) {
+		if hasRecords {
+			return removedCheckoutStoreWithBuckets(cwd, Store{Root: local}, knownRecords, buckets)
 		}
+		return removedCheckoutStore(cwd, Store{Root: local})
+	}
+	checkout, isGit := discoverGitCheckout(cwd)
+	if !isGit {
 		// Outside Git the folder itself is the checkout: its records live in
 		// the user's store like a Git checkout's, so removing the folder (a
 		// scratch folder, most often) never takes them. Jobs launched before
 		// keep their files in the folder's own .peeragent/jobs.
 		// A state folder that cannot hold records (an index failure warns and
 		// never stops a launch) leaves them in the folder, as before.
-		records, err := recordsRoot()
-		if err == nil {
-			err = os.MkdirAll(records, 0o700)
+		records := knownRecords
+		var err error
+		if !hasRecords {
+			records, err = recordsRoot()
+			if err == nil {
+				err = os.MkdirAll(records, 0o700)
+			}
+		} else if records == "" {
+			err = errors.New("records root unavailable")
 		}
 		if err != nil {
 			return Store{Root: local}
 		}
-		checkout := filepath.Clean(cwd)
-		return Store{Root: checkoutJobs(records, checkout), records: records, checkout: checkout, workspaceRoot: local}
+		clean := filepath.Clean(cwd)
+		return Store{Root: checkoutJobs(records, clean), records: records, checkout: clean, workspaceRoot: local}
 	}
 	// Bare repositories can report a Git directory even when --show-toplevel fails.
-	store := Store{gitRoot: filepath.Join(gitDir, "peeragent", "jobs"), workspaceRoot: local}
-	if top = strings.TrimSpace(top); filepath.IsAbs(top) {
-		store.workspaceRoot = filepath.Join(top, ".peeragent", "jobs")
+	store := Store{gitDir: checkout.gitDir, gitRoot: filepath.Join(checkout.gitDir, "peeragent", "jobs"), workspaceRoot: local}
+	if checkout.top != "" && filepath.IsAbs(checkout.top) {
+		store.workspaceRoot = filepath.Join(checkout.top, ".peeragent", "jobs")
 	}
 	if store.workspaceRoot != local {
 		store.legacyRoot = local
 	}
-	store.records, store.rootErr = recordsRoot()
+	if hasRecords {
+		store.records = knownRecords
+	} else {
+		store.records, store.rootErr = recordsRoot()
+	}
 	store.checkout = filepath.Dir(filepath.Dir(store.workspaceRoot))
-	store.commonDir = strings.TrimSpace(common)
+	store.commonDir = checkout.commonDir
 	if store.rootErr != nil {
 		store.Root = store.gitRoot
 		store.gitRoot = ""
@@ -245,24 +270,31 @@ func (s Store) CreateWithID(id, cwd string, spec ExecSpec, prompt string) (Job, 
 }
 
 func (s Store) Load(id string) (Job, error) {
+	job, _, err := s.LoadWithDir(id)
+	return job, err
+}
+
+// LoadWithDir loads job metadata and returns the resolved job folder path so
+// callers can pin subsequent reads of the same job without re-probing roots.
+func (s Store) LoadWithDir(id string) (Job, string, error) {
 	dir, err := s.jobDir(id)
 	if err != nil {
-		return Job{}, err
+		return Job{}, "", err
 	}
 	content, err := ReadFile(filepath.Join(dir, "job.json"))
 	if err != nil {
-		return Job{}, err
+		return Job{}, dir, err
 	}
 	var job Job
 	record := storedJob{jobRecord: (*jobRecord)(&job)}
 	if err := json.Unmarshal(content, &record); err != nil {
-		return Job{}, err
+		return Job{}, dir, err
 	}
 	job.messagingRecorded = record.MessagingEnabled != nil
 	if job.messagingRecorded {
 		job.MessagingEnabled = *record.MessagingEnabled
 	}
-	return job, nil
+	return job, dir, nil
 }
 
 func (s Store) Save(job Job) error {
@@ -484,8 +516,7 @@ func withFileLock(lockPath string, fn func() error) error {
 	for {
 		file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
-			owner, _ := json.Marshal(IdentifyProcess(os.Getpid()))
-			if _, err := file.Write(append(owner, '\n')); err != nil {
+			if _, err := file.Write(selfLockOwnerBytes()); err != nil {
 				_ = file.Close()
 				_ = os.Remove(lockPath)
 				return err

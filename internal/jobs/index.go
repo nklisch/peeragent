@@ -3,6 +3,7 @@ package jobs
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,11 @@ import (
 // Separate per-job files avoid lost updates between simultaneous launches.
 // Job entries may be legacy directory strings or compact JSON metadata.
 
+func sha256Hex(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
 func stateRoot() (string, error) {
 	root := os.Getenv("PEERAGENT_STATE_DIR")
 	if root == "" {
@@ -22,6 +28,9 @@ func stateRoot() (string, error) {
 		}
 		root = filepath.Join(base, "peeragent")
 	}
+	if filepath.IsAbs(root) {
+		return filepath.Clean(root), nil
+	}
 	return filepath.Abs(root)
 }
 
@@ -30,8 +39,7 @@ func indexPath(kind, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
-	return filepath.Join(root, "index", kind, hash), nil
+	return filepath.Join(root, "index", kind, sha256Hex(key)), nil
 }
 
 func writeIndex(kind, key, cwd string) error {
@@ -184,8 +192,19 @@ func IndexedDirectories() ([]string, error) {
 }
 
 func (s Store) ListIDs() ([]string, error) {
+	ids, _, err := s.ListIDsWithSymlinks()
+	return ids, err
+}
+
+// ListIDsWithSymlinks returns directory job IDs (identical to ListIDs) along
+// with any symlinked valid job-ID entries that Load can still follow.
+func (s Store) ListIDsWithSymlinks() ([]string, []string, error) {
+	if s.absent {
+		return nil, nil, nil
+	}
 	seen := map[string]bool{}
 	var ids []string
+	var symlinks []string
 	for _, root := range s.roots() {
 		if root == "" {
 			continue
@@ -195,16 +214,23 @@ func (s Store) ListIDs() ([]string, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("list jobs: %w", err)
+			return nil, nil, fmt.Errorf("list jobs: %w", err)
 		}
 		for _, entry := range entries {
 			id := entry.Name()
-			if entry.IsDir() && ValidateID(id) == nil && !seen[id] {
-				ids = append(ids, id)
-				seen[id] = true
+			if ValidateID(id) != nil {
+				continue
+			}
+			if entry.IsDir() {
+				if !seen[id] {
+					ids = append(ids, id)
+					seen[id] = true
+				}
+			} else if entry.Type()&os.ModeSymlink != 0 {
+				symlinks = append(symlinks, id)
 			}
 		}
 	}
 	sort.Strings(ids)
-	return ids, nil
+	return ids, symlinks, nil
 }

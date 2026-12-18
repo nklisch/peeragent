@@ -1,6 +1,10 @@
 package jobs
 
-import "os"
+import (
+	"encoding/json"
+	"os"
+	"sync"
+)
 
 // ProcessIdentity distinguishes a worker from a later process reusing its PID.
 // An unavailable probe is unknown, never evidence that a live worker died.
@@ -12,6 +16,22 @@ type ProcessIdentity struct {
 
 func IdentifyProcess(pid int) ProcessIdentity {
 	return ProcessIdentity{PID: pid, BootID: bootID(), StartTime: processStartTime(pid)}
+}
+
+var (
+	selfLockOwnerOnce sync.Once
+	selfLockOwnerLine []byte
+)
+
+// selfLockOwnerBytes returns the JSON owner line for this process, computed
+// once because PID, boot ID, and process start time are immutable for the
+// lifetime of the process.
+func selfLockOwnerBytes() []byte {
+	selfLockOwnerOnce.Do(func() {
+		owner, _ := json.Marshal(IdentifyProcess(os.Getpid()))
+		selfLockOwnerLine = append(owner, '\n')
+	})
+	return selfLockOwnerLine
 }
 
 func (p ProcessIdentity) Gone() bool {

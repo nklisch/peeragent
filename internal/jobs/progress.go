@@ -64,12 +64,18 @@ func ReadProgress(path string) (Progress, error) {
 			return Progress{}, nil
 		}
 	}
-	lines := bytes.Split(data, []byte{'\n'})
-	for i := len(lines) - 2; i >= 0; i-- {
-		var progress Progress
-		if json.Unmarshal(lines[i], &progress) == nil && progress.At != nil {
-			return progress, nil
+	// Scan complete lines backwards without splitting the whole tail buffer.
+	end := bytes.LastIndexByte(data, '\n')
+	for end > 0 {
+		start := bytes.LastIndexByte(data[:end], '\n') + 1
+		line := data[start:end]
+		if len(line) > 0 {
+			var progress Progress
+			if json.Unmarshal(line, &progress) == nil && progress.At != nil {
+				return progress, nil
+			}
 		}
+		end = start - 1
 	}
 	return Progress{}, nil
 }

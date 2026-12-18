@@ -397,7 +397,11 @@ func (c TurnInbox) Acknowledge(execution executil.Result, executionErr error) er
 }
 
 func addMessaging(ctx context.Context, res *result.Result, job jobs.Job, conversation bool) error {
-	m, err := jobs.MailboxSnapshot(ctx, jobs.NewStore(job.CWD), job.ID)
+	return addMessagingWithStore(ctx, res, jobs.NewStore(job.CWD), job, conversation)
+}
+
+func addMessagingWithStore(ctx context.Context, res *result.Result, store jobs.Store, job jobs.Job, conversation bool) error {
+	m, err := jobs.MailboxSnapshot(ctx, store, job.ID)
 	if err != nil {
 		return fmt.Errorf("read job %s mailbox: %w", job.ID, err)
 	}
@@ -411,7 +415,7 @@ func addMessaging(ctx context.Context, res *result.Result, job jobs.Job, convers
 			res.Summary = result.UnreadSummary(job.ID, job.Session(), stats) + "\n" + res.Summary
 		}
 	}
-	support, err := jobs.NewStore(job.CWD).MessagingSupport(job, m)
+	support, err := store.MessagingSupport(job, m)
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -402,13 +403,7 @@ func showMultipleJobStatuses(ctx context.Context, req input.Request) error {
 		return err
 	}
 	if req.JSON {
-		encoder := json.NewEncoder(os.Stdout)
-		for _, record := range records {
-			if err := encoder.Encode(record); err != nil {
-				return err
-			}
-		}
-		return nil
+		return writeJSONLines(records)
 	}
 	_, err = fmt.Fprint(os.Stdout, result.FormatJobStatuses(records))
 	return err
@@ -420,16 +415,21 @@ func listJobs(ctx context.Context, req input.Request) error {
 		return err
 	}
 	if req.JSON {
-		encoder := json.NewEncoder(os.Stdout)
-		for _, record := range records {
-			if err := encoder.Encode(record); err != nil {
-				return err
-			}
-		}
-		return nil
+		return writeJSONLines(records)
 	}
 	_, err = fmt.Fprint(os.Stdout, result.FormatJobStatuses(records))
 	return err
+}
+
+func writeJSONLines(records []result.JobStatus) error {
+	bw := bufio.NewWriterSize(os.Stdout, 64*1024)
+	encoder := json.NewEncoder(bw)
+	for _, record := range records {
+		if err := encoder.Encode(record); err != nil {
+			return err
+		}
+	}
+	return bw.Flush()
 }
 
 func waitForAnyJobResult(ctx context.Context, req input.Request) error {

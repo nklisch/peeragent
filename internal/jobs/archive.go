@@ -19,27 +19,30 @@ func VisitUnindexedArchives(known []IndexedJob, visit func([]byte, time.Time) er
 	if err != nil {
 		return err
 	}
-	seen := map[string]bool{}
+	dir := filepath.Dir(path)
+	seen := make(map[string]bool, len(known))
 	for _, job := range known {
 		if job.ID != "" && IsTerminalStatus(job.Status) {
-			key, err := indexPath("results", job.ID)
-			if err != nil {
-				return err
-			}
-			seen[filepath.Base(key)] = true
+			seen[sha256Hex(job.ID)] = true
 		}
 	}
-	files, err := os.ReadDir(filepath.Dir(path))
+	files, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	// When total archive files are within the retention cap, any file already
+	// in seen can be skipped before calling file.Info() (lstat).
+	skipSeenEarly := len(files) <= maxIndexedJobs
 	var candidates []os.FileInfo
 	before := time.Now().Add(-resultRetention)
 	for _, file := range files {
 		if file.IsDir() || !indexFileName(file.Name()) {
+			continue
+		}
+		if skipSeenEarly && seen[file.Name()] {
 			continue
 		}
 		info, err := file.Info()
@@ -52,6 +55,9 @@ func VisitUnindexedArchives(known []IndexedJob, visit func([]byte, time.Time) er
 		if !info.ModTime().Before(before) {
 			candidates = append(candidates, info)
 		}
+	}
+	if len(candidates) == 0 {
+		return nil
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].ModTime().Equal(candidates[j].ModTime()) {
@@ -66,7 +72,7 @@ func VisitUnindexedArchives(known []IndexedJob, visit func([]byte, time.Time) er
 		if seen[file.Name()] {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(filepath.Dir(path), file.Name()))
+		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
 		if os.IsNotExist(err) {
 			continue
 		}

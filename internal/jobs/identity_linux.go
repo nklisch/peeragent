@@ -4,11 +4,20 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+)
+
+var (
+	bootIDOnce  sync.Once
+	bootIDValue string
 )
 
 func bootID() string {
-	data, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	return strings.TrimSpace(string(data))
+	bootIDOnce.Do(func() {
+		data, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		bootIDValue = strings.TrimSpace(string(data))
+	})
+	return bootIDValue
 }
 func processStartTime(pid int) string {
 	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")

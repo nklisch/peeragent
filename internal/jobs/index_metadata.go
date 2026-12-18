@@ -1,16 +1,31 @@
 package jobs
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
-	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
+
+func ioWorkers(n int) int {
+	limit := runtime.GOMAXPROCS(0) * 2
+	if limit < 8 {
+		limit = 8
+	}
+	if limit > 32 {
+		limit = 32
+	}
+	if n < limit {
+		return n
+	}
+	return limit
+}
 
 const maxIndexedJobs = 10000
 
@@ -111,6 +126,10 @@ func ReadIndexedJob(id string) (IndexedJob, bool, error) {
 }
 
 func readJobIndexFile(path string) (IndexedJob, error) {
+	return readJobIndexFileBefore(path, time.Now().Add(-resultRetention))
+}
+
+func readJobIndexFileBefore(path string, before time.Time) (IndexedJob, error) {
 	file, err := openFile(path)
 	if os.IsNotExist(err) {
 		return IndexedJob{}, nil
@@ -123,7 +142,7 @@ func readJobIndexFile(path string) (IndexedJob, error) {
 	if err != nil {
 		return IndexedJob{}, err
 	}
-	if info.ModTime().Before(time.Now().Add(-resultRetention)) {
+	if info.ModTime().Before(before) {
 		return IndexedJob{}, nil
 	}
 	// The reader accepts old directory-only entries as well as current JSON.
@@ -139,35 +158,98 @@ func IndexedJobs() ([]IndexedJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, err := os.ReadDir(filepath.Dir(path))
+	dir := filepath.Dir(path)
+	files, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list job index: %w", err)
 	}
-	var entries []IndexedJob
+	names := make([]string, 0, len(files))
 	for _, file := range files {
-		if file.IsDir() || !indexFileName(file.Name()) {
-			continue
+		if !file.IsDir() && indexFileName(file.Name()) {
+			names = append(names, file.Name())
 		}
-		entry, err := readJobIndexFile(filepath.Join(filepath.Dir(path), file.Name()))
-		if err != nil {
-			return nil, err
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	before := time.Now().Add(-resultRetention)
+	if len(names) < 32 {
+		entries := make([]IndexedJob, 0, len(names))
+		for _, name := range names {
+			entry, err := readJobIndexFileBefore(filepath.Join(dir, name), before)
+			if err != nil {
+				return nil, err
+			}
+			if entry.CWD != "" {
+				entries = append(entries, entry)
+			}
 		}
-		if entry.CWD != "" {
-			entries = append(entries, entry)
-		}
+		return entries, nil
+	}
+	workers := ioWorkers(len(names))
+	chunks := make([][]IndexedJob, workers)
+	var next atomic.Int64
+	var firstErr error
+	var errOnce sync.Once
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			local := make([]IndexedJob, 0, len(names)/workers+1)
+			for {
+				if failed.Load() {
+					return
+				}
+				idx := int(next.Add(1) - 1)
+				if idx >= len(names) {
+					chunks[worker] = local
+					return
+				}
+				entry, err := readJobIndexFileBefore(filepath.Join(dir, names[idx]), before)
+				if err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						failed.Store(true)
+					})
+					return
+				}
+				if entry.CWD != "" {
+					local = append(local, entry)
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	total := 0
+	for _, c := range chunks {
+		total += len(c)
+	}
+	entries := make([]IndexedJob, 0, total)
+	for _, c := range chunks {
+		entries = append(entries, c...)
 	}
 	return entries, nil
 }
 
 func indexFileName(name string) bool {
-	if len(name) != 64 || strings.ToLower(name) != name {
+	if len(name) != 64 {
 		return false
 	}
-	_, err := hex.DecodeString(name)
-	return err == nil
+	for i := 0; i < 64; i++ {
+		c := name[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func PruneJobIndex() error {

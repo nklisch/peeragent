@@ -1,10 +1,11 @@
 package jobs
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,7 +23,56 @@ func checkoutJobs(root, top string) string {
 }
 
 func checkoutKey(top string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(filepath.Clean(top))))
+	return sha256Hex(filepath.Clean(top))
+}
+
+// StoreResolver caches Store instances and the existing records bucket set for
+// a single listing or multi-job operation, avoiding repeated directory probes
+// and ancestor walks across hundreds or thousands of jobs.
+type StoreResolver struct {
+	mu         sync.RWMutex
+	recordsDir string
+	hasRecords bool
+	buckets    map[string]bool
+	stores     map[string]Store
+}
+
+func NewStoreResolver() *StoreResolver {
+	r := &StoreResolver{stores: map[string]Store{}}
+	root, err := recordsRoot()
+	if err == nil {
+		r.recordsDir = root
+		r.hasRecords = true
+		if entries, readErr := os.ReadDir(root); readErr == nil {
+			buckets := make(map[string]bool, len(entries))
+			for _, e := range entries {
+				if e.IsDir() && indexFileName(e.Name()) {
+					buckets[e.Name()] = true
+				}
+			}
+			r.buckets = buckets
+		} else if os.IsNotExist(readErr) {
+			r.buckets = map[string]bool{}
+		}
+	}
+	return r
+}
+
+func (r *StoreResolver) Store(cwd string) Store {
+	if r == nil {
+		return NewStore(cwd)
+	}
+	r.mu.RLock()
+	st, ok := r.stores[cwd]
+	r.mu.RUnlock()
+	if ok {
+		return st
+	}
+	st = newStore(cwd, r.recordsDir, r.buckets, r.hasRecords)
+	r.mu.Lock()
+	r.stores[cwd] = st
+	r.mu.Unlock()
+	return st
 }
 
 func (s Store) worktreeIndex() string {
@@ -35,30 +85,78 @@ func (s Store) RemovedWorktrees() ([]string, error) {
 	if s.records == "" || s.commonDir == "" {
 		return nil, nil
 	}
-	entries, err := os.ReadDir(s.worktreeIndex())
+	indexDir := s.worktreeIndex()
+	entries, err := os.ReadDir(indexDir)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var dirs []string
+	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() || !indexFileName(entry.Name()) {
-			continue
+		if entry.Type().IsRegular() && indexFileName(entry.Name()) {
+			names = append(names, entry.Name())
 		}
-		data, err := os.ReadFile(filepath.Join(s.worktreeIndex(), entry.Name()))
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	check := func(name string) (string, error) {
+		data, err := os.ReadFile(filepath.Join(indexDir, name))
 		if os.IsNotExist(err) {
-			continue
+			return "", nil
 		}
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		dir := string(data)
-		if filepath.IsAbs(dir) && checkoutKey(dir) == entry.Name() {
+		if filepath.IsAbs(dir) && checkoutKey(dir) == name {
 			if _, err := os.Stat(dir); os.IsNotExist(err) {
+				return dir, nil
+			}
+		}
+		return "", nil
+	}
+	if len(names) < 16 {
+		var dirs []string
+		for _, name := range names {
+			dir, err := check(name)
+			if err != nil {
+				return nil, err
+			}
+			if dir != "" {
 				dirs = append(dirs, dir)
 			}
+		}
+		return dirs, nil
+	}
+	results := make([]string, len(names))
+	errs := make([]error, len(names))
+	workers := ioWorkers(len(names))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= len(names) {
+					return
+				}
+				results[idx], errs[idx] = check(names[idx])
+			}
+		}()
+	}
+	wg.Wait()
+	var dirs []string
+	for i := range names {
+		if errs[i] != nil {
+			return nil, errs[i]
+		}
+		if results[i] != "" {
+			dirs = append(dirs, results[i])
 		}
 	}
 	return dirs, nil
@@ -76,6 +174,26 @@ func removedCheckoutStore(cwd string, local Store) Store {
 		}
 		if dir == filepath.Dir(dir) {
 			return local
+		}
+	}
+}
+
+func removedCheckoutStoreWithBuckets(cwd string, local Store, root string, buckets map[string]bool) Store {
+	if root == "" {
+		return Store{Root: local.Root, absent: true}
+	}
+	if buckets == nil {
+		return removedCheckoutStore(cwd, local)
+	}
+	for dir := filepath.Clean(cwd); ; dir = filepath.Dir(dir) {
+		if buckets[checkoutKey(dir)] {
+			path := checkoutJobs(root, dir)
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				return Store{Root: path, legacyRoot: local.Root, records: root}
+			}
+		}
+		if dir == filepath.Dir(dir) {
+			return Store{Root: local.Root, absent: true}
 		}
 	}
 }

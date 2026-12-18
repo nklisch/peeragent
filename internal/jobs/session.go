@@ -88,10 +88,11 @@ func SessionJobsFromIndex(agent, session, cwd string, entries []IndexedJob) ([]J
 	for _, entry := range entries {
 		dirs[entry.CWD] = true
 	}
+	resolver := NewStoreResolver()
 	var matches []Job
 	seen := map[string]bool{}
 	for dir := range dirs {
-		store := NewStore(dir)
+		store := resolver.Store(dir)
 		ids, err := store.ListIDs()
 		if err != nil {
 			return nil, fmt.Errorf("read jobs in %s: %w", dir, err)
@@ -131,10 +132,11 @@ func ScanSessionJobs(session string, entries []IndexedJob) ([]Job, error) {
 			dirs[entry.CWD] = true
 		}
 	}
+	resolver := NewStoreResolver()
 	var matches []Job
 	seen := map[string]bool{}
 	for dir := range dirs {
-		store := NewStore(dir)
+		store := resolver.Store(dir)
 		ids, err := store.ListIDs()
 		if err != nil {
 			continue

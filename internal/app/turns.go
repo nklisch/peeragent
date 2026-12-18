@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/agent"
@@ -320,23 +322,15 @@ func continuedBy(job jobs.Job) (*jobs.JobRef, error) {
 // JobRecord is one job's whole record by id: its result (the final message
 // once it ended) with what its turn registered.
 func (s *Service) JobRecord(ctx context.Context, raw JobRequest) (result.Result, error) {
-	res, err := s.JobResult(ctx, raw)
-	if err != nil || res.Status == result.StatusNotFound {
+	return s.jobRecordWithResolver(ctx, raw, nil)
+}
+
+func (s *Service) jobRecordWithResolver(ctx context.Context, raw JobRequest, resolver *jobs.StoreResolver) (result.Result, error) {
+	res, job, jobStore, hasJob, err := s.jobResultWithJob(ctx, raw, true, true, resolver)
+	if err != nil || res.Status == result.StatusNotFound || !hasJob {
 		return res, err
 	}
-	cwd := res.Metadata.CWD
-	if cwd == "" {
-		cwd = raw.CWD
-	}
-	store := jobs.NewStore(cwd)
-	job, err := store.Load(res.Metadata.JobID)
-	if errors.Is(err, fs.ErrNotExist) {
-		return res, nil
-	}
-	if err != nil {
-		return res, err
-	}
-	return res, TurnRecord(&res, store, job)
+	return res, TurnRecord(&res, jobStore, job)
 }
 
 // SessionJobs lists a session's jobs, oldest first, from the session index:
@@ -411,12 +405,51 @@ func (s *Service) OpenContinuations(ctx context.Context) ([]result.Result, error
 	if err != nil {
 		return nil, err
 	}
-	var out []result.Result
-	for _, ref := range refs {
-		res, err := s.JobRecord(ctx, JobRequest{CWD: ref.CWD, JobID: ref.ID})
-		if err != nil {
-			return nil, err
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	resolver := jobs.NewStoreResolver()
+	type item struct {
+		res result.Result
+		err error
+	}
+	items := make([]item, len(refs))
+	if len(refs) == 1 {
+		res, err := s.jobRecordWithResolver(ctx, JobRequest{CWD: refs[0].CWD, JobID: refs[0].ID}, resolver)
+		items[0] = item{res: res, err: err}
+	} else {
+		workers := listWorkerCount(len(refs))
+		var next atomic.Int64
+		var stopEarly atomic.Bool
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					if stopEarly.Load() {
+						return
+					}
+					idx := int(next.Add(1) - 1)
+					if idx >= len(refs) {
+						return
+					}
+					res, err := s.jobRecordWithResolver(ctx, JobRequest{CWD: refs[idx].CWD, JobID: refs[idx].ID}, resolver)
+					items[idx] = item{res: res, err: err}
+					if err != nil {
+						stopEarly.Store(true)
+					}
+				}
+			}()
 		}
+		wg.Wait()
+	}
+	var out []result.Result
+	for i, ref := range refs {
+		if items[i].err != nil {
+			return nil, items[i].err
+		}
+		res := items[i].res
 		if res.TurnEnd == nil || res.TurnEnd.Kind != jobs.TurnSuspended || res.Resume != nil || res.ContinuedBy != nil {
 			// Resumed, continued by a later job of its session, or gone since it was listed: drop it from the list.
 			_ = jobs.CloseContinuation(ref.ID)

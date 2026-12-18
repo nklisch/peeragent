@@ -52,13 +52,7 @@ func runTurnCommand(ctx context.Context, req input.Request) error {
 			return err
 		}
 		if req.JSON {
-			encoder := json.NewEncoder(os.Stdout)
-			for _, record := range records {
-				if err := encoder.Encode(record); err != nil {
-					return err
-				}
-			}
-			return nil
+			return writeJSONLines(records)
 		}
 		_, err = fmt.Fprint(os.Stdout, result.FormatJobStatuses(records))
 		return err

@@ -37,7 +37,7 @@ func (s *Service) JobStatus(ctx context.Context, raw JobRequest) (res result.Res
 	}
 
 	defer func() { res.Metadata.LookupWarning = req.LookupWarning }()
-	job, err := loadJobRequest(&req)
+	job, store, jobDir, err := loadJobRequestWithResolver(&req, nil, nil)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			res, found, archiveErr := readArchivedJobResult(req)
@@ -55,7 +55,8 @@ func (s *Service) JobStatus(ctx context.Context, raw JobRequest) (res result.Res
 		return result.Result{}, fmt.Errorf("load async job %q: %w", req.JobID, err)
 	}
 
-	job, err = reconcileWorker(jobs.NewStore(req.CWD), job)
+	jobStore := store.Pinned(jobDir)
+	job, err = reconcileWorker(jobStore, job)
 	if err != nil {
 		return result.Result{}, err
 	}
@@ -78,7 +79,7 @@ func (s *Service) JobStatus(ctx context.Context, raw JobRequest) (res result.Res
 			res.Metadata.StopMessage = stored.Metadata.StopMessage
 		}
 	}
-	if err := addMessaging(ctx, &res, job, false); err != nil {
+	if err := addMessagingWithStore(ctx, &res, jobStore, job, false); err != nil {
 		return result.Result{}, err
 	}
 	if err := addProgress(&res, job); err != nil {
@@ -108,26 +109,32 @@ func (s *Service) PollOwnedJobResult(ctx context.Context, raw JobRequest) (resul
 	return s.jobResult(ctx, raw, false, false)
 }
 
-func (s *Service) jobResult(ctx context.Context, raw JobRequest, includeRunningMessage, reconcile bool) (res result.Result, err error) {
+func (s *Service) jobResult(ctx context.Context, raw JobRequest, includeRunningMessage, reconcile bool) (result.Result, error) {
+	res, _, _, _, err := s.jobResultWithJob(ctx, raw, includeRunningMessage, reconcile, nil)
+	return res, err
+}
+
+func (s *Service) jobResultWithJob(ctx context.Context, raw JobRequest, includeRunningMessage, reconcile bool, resolver *jobs.StoreResolver) (res result.Result, loadedJob jobs.Job, loadedStore jobs.Store, hasJob bool, err error) {
 	req, err := s.normalizeJobRequest(ctx, raw)
 	if err != nil {
-		return result.Result{}, err
+		return result.Result{}, jobs.Job{}, jobs.Store{}, false, err
 	}
 
 	defer func() { res.Metadata.LookupWarning = req.LookupWarning }()
-	job, err := loadJobRequest(&req)
-	store := jobs.NewStore(req.CWD)
+	job, store, jobDir, err := loadJobRequestWithResolver(&req, resolver, nil)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return archivedJobResult(req, err)
+			res, err = archivedJobResult(req, err)
+			return res, jobs.Job{}, jobs.Store{}, false, err
 		}
-		return result.Result{}, fmt.Errorf("load async job %q: %w", req.JobID, err)
+		return result.Result{}, jobs.Job{}, jobs.Store{}, false, fmt.Errorf("load async job %q: %w", req.JobID, err)
 	}
 
+	jobStore := store.Pinned(jobDir)
 	if reconcile {
-		job, err = reconcileWorker(store, job)
+		job, err = reconcileWorker(jobStore, job)
 		if err != nil {
-			return result.Result{}, err
+			return result.Result{}, jobs.Job{}, jobs.Store{}, false, err
 		}
 	}
 	content, err := jobs.ReadFile(job.ResultPath)
@@ -137,28 +144,28 @@ func (s *Service) jobResult(ctx context.Context, raw JobRequest, includeRunningM
 			res.Metadata.MessagePath = job.MessagePath
 			res.Metadata.FinalReceived = job.FinalReceived
 			if !includeRunningMessage {
-				return res, nil
+				return res, job, jobStore, true, nil
 			}
 			if err := enrichJobResult(&res, job); err != nil {
-				return result.Result{}, err
+				return result.Result{}, jobs.Job{}, jobs.Store{}, false, err
 			}
-			err := addMessaging(ctx, &res, job, true)
-			return res, err
+			err := addMessagingWithStore(ctx, &res, jobStore, job, true)
+			return res, job, jobStore, true, err
 		}
-		return result.Result{}, fmt.Errorf("read async job %q result: %w", req.JobID, err)
+		return result.Result{}, jobs.Job{}, jobs.Store{}, false, fmt.Errorf("read async job %q result: %w", req.JobID, err)
 	}
 
 	var stored result.Result
 	if err := json.Unmarshal(content, &stored); err != nil {
-		return result.Result{}, fmt.Errorf("decode async job %q result: %w", req.JobID, err)
+		return result.Result{}, jobs.Job{}, jobs.Store{}, false, fmt.Errorf("decode async job %q result: %w", req.JobID, err)
 	}
 	if err := enrichJobResult(&stored, job); err != nil {
-		return result.Result{}, err
+		return result.Result{}, jobs.Job{}, jobs.Store{}, false, err
 	}
-	if err := addMessaging(ctx, &stored, job, true); err != nil {
-		return result.Result{}, err
+	if err := addMessagingWithStore(ctx, &stored, jobStore, job, true); err != nil {
+		return result.Result{}, jobs.Job{}, jobs.Store{}, false, err
 	}
-	return stored, nil
+	return stored, job, jobStore, true, nil
 }
 
 func (s *Service) normalizeJobRequest(ctx context.Context, raw JobRequest) (JobRequest, error) {
@@ -208,23 +215,38 @@ func (s *Service) normalizeJobRequest(ctx context.Context, raw JobRequest) (JobR
 // Try the requested folder once before consulting the locator on a lookup miss.
 // Corrupt and unreadable local state keep their error instead of falling back.
 func loadJobRequest(req *JobRequest) (jobs.Job, error) {
-	job, err := jobs.NewStore(req.CWD).Load(req.JobID)
+	job, _, _, err := loadJobRequestWithResolver(req, nil, nil)
+	return job, err
+}
+
+func loadJobRequestWithResolver(req *JobRequest, resolver *jobs.StoreResolver, indexed map[string]jobs.IndexedJob) (jobs.Job, jobs.Store, string, error) {
+	store := resolver.Store(req.CWD)
+	job, jobDir, err := store.LoadWithDir(req.JobID)
 	if err == nil {
 		req.CWD = job.CWD
+		return job, store, jobDir, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
-		return job, err
+		return job, store, jobDir, err
 	}
-	indexed, lookupErr := jobs.LookupJob(req.JobID)
-	if lookupErr != nil {
-		return job, lookupErr
+	var indexedCWD string
+	if entry, ok := indexed[req.JobID]; ok {
+		indexedCWD = entry.CWD
+	} else {
+		var lookupErr error
+		indexedCWD, lookupErr = jobs.LookupJob(req.JobID)
+		if lookupErr != nil {
+			return job, store, jobDir, lookupErr
+		}
 	}
-	if indexed == "" || sameJobDirectory(indexed, req.CWD) {
-		return job, err
+	if indexedCWD == "" || sameJobDirectory(indexedCWD, req.CWD) {
+		return job, store, jobDir, err
 	}
-	req.LookupWarning = fmt.Sprintf("no job %s under %s; using indexed folder %s", req.JobID, req.CWD, indexed)
-	req.CWD = indexed
-	return jobs.NewStore(req.CWD).Load(req.JobID)
+	req.LookupWarning = fmt.Sprintf("no job %s under %s; using indexed folder %s", req.JobID, req.CWD, indexedCWD)
+	req.CWD = indexedCWD
+	store = resolver.Store(req.CWD)
+	job, jobDir, err = store.LoadWithDir(req.JobID)
+	return job, store, jobDir, err
 }
 
 func jobStatusResult(req JobRequest, job jobs.Job) result.Result {
@@ -511,6 +533,31 @@ func WriteJobResult(path string, res result.Result) error {
 		}
 	}
 	return nil
+}
+
+type storedResultSummary struct {
+	Failure       string `json:"failure,omitempty"`
+	FailureReason string `json:"failure_reason,omitempty"`
+	Summary       string `json:"summary"`
+	Metadata      struct {
+		UsageScope string     `json:"usage_scope,omitempty"`
+		FinishedAt *time.Time `json:"finished_at,omitempty"`
+	} `json:"metadata"`
+}
+
+func readStoredResultSummary(path string) (storedResultSummary, bool, error) {
+	content, err := jobs.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return storedResultSummary{}, false, nil
+		}
+		return storedResultSummary{}, false, err
+	}
+	var stored storedResultSummary
+	if err := json.Unmarshal(content, &stored); err != nil {
+		return storedResultSummary{}, true, fmt.Errorf("decode async job result: %w", err)
+	}
+	return stored, true, nil
 }
 
 func readStoredResult(path string) (result.Result, bool, error) {

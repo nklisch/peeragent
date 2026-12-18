@@ -2,17 +2,35 @@ package app
 
 import (
 	"context"
+	"runtime"
 	"sort"
+	"sync"
+	"sync/atomic"
 
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/result"
 	"github.com/nklisch/peeragent/internal/version"
 )
 
+func listWorkerCount(n int) int {
+	limit := runtime.GOMAXPROCS(0) * 2
+	if limit < 8 {
+		limit = 8
+	}
+	if limit > 32 {
+		limit = 32
+	}
+	if n < limit {
+		return n
+	}
+	return limit
+}
+
 // ListJobs includes all lifecycle states, newest first. --all broadens directory
 // scope using the per-user index; it does not crawl unrelated filesystem trees.
 func (s *Service) ListJobs(ctx context.Context, cwd string, all bool) ([]result.JobStatus, error) {
-	removed, err := jobs.NewStore(cwd).RemovedWorktrees()
+	resolver := jobs.NewStoreResolver()
+	removed, err := resolver.Store(cwd).RemovedWorktrees()
 	if err != nil {
 		return nil, err
 	}
@@ -39,25 +57,64 @@ func (s *Service) ListJobs(ctx context.Context, cwd string, all bool) ([]result.
 			}
 		}
 	}
-	seen := map[string]bool{}
-	seenJobs := map[string]bool{}
+	seen := make(map[string]bool, len(dirs))
+	uniqueDirs := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if !seen[dir] {
+			seen[dir] = true
+			uniqueDirs = append(uniqueDirs, dir)
+		}
+	}
+	type dirScan struct {
+		ids      []string
+		symlinks []string
+		err      error
+	}
+	scanned := make([]dirScan, len(uniqueDirs))
+	if len(uniqueDirs) < 8 {
+		for i, dir := range uniqueDirs {
+			ids, symlinks, err := resolver.Store(dir).ListIDsWithSymlinks()
+			scanned[i] = dirScan{ids: ids, symlinks: symlinks, err: err}
+		}
+	} else {
+		workers := listWorkerCount(len(uniqueDirs))
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					idx := int(next.Add(1) - 1)
+					if idx >= len(uniqueDirs) {
+						return
+					}
+					ids, symlinks, err := resolver.Store(uniqueDirs[idx]).ListIDsWithSymlinks()
+					scanned[idx] = dirScan{ids: ids, symlinks: symlinks, err: err}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	seenJobs := make(map[string]bool, len(requests))
+	listOK := make(map[string]bool, len(uniqueDirs))
+	onDisk := map[string]bool{}
 	var unreadable []result.JobStatus
 	for _, req := range requests {
 		seenJobs[req.JobID] = true
 	}
-	for _, dir := range dirs {
-		if seen[dir] {
-			continue
-		}
-		seen[dir] = true
-		store := jobs.NewStore(dir)
-		ids, err := store.ListIDs()
-		if err != nil {
+	for i, dir := range uniqueDirs {
+		if scanned[i].err != nil {
 			// A folder whose jobs cannot be listed is one row; the rest list.
-			unreadable = append(unreadable, result.JobStatus{Version: version.Version, CWD: dir, Status: result.StatusUnreadable, ReadError: err.Error()})
+			unreadable = append(unreadable, result.JobStatus{Version: version.Version, CWD: dir, Status: result.StatusUnreadable, ReadError: scanned[i].err.Error()})
 			continue
 		}
-		for _, id := range ids {
+		listOK[dir] = true
+		for _, id := range scanned[i].symlinks {
+			onDisk[id] = true
+		}
+		for _, id := range scanned[i].ids {
+			onDisk[id] = true
 			req := JobRequest{CWD: dir, JobID: id}
 			if !seenJobs[id] {
 				requests = append(requests, req)
@@ -65,7 +122,7 @@ func (s *Service) ListJobs(ctx context.Context, cwd string, all bool) ([]result.
 			}
 		}
 	}
-	records, err := s.jobStatuses(ctx, requests, true, metadata)
+	records, err := s.jobStatusesWithResolver(ctx, requests, true, metadata, resolver, listOK, onDisk)
 	if err != nil {
 		return nil, err
 	}
