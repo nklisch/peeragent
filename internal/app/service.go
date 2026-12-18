@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/agent"
 	"github.com/nklisch/peeragent/internal/executil"
@@ -93,6 +95,29 @@ func (s *Service) Delegate(ctx context.Context, delegation input.Delegation) (re
 	return res, err
 }
 
+// Keep one claimed job while another process holds a lock or the OS
+// temporarily cannot start a process. Four five-second lock attempts plus
+// backoff fit within the follower's 30-second wait for a starting worker.
+func retryResumeStart(ctx context.Context, start func() (started bool, err error)) error {
+	for delay := time.Second; ; delay *= 2 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		started, err := start()
+		if started || (!errors.Is(err, jobs.ErrLockBusy) && !errors.Is(err, syscall.EAGAIN)) {
+			return err
+		}
+		if delay > 4*time.Second {
+			return fmt.Errorf("resume startup failed after 4 attempts: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
 // DelegateWithExecution is the CLI-facing form of Delegate. The raw execution
 // value lets the CLI preserve its existing diagnostic log behavior without
 // making raw target output part of the application result contract.
@@ -108,7 +133,20 @@ func (s *Service) DelegateWithExecution(ctx context.Context, delegation input.De
 		return failedDelegationResult(delegation, err), executil.Result{ExitCode: 1}, err
 	}
 
-	execResult, execErr := s.executor.Execute(ctx, delegation)
+	var execResult executil.Result
+	var execErr error
+	if delegation.ResumeOf == nil {
+		execResult, execErr = s.executor.Execute(ctx, delegation)
+	} else {
+		execErr = retryResumeStart(ctx, func() (bool, error) {
+			var err error
+			execResult, err = s.executor.Execute(ctx, delegation)
+			// A later account handoff can also hit a busy lock. Never replay an
+			// attempt that already reached the agent.
+			started := execResult.TurnStarted || len(execResult.Attempts) > 0 || execResult.FinalMessage != ""
+			return started, err
+		})
+	}
 	res := ResultFromExecution(delegation, execResult, execErr)
 	if res.Metadata.AgentSession != "" {
 		if err := jobs.IndexSession(delegation.Agent, res.Metadata.AgentSession, delegation.CWD); err != nil {
@@ -125,6 +163,11 @@ func (s *Service) Launch(ctx context.Context, delegation input.Delegation) (resu
 	var start func(string, jobs.Job) error
 	if s != nil && s.launcher != nil {
 		start = s.launcher.Launch
+		if delegation.ResumeOf != nil {
+			start = func(executable string, job jobs.Job) error {
+				return retryResumeStart(ctx, func() (bool, error) { return false, s.launcher.Launch(executable, job) })
+			}
+		}
 	}
 	return s.launchJob(ctx, delegation, start)
 }

@@ -1,6 +1,7 @@
 package result
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -11,7 +12,7 @@ import (
 )
 
 func FormatJSON(res Result) ([]byte, error) {
-	res.Metadata.Version = version.Version
+	res.Metadata.Version = cmp.Or(res.Metadata.Version, version.Version)
 	res.JobID = res.Metadata.JobID
 	return json.Marshal(res)
 }
@@ -78,7 +79,7 @@ func FormatText(res Result) string {
 	if res.Metadata.LookupWarning != "" {
 		fmt.Fprintf(&b, "- lookup_warning: %s\n", res.Metadata.LookupWarning)
 	}
-	fmt.Fprintf(&b, "- version: %s\n", version.Version)
+	fmt.Fprintf(&b, "- version: %s\n", cmp.Or(res.Metadata.Version, version.Version))
 	if res.Metadata.StopReason != "" {
 		fmt.Fprintf(&b, "- stop_reason: %s\n- stop_message: %s\n", res.Metadata.StopReason, res.Metadata.StopMessage)
 	}

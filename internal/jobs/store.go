@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nklisch/peeragent/internal/version"
 )
 
 // Status is the persisted lifecycle vocabulary for an asynchronous job.
@@ -38,6 +40,7 @@ type InboxSource struct {
 }
 
 type Job struct {
+	Version              string           `json:"version,omitempty"`
 	Worker               *ProcessIdentity `json:"worker,omitempty"`
 	IndexedOnly          bool             `json:"-"`
 	IndexWarning         string           `json:"index_warning,omitempty"`
@@ -215,6 +218,7 @@ func (s Store) CreateWithID(id, cwd string, spec ExecSpec, prompt string) (Job, 
 	}
 	dir := filepath.Join(s.Root, id)
 	job := Job{
+		Version:           version.Version,
 		messagingRecorded: true,
 		MessagingEnabled:  !spec.NoPreamble,
 		AgentSession:      spec.Resume,

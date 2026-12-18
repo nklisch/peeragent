@@ -594,7 +594,9 @@ func runAsyncJob(req input.Request) error {
 				attemptReq.TaskText = strings.TrimSpace(attemptReq.TaskText) + carried.Text
 			}
 		}
-		res, execResult, execErr := applicationService.DelegateWithExecution(ctx, delegationFromRequest(attemptReq))
+		delegation := delegationFromRequest(attemptReq)
+		delegation.ResumeOf = current.ResumeOf
+		res, execResult, execErr := applicationService.DelegateWithExecution(ctx, delegation)
 		if err := carried.Acknowledge(execResult, execErr); err != nil {
 			return err
 		}

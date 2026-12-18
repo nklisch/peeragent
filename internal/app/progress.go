@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -159,7 +160,7 @@ func enrichJobResult(res *result.Result, job jobs.Job) error {
 	res.Metadata.ResumeWarning = job.ResumeWarning
 	res.Metadata.KeepTerminalEnv = job.Spec.KeepTerminalEnv
 	res.Metadata.MessagingEnabled = job.MessagingEnabled
-	res.Metadata.Version = version.Version
+	res.Metadata.Version = cmp.Or(res.Metadata.Version, job.Version, version.Version)
 	if res.Metadata.AgentSession == "" {
 		res.Metadata.AgentSession = job.Session()
 	}

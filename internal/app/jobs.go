@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,7 @@ func (s *Service) JobStatus(ctx context.Context, raw JobRequest) (res result.Res
 			return result.Result{}, err
 		}
 		if exists {
+			res.Metadata.Version = cmp.Or(stored.Metadata.Version, res.Metadata.Version)
 			res.Failure = stored.Failure
 			// An account pool's stop keeps its own words: the accounts and
 			// what to run.
@@ -232,7 +234,7 @@ func jobStatusResult(req JobRequest, job jobs.Job) result.Result {
 		ChangedFiles: []string{},
 		Verification: []result.Verification{},
 		Metadata: result.Metadata{
-			Version:          version.Version,
+			Version:          cmp.Or(job.Version, version.Version),
 			Model:            job.Spec.Model,
 			Effort:           job.Spec.Effort,
 			ResumeWarning:    job.ResumeWarning,
@@ -268,7 +270,7 @@ func runningJobResultForRequest(req JobRequest, job jobs.Job) result.Result {
 		ChangedFiles: []string{},
 		Verification: []result.Verification{},
 		Metadata: result.Metadata{
-			Version:          version.Version,
+			Version:          cmp.Or(job.Version, version.Version),
 			Agent:            job.Spec.Agent,
 			IndexWarning:     job.IndexWarning,
 			StartedAt:        &job.CreatedAt,

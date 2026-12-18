@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -449,5 +450,41 @@ func TestATurnWhoseSessionWentOnByHandIsNeitherListedNorResumedAgain(t *testing.
 	rows, err := service.SessionJobs(context.Background(), parked.Session())
 	if err != nil || len(rows) != 2 || rows[0].ResumedBy != byHand.Metadata.JobID {
 		t.Fatalf("lineage %#v %v", rows, err)
+	}
+}
+
+type busyPoolExecutor struct{ calls int }
+
+func (e *busyPoolExecutor) Execute(_ context.Context, d input.Delegation) (executil.Result, error) {
+	e.calls++
+	if e.calls == 1 {
+		return executil.Result{ExitCode: 1}, fmt.Errorf("account pool: %w", jobs.ErrLockBusy)
+	}
+	return executil.Result{AgentSession: d.Resume, Stdout: "continued"}, nil
+}
+
+func TestFollowerKeepsOneResumeThroughBusyPool(t *testing.T) {
+	fakeHeavy(t)
+	cwd := t.TempDir()
+	executor := &busyPoolExecutor{}
+	worker := NewService(Options{Executor: executor})
+	launches := 0
+	launcher := mailboxLauncher{start: func(job jobs.Job) error {
+		launches++
+		res, _, _ := worker.DelegateWithExecution(context.Background(), input.Delegation{Agent: job.Spec.Agent, CWD: cwd, Resume: job.Session(), ResumeOf: job.ResumeOf})
+		res.Metadata.Version = "worker-version"
+		return FinishJob(jobs.NewStore(cwd), job, res)
+	}}
+	service := NewService(Options{Launcher: launcher})
+	parked := suspendedTurn(t, service, cwd)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+	if err != nil || code != WaitExitFinished || launches != 1 || executor.calls != 2 || res.Metadata.AgentSession != parked.Session() {
+		t.Fatalf("follow: %v exit %d, %d launches, %d attempts, result %s", err, code, launches, executor.calls, res.Summary)
+	}
+	encoded, err := result.FormatJSON(res)
+	if err != nil || res.Metadata.Version != "worker-version" || !strings.Contains(string(encoded), `"version":"worker-version"`) || !strings.Contains(result.FormatText(res), "version: worker-version") {
+		t.Fatalf("worker version lost: %s (%v)", encoded, err)
 	}
 }

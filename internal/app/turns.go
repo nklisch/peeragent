@@ -651,7 +651,14 @@ func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.Res
 	} else {
 		delegation.Resume = claim.Session
 	}
-	res, err := s.Launch(ctx, delegation)
+	// A busy session lock can prevent creation. Once a job exists, its
+	// launcher and worker own retries under that same ID.
+	var res result.Result
+	err := retryResumeStart(ctx, func() (bool, error) {
+		var launchErr error
+		res, launchErr = s.Launch(ctx, delegation)
+		return res.Metadata.JobID != "", launchErr
+	})
 	if err != nil {
 		return err
 	}
