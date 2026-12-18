@@ -245,6 +245,12 @@ func appServer() {
 			if id == "" {
 				id = "rc_1"
 			}
+			calls, err := os.OpenFile(filepath.Join(home, "fake-reset-calls"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				panic(err)
+			}
+			_, _ = calls.WriteString(id + "\n")
+			_ = calls.Close()
 			_ = os.WriteFile(filepath.Join(home, "fake-reset-consumed"), []byte(id), 0o600)
 			_ = enc.Encode(map[string]any{
 				"id":     *req.ID,

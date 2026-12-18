@@ -511,13 +511,15 @@ credit puts an account first and record automatic claims.
 
 For a credit with a known expiry, check **Use before expiry** and choose
 **Confirm reset**. This also marks it for use at the account’s limit. If
-the credit remains unused, the page service claims it 15 minutes before
+the credit remains unused, peeragent claims it 15 minutes before
 expiry, or immediately if already inside that margin. You can choose a
-custom local time instead. This runs even with the browser closed or the
-account disabled. Clear **Use before expiry** to keep only the limit
+custom local time instead. Either `claude-pool serve` (the Claude
+gateway) or `agy-pool serve` (the combined pool page) checks every two
+seconds, even with the browser closed or the account disabled. Keep at
+least one service running. Clear **Use before expiry** to keep only the limit
 trigger. Clear **Use at the account’s limit** to cancel both.
 
-The page service retries failed scheduled claims every 30 seconds, more
+Peeragent retries failed scheduled claims every 30 seconds, more
 often near expiry. On startup it catches up on overdue, unexpired credits.
 Activity and `codex-pool status` record late claims, failures and missed
 expiries. A credit cannot be redeemed after its expiry.

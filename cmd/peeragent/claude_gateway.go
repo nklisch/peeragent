@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -17,11 +18,24 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/claudepool"
+	"github.com/nklisch/peeragent/internal/codexpool"
 	"github.com/nklisch/peeragent/internal/input"
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
 const gatewayUnit = "peeragent-claude-gateway.service"
+
+func serveGateway(ctx context.Context, serve func(context.Context) error) error {
+	// Keep the gateway available even if the Codex pool cannot be located.
+	store, err := codexpool.Open()
+	if err != nil {
+		log.Print("could not locate the Codex pool for scheduled resets")
+	} else {
+		stop := store.StartResetSchedule(ctx, nil)
+		defer stop()
+	}
+	return serve(ctx)
+}
 
 func claudeCommand(ctx context.Context, out io.Writer, s claudepool.Store, p *input.PoolRequest) error {
 	switch p.Command {
@@ -56,7 +70,7 @@ func claudeCommand(ctx context.Context, out io.Writer, s claudepool.Store, p *in
 	case "serve":
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return s.Serve(ctx)
+		return serveGateway(ctx, s.Serve)
 	case "import":
 		return s.Import(ctx)
 	case "rollback":

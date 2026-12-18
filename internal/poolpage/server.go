@@ -161,13 +161,8 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	// Redemption must not depend on a browser, a warm page cache or a
 	// successful probe of another provider.
 	if s.opts.CodexStore != nil {
-		worker, cancel := context.WithCancel(ctx)
-		stopped := make(chan struct{})
-		go func() {
-			defer close(stopped)
-			s.runResetSchedule(worker)
-		}()
-		defer func() { cancel(); <-stopped }()
+		stop := s.opts.CodexStore.StartResetSchedule(ctx, s.opts.Log)
+		defer stop()
 	}
 	// Warm the page before accepting requests. A standalone handler (without
 	// Serve) loads on demand and owns no background goroutines.
@@ -203,26 +198,6 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 			defer cancel()
 			_ = server.Shutdown(shutdown)
 			return nil
-		}
-	}
-}
-
-func (s *Server) runResetSchedule(ctx context.Context) {
-	started := s.now()
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	logger := s.opts.Log
-	if logger == nil {
-		logger = log.Printf
-	}
-	for ctx.Err() == nil {
-		if err := s.opts.CodexStore.RunDueResets(ctx, started); err != nil && ctx.Err() == nil {
-			logger("could not check scheduled Codex resets")
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
 		}
 	}
 }

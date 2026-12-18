@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"time"
 
@@ -58,6 +59,38 @@ func (s Store) ScheduleReset(name, id string, enabled bool, at time.Time) error 
 			return nil, errors.New("account not found")
 		})
 	})
+}
+
+// StartResetSchedule checks immediately and every two seconds until stopped.
+// Both services can run it because RunDueResets rechecks consent under the reset lock.
+func (s Store) StartResetSchedule(ctx context.Context, logger func(string, ...any)) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s.runResetSchedule(ctx, logger)
+	}()
+	return func() { cancel(); <-stopped }
+}
+
+func (s Store) runResetSchedule(ctx context.Context, logger func(string, ...any)) {
+	started := s.now()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	if logger == nil {
+		logger = log.Printf
+	}
+	for ctx.Err() == nil {
+		if err := s.RunDueResets(ctx, started); err != nil && ctx.Err() == nil {
+			logger("could not check scheduled Codex resets")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func due(plan accountpool.ResetSchedule, now time.Time) bool {
