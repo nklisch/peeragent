@@ -134,6 +134,11 @@ type Store struct {
 	local bool
 }
 
+// StoreAt is a writer's store for one jobs folder, as a record root names it
+// (`peeragent catalog repair|forget --record-root`): it takes the mode guard
+// and the job locks like any writer.
+func StoreAt(jobsDir string) Store { return Store{Root: filepath.Clean(jobsDir)} }
+
 // LocalStore is the store a job's own child process writes: the folder that
 // holds its record and nothing of the shared state root.
 func LocalStore(jobsDir string) Store { return Store{Root: jobsDir, local: true} }

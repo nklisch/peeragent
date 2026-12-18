@@ -31,11 +31,11 @@ const catalogUsage = `peeragent catalog — the job index's protocol, import and
   peeragent catalog repair JOB [--cwd DIR]
         Under the job's writer lock: clear a dead owner's lock, settle a lost
         worker and republish the job's row.
-  peeragent catalog repair JOB --abandoned-start [--cwd DIR]
+  peeragent catalog repair JOB --abandoned-start [--cwd DIR | --record-root DIR]
         Settle a running job no worker ever registered for, after inspection:
         no worker identity, no pid file, no result, and an unrecorded or
         dead starter.
-  peeragent catalog forget JOB... [--cwd DIR]
+  peeragent catalog forget JOB... [--cwd DIR | --record-root DIR]
         Remove settled jobs' record folders and every index entry naming
         them, under their writer locks. Refuses running and parked jobs.
   peeragent catalog prune [--budget N]
@@ -58,7 +58,7 @@ func runCatalogCommand(args []string) error {
 		switch {
 		case bools[a]:
 			flags[a] = "1"
-		case a == "--out" || a == "--window" || a == "--assume-no-older-writers" || a == "--cwd" || a == "--budget":
+		case a == "--out" || a == "--window" || a == "--assume-no-older-writers" || a == "--cwd" || a == "--budget" || a == "--record-root":
 			if i+1 >= len(args) {
 				return fmt.Errorf("%s requires a value", a)
 			}
@@ -134,6 +134,18 @@ func runCatalogCommand(args []string) error {
 			}
 		}
 		if flags["--abandoned-start"] != "" {
+			if root := flags["--record-root"]; root != "" {
+				abs, err := filepath.Abs(root)
+				if err != nil {
+					return err
+				}
+				msg, err := app.SettleAbandonedStartIn(jobs.StoreAt(abs), positionals[0])
+				if err != nil {
+					return err
+				}
+				fmt.Println("peeragent: " + msg)
+				return nil
+			}
 			if cwd == "" {
 				found, err := jobs.LookupJob(positionals[0])
 				if err != nil {
@@ -163,20 +175,30 @@ func runCatalogCommand(args []string) error {
 			if err := jobs.ValidateID(id); err != nil {
 				return err
 			}
-			cwd := flags["--cwd"]
-			if cwd == "" {
-				found, err := jobs.LookupJob(id)
+			var store jobs.Store
+			if root := flags["--record-root"]; root != "" {
+				abs, err := filepath.Abs(root)
 				if err != nil {
 					return err
 				}
-				cwd = found
+				store = jobs.StoreAt(abs)
+			} else {
+				cwd := flags["--cwd"]
+				if cwd == "" {
+					found, err := jobs.LookupJob(id)
+					if err != nil {
+						return err
+					}
+					cwd = found
+				}
+				if cwd == "" {
+					fmt.Fprintf(os.Stderr, "peeragent: %s: not indexed; pass --cwd DIR or --record-root DIR\n", id)
+					failed++
+					continue
+				}
+				store = jobs.NewStore(cwd)
 			}
-			if cwd == "" {
-				fmt.Fprintf(os.Stderr, "peeragent: %s: not indexed; pass --cwd DIR\n", id)
-				failed++
-				continue
-			}
-			if err := jobs.NewStore(cwd).Forget(id); err != nil {
+			if err := store.Forget(id); err != nil {
 				fmt.Fprintf(os.Stderr, "peeragent: %s: %v\n", id, err)
 				failed++
 				continue

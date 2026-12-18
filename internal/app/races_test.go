@@ -404,3 +404,25 @@ func TestSettleAndForgetAbandonedStarts(t *testing.T) {
 		})
 	}
 }
+
+// A record whose recorded folder no longer leads to its store is reached by
+// its record root: the same settlement and removal, under the same locks.
+func TestForgetByRecordRoot(t *testing.T) {
+	cwd, _ := catalogRoot(t)
+	job := runningJob(t, cwd, nil, nil)
+	job.Starter, job.Attempt, job.CWD = nil, "", "/repo"
+	store := jobs.NewStore(cwd)
+	if err := store.Save(job); err != nil {
+		t.Fatal(err)
+	}
+	at := jobs.StoreAt(filepath.Dir(filepath.Dir(job.LogPath)))
+	if _, err := SettleAbandonedStartIn(at, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := at.Forget(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(job.LogPath)); !os.IsNotExist(err) {
+		t.Fatalf("record kept: %v", err)
+	}
+}

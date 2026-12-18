@@ -104,7 +104,11 @@ func reconcileCandidate(row jobs.CatalogRow) (bool, error) {
 // result, and a starter that is unrecorded (an older start) or gone. The
 // same writer and terminal lock as any settlement; a late child is refused.
 func SettleAbandonedStart(id, cwd string) (string, error) {
-	store := jobs.NewStore(cwd)
+	return SettleAbandonedStartIn(jobs.NewStore(cwd), id)
+}
+
+// SettleAbandonedStartIn is SettleAbandonedStart in a given store.
+func SettleAbandonedStartIn(store jobs.Store, id string) (string, error) {
 	job, err := store.Load(id)
 	if err != nil {
 		return "", err
