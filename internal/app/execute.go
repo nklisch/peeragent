@@ -19,7 +19,9 @@ import (
 
 type targetExecutor struct{}
 
-func (targetExecutor) Execute(ctx context.Context, delegation input.Delegation) (executil.Result, error) {
+func (targetExecutor) Execute(ctx context.Context, delegation input.Delegation) (execution executil.Result, err error) {
+	ctx, finish := executil.WithMemoryGuard(ctx)
+	defer finish(&execution)
 	targetID := agent.ID(delegation.Agent)
 	if targetID == "" {
 		targetID = agent.DefaultID()
@@ -179,6 +181,7 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 		Verification:  []result.Verification{},
 		Details:       executionDetails(execResult.Stdout, execResult.Stderr),
 		Metadata: result.Metadata{
+			MemoryGuard:     execResult.MemoryGuard,
 			StopReason:      stopReason,
 			StopMessage:     stopMessage,
 			KeepTerminalEnv: delegation.KeepTerminalEnv,

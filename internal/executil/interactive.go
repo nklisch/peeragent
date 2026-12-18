@@ -78,6 +78,7 @@ func StartInteractive(ctx context.Context, opts InteractiveOptions) (*Interactiv
 	if err != nil {
 		return nil, fmt.Errorf("run %s: %w", opts.Name, err)
 	}
+	guardCommand(ctx, cmd)
 	cmd.Dir = opts.CWD
 	cmd.Env = append(withoutVariables(jobEnvironment(ctx, targetEnvironment(cmd.Environ(), opts.KeepTerminalEnv)), opts.EnvRemoved), opts.Env...)
 	prepareOwnedCommand(cmd)

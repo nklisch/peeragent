@@ -11,6 +11,7 @@ import (
 )
 
 type Result struct {
+	MemoryGuard       string
 	AuthRequired      bool
 	Interrupted       bool
 	Failure           string
@@ -84,6 +85,7 @@ func (r OSRunner) Run(ctx context.Context, name string, args []string, cwd strin
 	if err != nil {
 		return Result{ExitCode: 1}, fmt.Errorf("run %s: %w", name, err)
 	}
+	guardCommand(ctx, cmd)
 	cmd.Dir = cwd
 	cmd.Env = applyEnvOverrides(jobEnvironment(ctx, targetEnvironment(cmd.Environ(), r.KeepTerminalEnv)), r.Env, r.EnvRemoved)
 	if stdin != "" {

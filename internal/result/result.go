@@ -76,6 +76,7 @@ type Verification struct {
 }
 
 type Metadata struct {
+	MemoryGuard      string     `json:"memory_guard,omitempty"`
 	LookupWarning    string     `json:"lookup_warning,omitempty"`
 	IndexedOnly      bool       `json:"indexed_only,omitempty"`
 	StartedAt        *time.Time `json:"started_at,omitempty"`

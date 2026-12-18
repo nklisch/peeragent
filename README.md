@@ -705,6 +705,21 @@ on the next mailbox read. Later replies remain independently readable. Status sh
 `outbox_sent`, and `last_message_at`; results include the ordered `conversation`
 after the agent message. See [messaging details](docs/MESSAGING.md).
 
+## Job memory limits
+
+On Linux, each agent attempt and its descendants run in a systemd user
+scope. The worker stays outside to record the result. The default settings
+in `internal/executil/memory.go` leave room for the agent, its tools and a
+heavy client on a 30 GiB workstation. `MemoryHigh=6G` throttles direct builds,
+`MemoryMax=8G` caps RAM and `MemorySwapMax=1G` bounds swap use. A scope
+out-of-memory kill stops the whole attempt and records `memory_limit` in
+the result. Route builds through heavy so its daemon can schedule them
+separately under its own slice or on a compute host.
+
+Check `metadata.memory_guard` for the limits or the fallback. Windows and
+other systems without a usable systemd user scope run without these limits.
+Limits apply per attempt. Concurrent jobs can still compete for host memory.
+
 ## Heavy integration
 
 Delegated workers inherit `HEAVY_PARENT_SESSIONS`: the existing colon-separated
