@@ -188,6 +188,9 @@ prevent the shell from executing backticks; use --prompt-file for longer text.
 `
 
 func run(args []string) error {
+	if len(args) == 3 && args[0] == "--start-resume" {
+		return app.StartResumeWorker(args[1], args[2])
+	}
 	if len(args) > 0 && args[0] == "--resume-unread" {
 		resumed, err := resumeUnreadArgs(context.Background(), args[1:])
 		if err != nil {

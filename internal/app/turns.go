@@ -480,6 +480,7 @@ func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, i
 			if next == "" {
 				continue // an abandoned claim was cleared: resume it here
 			}
+			say(fmt.Sprintf("peeragent wait: following existing resume %s of job %s", next, id))
 			id, cwd = next, res.Resume.CWD
 			continue
 		}

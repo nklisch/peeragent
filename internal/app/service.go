@@ -427,6 +427,13 @@ type ProcessLauncher struct {
 // Launch detaches the handle for async callers; Start retains it for blocking
 // callers. Both paths persist the PID inside the session check/start lock.
 func (l ProcessLauncher) Launch(executable string, job jobs.Job) error {
+	if job.ResumeOf != nil {
+		return launchResumeWorker(executable, job)
+	}
+	return l.launchDetached(executable, job)
+}
+
+func (l ProcessLauncher) launchDetached(executable string, job jobs.Job) error {
 	worker, err := l.start(executable, job)
 	if err != nil {
 		return err
