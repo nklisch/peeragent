@@ -19,7 +19,7 @@ import (
 
 // fakeHeavy puts a heavy on PATH whose jobs end when the test touches
 // DIR/ended-N: `wait --longest` reports each handle's state as heavy's JSON
-// does, and a plain wait returns at once with each job's end.
+// does, and a follower wait returns at once with each job's end.
 func fakeHeavy(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -32,23 +32,28 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --all) all=" --all" ;;
     --json) ;;
-    --longest) slice=1; shift ;;
+    --longest) slice=$2; shift ;;
     *) handles="$handles $1" ;;
   esac
   shift
 done
-if [ $slice = 1 ]; then
-  sep=""; out='{"handles": ['; code=0
-  for h in $handles; do
-    case "$h" in *[!0-9]*) echo "heavy: $h is not a heavy job" >&2; exit 2 ;; esac
-    if [ -e "$dir/ended-$h" ]; then state=succeeded; else state=running; code=82; fi
-    out="$out$sep{\"handle\": \"$h\", \"job\": $h, \"job_id\": \"id$h\", \"state\": \"$state\"}"; sep=", "
-  done
-  echo "$out]}"; exit $code
+if [ -f "$dir/unreachable" ]; then
+  rm "$dir/unreachable"
+  echo "heavy unavailable" >&2
+  exit 1
 fi
-echo "wait$all$handles" >> "$dir/waits"
-for h in $handles; do echo "heavy: job #$h ended: exit 0"; done
-exit 0
+if [ -f "$dir/cancelled" ]; then
+  echo '{"exit":0,"handles":[{"handle":"123","job":123,"state":"cancelled","verdict":"ended","exit":143}]}'
+  exit 0
+fi
+if [ "$slice" != 1s ]; then echo "wait$all$handles" >> "$dir/waits"; fi
+sep=""; out='{"handles": ['; code=0
+for h in $handles; do
+  case "$h" in *[!0-9]*) echo "heavy: $h is not a heavy job" >&2; exit 2 ;; esac
+  if [ "$slice" != 1s ] || [ -e "$dir/ended-$h" ]; then state=succeeded; else state=queued; code=82; fi
+  out="$out$sep{\"handle\": \"$h\", \"job\": $h, \"job_id\": \"id$h\", \"state\": \"$state\"}"; sep=", "
+done
+echo "$out]}"; exit $code
 `
 	if err := os.WriteFile(filepath.Join(dir, "heavy"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -175,6 +180,32 @@ func TestASuspendedTurnIsResumedOnceByAnyNumberOfFollowers(t *testing.T) {
 	lineage, err := service.SessionJobs(context.Background(), parked.Session())
 	if err != nil || len(lineage) != 2 || lineage[0].JobID != parked.ID || lineage[0].TurnEnd != jobs.TurnSuspended || lineage[0].ResumedBy != resumed.ID || lineage[1].TurnEnd != jobs.TurnFinished {
 		t.Fatalf("session lineage %#v %v", lineage, err)
+	}
+}
+
+func TestFollowerRetriesAfterHeavyOutageAndResumesOnCancellation(t *testing.T) {
+	dir := fakeHeavy(t)
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	cwd := t.TempDir()
+	parked := suspendedTurn(t, service, cwd)
+	if parked.TurnEnd.WaitSet.Members[0].State != "queued" {
+		t.Fatal("expected queued member")
+	}
+	for _, marker := range []string{"unreachable", "cancelled"} {
+		if err := os.WriteFile(filepath.Join(dir, marker), nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+	if err != nil || code != WaitExitFinished || launcher.count() != 1 {
+		t.Fatalf("follow: %v exit %d, %d resumes", err, code, launcher.count())
+	}
+	prompt, err := jobs.NewStore(cwd).ReadPrompt(res.Metadata.JobID)
+	if err != nil || !strings.Contains(prompt, "cancelled") || !strings.Contains(prompt, "exit 143") {
+		t.Fatalf("resume prompt %q: %v", prompt, err)
 	}
 }
 

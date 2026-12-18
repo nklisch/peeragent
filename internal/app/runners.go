@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/jobs"
 )
@@ -73,13 +74,54 @@ func runCommand(ctx context.Context, dir string, name string, args ...string) (i
 
 // heavyWaitResult is the part of `heavy wait --json` a check reads.
 type heavyWaitResult struct {
-	Handles []struct {
-		Handle  string `json:"handle"`
-		Job     *int   `json:"job"`
-		JobID   string `json:"job_id"`
-		State   string `json:"state"`
-		Verdict string `json:"verdict"`
-	} `json:"handles"`
+	Handles []heavyAnswer `json:"handles"`
+}
+
+type heavyAnswer struct {
+	Handle  string   `json:"handle"`
+	Job     *int     `json:"job"`
+	JobID   string   `json:"job_id"`
+	State   string   `json:"state"`
+	Verdict string   `json:"verdict"`
+	Exit    *int     `json:"exit"`
+	Tail    []string `json:"tail"`
+	Detail  string   `json:"detail"`
+}
+
+func (a heavyAnswer) ended() bool {
+	switch a.Verdict {
+	case "ended", "lost", "stalled":
+		return true
+	case "":
+		return a.State != "" && !heavyLiveStates[a.State]
+	default:
+		return false
+	}
+}
+
+func (a heavyAnswer) summary(optional bool) string {
+	label := "heavy job #" + a.Handle
+	if optional {
+		label = "heavy " + a.Handle + " (optional)"
+	}
+	status := "still going"
+	if a.ended() {
+		status = "ended"
+	}
+	if a.Verdict == "lost" || a.Verdict == "stalled" {
+		status = a.Verdict
+	}
+	line := label + " " + status + ": " + a.State
+	if a.Exit != nil {
+		line += fmt.Sprintf(" (exit %d)", *a.Exit)
+	}
+	if a.Detail != "" {
+		line += "\n" + a.Detail
+	}
+	if len(a.Tail) > 0 {
+		line += "\n" + strings.Join(a.Tail, "\n")
+	}
+	return line
 }
 
 // heavyLiveStates are the states of a heavy job that has not ended.
@@ -125,13 +167,7 @@ func CheckHandles(ctx context.Context, dir string, handles []RunnerHandle) ([]jo
 		}
 		members[i].JobID = answer.JobID
 		members[i].State = answer.State
-		// heavy's verdict says whether the job still goes; an older heavy
-		// gives only its state.
-		if answer.Verdict != "" {
-			members[i].Ended = answer.Verdict != "going"
-		} else {
-			members[i].Ended = answer.State != "" && !heavyLiveStates[answer.State]
-		}
+		members[i].Ended = answer.ended()
 	}
 	return members, nil
 }
@@ -144,11 +180,32 @@ func firstLine(text string) string {
 	return text
 }
 
-// WaitMembers waits on a sealed wait set with one `heavy wait`: `--all` over
-// the required members (every member when none is required), or at the first
-// member's end with --first. Then it asks heavy once whether each optional
-// member has ended, so its state goes with the resume too. It returns heavy's
-// answers for the resume prompt.
+// A fresh wait re-reads heavy's records after a scheduler restart. Bound the
+// client separately because an unreachable scheduler can outlast --longest.
+func waitSlice(ctx context.Context, dir string, members []jobs.WaitMember, first bool, longest time.Duration) map[string]heavyAnswer {
+	args := []string{"wait", "--json", "--longest", longest.String()}
+	if !first {
+		args = append(args, "--all")
+	}
+	for _, m := range members {
+		args = append(args, m.Handle)
+	}
+	ctx, cancel := context.WithTimeout(ctx, longest+15*time.Second)
+	defer cancel()
+	_, out, _ := runCommand(ctx, dir, "heavy", args...)
+	var result heavyWaitResult
+	if json.Unmarshal([]byte(out), &result) != nil {
+		return nil
+	}
+	answers := make(map[string]heavyAnswer)
+	for _, a := range result.Handles {
+		answers[a.Handle] = a
+	}
+	return answers
+}
+
+// WaitMembers keeps each result once heavy reports it. The wait command's
+// own exit says nothing about an individual job's exit.
 func WaitMembers(ctx context.Context, dir string, set jobs.WaitSet) []string {
 	first := set.Mode == jobs.WaitFirst
 	var waited, optional []jobs.WaitMember
@@ -162,35 +219,51 @@ func WaitMembers(ctx context.Context, dir string, set jobs.WaitSet) []string {
 	if len(waited) == 0 {
 		waited, optional = set.Members, nil
 	}
-	args := []string{"wait"}
-	if !first {
-		args = append(args, "--all")
+	results := waitForEnds(ctx, dir, waited, first)
+	if ctx.Err() != nil {
+		return nil
 	}
-	var names []string
-	for _, member := range waited {
-		args = append(args, member.Handle)
-		names = append(names, member.Handle)
+	var lines []string
+	for _, m := range waited {
+		if a, ok := results[m.Handle]; ok {
+			lines = append(lines, a.summary(false))
+		}
 	}
-	code, out, errText := runCommand(ctx, dir, "heavy", args...)
-	answers := []string{fmt.Sprintf("heavy wait %s (exit %d):\n%s", strings.Join(names, " "), code, strings.TrimRight(out+errText, "\n"))}
 	if len(optional) > 0 {
-		if members, err := CheckHandles(context.Background(), dir, handlesOf(optional)); err == nil {
-			for _, member := range members {
-				state := "still going"
-				if member.Ended {
-					state = "ended"
-				}
-				answers = append(answers, fmt.Sprintf("heavy %s (optional): %s (%s)", member.Handle, state, member.State))
+		answers := waitSlice(ctx, dir, optional, false, time.Second)
+		for _, m := range optional {
+			if a, ok := answers[m.Handle]; ok {
+				lines = append(lines, a.summary(true))
 			}
 		}
 	}
-	return answers
+	return lines
 }
 
-func handlesOf(members []jobs.WaitMember) []RunnerHandle {
-	out := make([]RunnerHandle, 0, len(members))
-	for _, member := range members {
-		out = append(out, RunnerHandle{Kind: member.Kind, Handle: member.Handle, Given: member.Handle})
+func waitForEnds(ctx context.Context, dir string, pending []jobs.WaitMember, first bool) map[string]heavyAnswer {
+	results := make(map[string]heavyAnswer)
+	for len(pending) > 0 {
+		answers := waitSlice(ctx, dir, pending, first, 30*time.Second)
+		var remaining []jobs.WaitMember
+
+		for _, m := range pending {
+			a, ok := answers[m.Handle]
+			if ok {
+				results[m.Handle] = a
+			}
+			if !a.ended() {
+				remaining = append(remaining, m)
+			}
+		}
+		if len(remaining) == 0 || first && len(remaining) < len(pending) {
+			break
+		}
+		pending = remaining
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Second):
+		}
 	}
-	return out
+	return results
 }
