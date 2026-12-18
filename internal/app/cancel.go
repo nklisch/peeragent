@@ -58,7 +58,7 @@ func (s *Service) CancelJob(ctx context.Context, raw JobRequest) (result.Result,
 		terminalWinnerSet  bool
 		cancellationStored bool
 	)
-	if err := store.WithJobLock(job.ID, func() error {
+	if err := store.WithTerminalLock(job.ID, false, func() error {
 		// Before the terminal write, caller cancellation may safely abort the
 		// operation. There is deliberately no context check after WriteJobResult.
 		if err := ctx.Err(); err != nil {

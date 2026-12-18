@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,7 +16,7 @@ import (
 // worker in the follower's process tree. Give it a short-lived parent, like
 // an async launch from the CLI. Only wait for that parent to publish the PID.
 func launchResumeWorker(executable string, job jobs.Job) error {
-	cmd := exec.Command(executable, "--start-resume", job.ID, job.CWD)
+	cmd := exec.Command(executable, "--start-resume", job.ID, job.CWD, job.Attempt)
 	cmd.Dir = job.CWD
 	jobs.ApplyDetachAttrs(cmd)
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -27,7 +28,11 @@ func launchResumeWorker(executable string, job jobs.Job) error {
 // StartResumeWorker runs in the short-lived parent. If its follower dies
 // before PID publication, a recovering follower can start another parent.
 // Serialize them here, where the lock survives the follower's exit.
-func StartResumeWorker(id, cwd string) error {
+func StartResumeWorker(id, cwd string, attempt ...string) error {
+	delegated := ""
+	if len(attempt) > 0 {
+		delegated = attempt[0]
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -50,7 +55,29 @@ func StartResumeWorker(id, cwd string) error {
 			if current.Worker != nil || jobs.IsTerminalStatus(current.Status) {
 				return nil
 			}
-			return (ProcessLauncher{}).launchDetached(executable, current)
+			// Reserve a fresh attempt: the starter's own delegated attempt,
+			// or one whose starter is gone. A live other starter keeps it.
+			errLive := errors.New("live starter")
+			reserved, err := store.ReserveAttempt(id, func(job jobs.Job) error {
+				if job.Worker != nil || jobs.IsTerminalStatus(job.Status) || store.StartOf(job) == jobs.StartRegistered {
+					return errLive
+				}
+				if delegated != "" && job.Attempt == delegated {
+					return nil
+				}
+				if job.Starter != nil && !job.Starter.Gone() {
+					return errLive
+				}
+				return nil
+			})
+			if errors.Is(err, errLive) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			// The job lock is released here, before spawning.
+			return (ProcessLauncher{}).launchDetached(executable, reserved)
 		})
 		return err == nil, err
 	})

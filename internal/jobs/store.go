@@ -39,8 +39,12 @@ type InboxSource struct {
 }
 
 type Job struct {
-	Version              string           `json:"version,omitempty"`
-	Worker               *ProcessIdentity `json:"worker,omitempty"`
+	Version string           `json:"version,omitempty"`
+	Worker  *ProcessIdentity `json:"worker,omitempty"`
+	// Attempt is the launch attempt that owns the start; Starter the process
+	// that reserved it (attempt.go). Both are empty on older records.
+	Attempt              string           `json:"attempt,omitempty"`
+	Starter              *ProcessIdentity `json:"starter,omitempty"`
 	IndexedOnly          bool             `json:"-"`
 	IndexWarning         string           `json:"index_warning,omitempty"`
 	messagingRecorded    bool
@@ -269,8 +273,11 @@ func (s Store) CreateWithID(id, cwd string, spec ExecSpec, prompt string) (Job, 
 		}
 	}
 	dir := filepath.Join(s.Root, id)
+	starter := SelfIdentity()
 	job := Job{
 		Version:           version.Version,
+		Attempt:           NewAttemptID(),
+		Starter:           &starter,
 		messagingRecorded: true,
 		MessagingEnabled:  !spec.NoPreamble,
 		AgentSession:      spec.Resume,
@@ -449,7 +456,17 @@ func (s Store) WithJobLock(id string, fn func() error) error {
 	}
 	// The mode guard comes before the job lock, so a publication inside fn
 	// reuses this hold and activation never waits behind a job lock.
-	return WithMode(func(Selection) error { return withFileLock(filepath.Join(dir, "lock"), fn) })
+	return WithMode(func(Selection) error {
+		return withFileLock(filepath.Join(dir, "lock"), func() error {
+			err := fn()
+			if err == nil {
+				s.publishObservations(id, dir)
+			} else {
+				takeTouched(dir)
+			}
+			return err
+		})
+	})
 }
 
 // WithJobLockBlocking is WithJobLock that waits for as long as another live

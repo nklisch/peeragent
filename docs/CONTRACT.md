@@ -300,6 +300,40 @@ protocol conflict and new launches refuse it. `peeragent catalog status`,
 `import --preview --out FILE`, `rebuild`, `repair JOB` and `prune` are the rest
 of the maintenance surface (`peeragent catalog --help`).
 
+### Starting and settling a worker
+
+A launch records a launch attempt (`attempt`) and the identity of the process
+starting it (`starter`) in the job's first `job.json`. The worker is registered
+by a conditional write under the job lock, both by the child itself before it
+runs the agent (`--job-run ID --job-attempt A`) and by the parent once it has
+the child's PID: only the job's current attempt is accepted, before any
+terminal result and with no other worker registered; the same worker
+registering twice is accepted. A child of a failed, abandoned or superseded
+attempt exits without running. A start whose executable or spawn fails is
+sealed `failed` with the cause. A running job with no registered worker whose
+starter is provably gone is an abandoned start, sealed `interrupted`
+(`stop_reason: launch_abandoned`) by the next reconciling writer; an unknown
+starter (an older record) is never settled by age. A claimed resume's
+unstarted job stays with its follower, whose short-lived starter reserves a
+fresh attempt under `resume-start.lock`.
+
+Every path that commits a terminal winner (finish, cancellation, worker
+reconciliation, a result kept after its folder vanished) takes the job lock and
+then the result guard `index/result-locks/<first byte of SHA-256(id)>`, the
+guard alone where the folder is gone; a terminal result already archived wins.
+On a catalog root the row is marked pending before such a write and cleared by
+the publication after it, so an interruption leaves a pending candidate that
+the next writer or maintenance pass republishes from the files. Mailbox,
+cursor and claim changes publish their counts and successor from the critical
+section that made them; a job's restricted child writes only its folder, and
+its parent resamples before its next publication and before sealing.
+
+`peeragent catalog repair JOB --abandoned-start` settles, after inspection, a
+running job no worker ever registered for (no identity, no pid, no result, an
+unrecorded or dead starter). `peeragent catalog forget JOB...` removes settled
+jobs' folders and every index entry naming them, refusing running and parked
+jobs.
+
 A launch takes `--key <key>`, the caller's key for one intended turn: a launch
 under a key that already started a job whose record still exists returns that
 job (`key_reused: true`) and starts no second turn. `--returns <kind>` declares

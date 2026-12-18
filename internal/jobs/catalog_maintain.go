@@ -30,6 +30,7 @@ type MaintainReport struct {
 	BacklogArchives   int      `json:"backlog_archives"`
 	BacklogMetadata   int      `json:"backlog_metadata"`
 	CandidatesChecked int      `json:"candidates_checked"`
+	PendingRepaired   int      `json:"pending_repaired"`
 	CandidatesLost    []string `json:"candidates_lost,omitempty"`
 	Errors            []string `json:"errors,omitempty"`
 }
@@ -80,7 +81,7 @@ func MaintainCatalog(sel Selection, budget int, checkCandidate bool) (MaintainRe
 		limit = 0
 	}
 	var due []dueSource
-	var candidate *CatalogRow
+	var candidate, pending *CatalogRow
 	// One write transaction selects due work and advances the candidate
 	// cursor; every file and process check happens after it commits.
 	err = c.Write(func(tx *sql.Tx) error {
@@ -123,6 +124,23 @@ func MaintainCatalog(sel Selection, budget int, checkCandidate bool) (MaintainRe
 				return err
 			}
 		}
+		// One pending row a pass, rotating by ID, is repaired from its files.
+		{
+			var cursor string
+			_ = tx.QueryRow(`SELECT value FROM meta WHERE key = 'pending_cursor'`).Scan(&cursor)
+			r, err := scanRow(tx.QueryRow(`SELECT `+rowColumns+` FROM jobs WHERE pending <> 0 AND id > ? ORDER BY id LIMIT 1`, cursor))
+			if errors.Is(err, sql.ErrNoRows) {
+				r, err = scanRow(tx.QueryRow(`SELECT ` + rowColumns + ` FROM jobs WHERE pending <> 0 ORDER BY id LIMIT 1`))
+			}
+			if err == nil {
+				pending = &r
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES ('pending_cursor', ?)`, r.ID); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		if checkCandidate {
 			var cursor string
 			_ = tx.QueryRow(`SELECT value FROM meta WHERE key = 'candidate_cursor'`).Scan(&cursor)
@@ -156,6 +174,13 @@ func MaintainCatalog(sel Selection, budget int, checkCandidate bool) (MaintainRe
 			rep.Removed++
 		} else {
 			rep.Skipped++
+		}
+	}
+	if pending != nil && PendingRepairer != nil {
+		if err := PendingRepairer(*pending); err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("pending %s: %v", pending.ID, err))
+		} else {
+			rep.PendingRepaired++
 		}
 	}
 	if candidate != nil {

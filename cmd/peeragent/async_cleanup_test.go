@@ -17,7 +17,8 @@ import (
 // Keep the test worker's identity after production cancellation removes pid.
 // This runs only in the fake CLI executable, before the worker can complete.
 func recordTestWorkerPID() {
-	if len(os.Args) != 5 || os.Args[1] != "--job-run" || os.Args[3] != "--cwd" || jobs.ValidateID(os.Args[2]) != nil {
+	// --job-run ID --cwd DIR [--job-attempt A]
+	if (len(os.Args) != 5 && !(len(os.Args) == 7 && os.Args[5] == "--job-attempt")) || os.Args[1] != "--job-run" || os.Args[3] != "--cwd" || jobs.ValidateID(os.Args[2]) != nil {
 		return
 	}
 	path, err := testWorkerPIDPath(jobs.NewStore(os.Args[4]), os.Args[2])

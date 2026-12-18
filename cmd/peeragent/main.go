@@ -205,8 +205,8 @@ func run(args []string) error {
 	if len(args) > 0 && args[0] == "catalog" {
 		return runCatalogCommand(args[1:])
 	}
-	if len(args) == 3 && args[0] == "--start-resume" {
-		return app.StartResumeWorker(args[1], args[2])
+	if (len(args) == 3 || len(args) == 4) && args[0] == "--start-resume" {
+		return app.StartResumeWorker(args[1], args[2], args[3:]...)
 	}
 	if len(args) > 0 && args[0] == "--resume-unread" {
 		resumed, err := resumeUnreadArgs(context.Background(), args[1:])
@@ -559,6 +559,17 @@ func writeJobControlResult(ctx context.Context, req input.Request, res result.Re
 
 func runAsyncJob(req input.Request) error {
 	store := jobs.NewStore(req.CWD)
+	if req.JobRunAttempt != "" {
+		// Register before running the agent: a child of a failed, abandoned
+		// or superseded attempt exits here without running.
+		if err := store.RegisterWorker(req.JobRunID, req.JobRunAttempt, jobs.SelfIdentity()); err != nil {
+			if errors.Is(err, jobs.ErrAttemptSuperseded) {
+				fmt.Fprintf(os.Stderr, "peeragent: job %s no longer belongs to launch attempt %s; not running\n", req.JobRunID, req.JobRunAttempt)
+				return nil
+			}
+			return err
+		}
+	}
 	job, err := store.Load(req.JobRunID)
 	if err != nil {
 		return err

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
+	"testing"
 )
 
 // Separate per-job files avoid lost updates between simultaneous launches.
@@ -21,8 +23,32 @@ func sha256Hex(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// A test binary never reaches the user's real state root by default: with
+// PEERAGENT_STATE_DIR unset it gets a private temporary root for the whole
+// process, exported so the workers it starts use it too. A test that wants
+// a particular root sets PEERAGENT_STATE_DIR itself
+// (TestTestsNeverReachTheRealStateRoot guards this).
+var (
+	testRootOnce sync.Once
+	testRoot     string
+	testRootErr  error
+)
+
+func isolatedTestRoot() (string, error) {
+	testRootOnce.Do(func() {
+		testRoot, testRootErr = os.MkdirTemp("", "peeragent-test-state-")
+		if testRootErr == nil {
+			testRootErr = os.Setenv("PEERAGENT_STATE_DIR", testRoot)
+		}
+	})
+	return testRoot, testRootErr
+}
+
 func stateRoot() (string, error) {
 	root := os.Getenv("PEERAGENT_STATE_DIR")
+	if root == "" && testing.Testing() {
+		return isolatedTestRoot()
+	}
 	if root == "" {
 		base, err := os.UserCacheDir()
 		if err != nil {

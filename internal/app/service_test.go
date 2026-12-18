@@ -185,7 +185,7 @@ func TestProcessLauncherKillsChildWhenPIDPersistenceFails(t *testing.T) {
 	if gotExecutable != "/bin/peeragent" {
 		t.Fatalf("executable = %q, want /bin/peeragent", gotExecutable)
 	}
-	if want := []string{"--job-run", job.ID, "--cwd", job.CWD}; !reflect.DeepEqual(gotArgs, want) {
+	if want := []string{"--job-run", job.ID, "--cwd", job.CWD, "--job-attempt", job.Attempt}; !reflect.DeepEqual(gotArgs, want) {
 		t.Fatalf("launch args = %#v, want %#v", gotArgs, want)
 	}
 	if startedPID <= 1 || !startedGroup {
@@ -242,7 +242,7 @@ func TestProcessLauncherKillsChildAndRemovesPIDWhenReleaseFails(t *testing.T) {
 	if gotExecutable != "/bin/peeragent" {
 		t.Fatalf("executable = %q, want /bin/peeragent", gotExecutable)
 	}
-	if want := []string{"--job-run", job.ID, "--cwd", job.CWD}; !reflect.DeepEqual(gotArgs, want) {
+	if want := []string{"--job-run", job.ID, "--cwd", job.CWD, "--job-attempt", job.Attempt}; !reflect.DeepEqual(gotArgs, want) {
 		t.Fatalf("launch args = %#v, want %#v", gotArgs, want)
 	}
 	if !releaseCalled || releasePID <= 1 || !groupBeforeCleanup {

@@ -225,6 +225,7 @@ func (s Store) AppendMessageLocked(id, box string, entry Message) error {
 	if err != nil {
 		return err
 	}
+	touch(dir)
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return err

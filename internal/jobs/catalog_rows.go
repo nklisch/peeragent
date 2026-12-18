@@ -338,9 +338,15 @@ func mergeIndexed(prior CatalogRow, found bool, next CatalogRow) CatalogRow {
 	set(&p.Effort, next.Payload.Effort)
 	set(&p.Access, next.Payload.Access)
 	if IsTerminalStatus(out.Status) {
-		p.Summary, p.Failure, p.FailureReason = next.Payload.Summary, next.Payload.Failure, next.Payload.FailureReason
-		p.ExitCode, p.StopReason, p.StopMessage = next.Payload.ExitCode, next.Payload.StopReason, next.Payload.StopMessage
+		// A record-only publication (no result fields) keeps the terminal
+		// details a result publication stored.
+		if next.Payload.Summary != "" || next.Payload.StopReason != "" || next.Payload.Failure != "" {
+			p.Summary, p.Failure, p.FailureReason = next.Payload.Summary, next.Payload.Failure, next.Payload.FailureReason
+			p.ExitCode, p.StopReason, p.StopMessage = next.Payload.ExitCode, next.Payload.StopReason, next.Payload.StopMessage
+		}
 	}
+	// A publication of the observed record clears a pending marker.
+	out.Pending = next.Pending
 	out.applyExpiry()
 	return out
 }

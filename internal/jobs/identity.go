@@ -58,7 +58,11 @@ func (s Store) WorkerGone(job Job) (bool, error) {
 	}
 	pid, err := s.ReadPID(job.ID)
 	if os.IsNotExist(err) {
-		return false, nil
+		// No worker registered: the start is abandoned once its starter is
+		// provably gone. A claimed resume's unstarted job belongs to its
+		// follower (turns.go followClaim), and a record with no starter is
+		// an older start that needs inspection, never an age cutoff.
+		return job.ResumeOf == nil && s.StartOf(job) == StartAbandoned, nil
 	}
 	if err != nil {
 		return false, err

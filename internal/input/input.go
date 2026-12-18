@@ -72,11 +72,13 @@ type Request struct {
 	Resume                 string
 	Async                  bool
 	JobRunID               string
-	StatusJobID            string
-	ResultJobID            string
-	WaitJobID              string
-	CancelJobID            string
-	Help                   bool
+	// JobRunAttempt is the launch attempt the worker registers under.
+	JobRunAttempt string
+	StatusJobID   string
+	ResultJobID   string
+	WaitJobID     string
+	CancelJobID   string
+	Help          bool
 	// Key and Returns ride a launch: the caller's key for this turn, and the
 	// kind of report the turn hands back with finish --report.
 	Key     string
@@ -273,6 +275,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		Resume:                 delegation.Resume,
 		Async:                  parsed.async,
 		JobRunID:               parsed.jobRunID,
+		JobRunAttempt:          parsed.jobRunAttempt,
 		StatusJobID:            parsed.statusJobID,
 		ResultJobID:            parsed.resultJobID,
 		WaitJobID:              parsed.waitJobID,
@@ -403,6 +406,7 @@ type parsedArgs struct {
 	resume                  string
 	async                   bool
 	jobRunID                string
+	jobRunAttempt           string
 	statusJobID             string
 	resultJobID             string
 	waitJobID               string
@@ -423,7 +427,7 @@ func parseArgs(args []string) (parsedArgs, error) {
 			break
 		}
 		switch arg {
-		case "--cwd", "--prompt-file", "--agent", "--profile", "--account", "--effort", "--model", "--resume", "--job-run", "--status", "--result", "--wait", "--wait-any", "--cancel", "--retry-capacity", "--capacity-backoff", "--key", "--returns":
+		case "--cwd", "--prompt-file", "--agent", "--profile", "--account", "--effort", "--model", "--resume", "--job-run", "--job-attempt", "--status", "--result", "--wait", "--wait-any", "--cancel", "--retry-capacity", "--capacity-backoff", "--key", "--returns":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "-") {
 				return parsedArgs{}, fmt.Errorf("%s requires a non-empty value", arg)
 			}
@@ -510,6 +514,9 @@ func parseArgs(args []string) (parsedArgs, error) {
 		case "--job-run":
 			i++
 			parsed.jobRunID = args[i]
+		case "--job-attempt":
+			i++
+			parsed.jobRunAttempt = strings.TrimSpace(args[i])
 		case "--status", "--wait-any":
 			var ids []string
 			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {

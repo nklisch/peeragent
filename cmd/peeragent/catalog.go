@@ -31,6 +31,13 @@ const catalogUsage = `peeragent catalog — the job index's protocol, import and
   peeragent catalog repair JOB [--cwd DIR]
         Under the job's writer lock: clear a dead owner's lock, settle a lost
         worker and republish the job's row.
+  peeragent catalog repair JOB --abandoned-start [--cwd DIR]
+        Settle a running job no worker ever registered for, after inspection:
+        no worker identity, no pid file, no result, and an unrecorded or
+        dead starter.
+  peeragent catalog forget JOB... [--cwd DIR]
+        Remove settled jobs' record folders and every index entry naming
+        them, under their writer locks. Refuses running and parked jobs.
   peeragent catalog prune [--budget N]
         Collect due folders, archives and expired metadata in bulk, and finish
         removals an interruption left.
@@ -45,7 +52,7 @@ func runCatalogCommand(args []string) error {
 	}
 	flags := map[string]string{}
 	var positionals []string
-	bools := map[string]bool{"--preview": true}
+	bools := map[string]bool{"--preview": true, "--abandoned-start": true}
 	for i := 1; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -126,11 +133,59 @@ func runCatalogCommand(args []string) error {
 				return err
 			}
 		}
+		if flags["--abandoned-start"] != "" {
+			if cwd == "" {
+				found, err := jobs.LookupJob(positionals[0])
+				if err != nil {
+					return err
+				}
+				cwd = found
+			}
+			msg, err := app.SettleAbandonedStart(positionals[0], cwd)
+			if err != nil {
+				return err
+			}
+			fmt.Println("peeragent: " + msg)
+			return nil
+		}
 		msg, err := app.RepairJob(positionals[0], cwd)
 		if err != nil {
 			return err
 		}
 		fmt.Println("peeragent: " + msg)
+		return nil
+	case "forget":
+		if len(positionals) == 0 {
+			return errors.New("catalog forget takes job ids")
+		}
+		failed := 0
+		for _, id := range positionals {
+			if err := jobs.ValidateID(id); err != nil {
+				return err
+			}
+			cwd := flags["--cwd"]
+			if cwd == "" {
+				found, err := jobs.LookupJob(id)
+				if err != nil {
+					return err
+				}
+				cwd = found
+			}
+			if cwd == "" {
+				fmt.Fprintf(os.Stderr, "peeragent: %s: not indexed; pass --cwd DIR\n", id)
+				failed++
+				continue
+			}
+			if err := jobs.NewStore(cwd).Forget(id); err != nil {
+				fmt.Fprintf(os.Stderr, "peeragent: %s: %v\n", id, err)
+				failed++
+				continue
+			}
+			fmt.Printf("peeragent: forgot %s\n", id)
+		}
+		if failed > 0 {
+			return exitStatus(3)
+		}
 		return nil
 	case "prune":
 		sel, err := jobs.CurrentSelection()

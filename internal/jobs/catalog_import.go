@@ -188,8 +188,17 @@ func ImportCatalog(root, dest string, seed *Catalog) (ImportReport, error) {
 			}
 			rep.Folders++
 			row := rowFromJob(job, dir)
-			if claim, err := (Store{Root: jobsRoot, local: true}).ReadResumeClaim(id); err == nil && claim != nil && claim.Failed == "" {
+			local := Store{Root: jobsRoot, local: true}
+			if claim, err := local.ReadResumeClaim(id); err == nil && claim != nil && claim.Failed == "" {
 				row.NextID = claim.Job
+			}
+			// Child-written mailbox files are read again here and dated by
+			// this reading; a mailbox mid-write stays unknown (no stats) for
+			// the parent's next publication to resample.
+			if m, err := local.ObserveMailbox(id); err == nil {
+				stats := m.Stats()
+				at := now
+				row.Payload.Messages, row.Payload.MessagesAt = &stats, &at
 			}
 			row.IndexedAt = now
 			if at, ok := compactAt[id]; ok {

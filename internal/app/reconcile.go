@@ -20,7 +20,7 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 	if !gone {
 		return job, nil
 	}
-	err = store.WithJobLock(job.ID, func() error {
+	err = store.WithTerminalLock(job.ID, false, func() error {
 		current, err := store.Load(job.ID)
 		if err != nil {
 			return err
@@ -48,6 +48,12 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 			res.Metadata.ExitCode = 1
 			res.Metadata.StopReason = "worker_interrupted"
 			res.Metadata.StopMessage = "recorded worker exited or belongs to an earlier boot or process"
+			if current.Worker == nil {
+				// The launcher died before any worker registered; a late
+				// child of this attempt is refused (the job is terminal).
+				res.Metadata.StopReason = "launch_abandoned"
+				res.Metadata.StopMessage = "its launcher exited before a worker registered"
+			}
 			if err := enrichJobResult(&res, current); err != nil {
 				return err
 			}

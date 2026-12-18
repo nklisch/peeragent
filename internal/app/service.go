@@ -321,11 +321,11 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	executable, err := s.executable()
 	if err != nil {
 		wrapped := fmt.Errorf("resolve peeragent executable: %w", err)
-		return failedJobResult(delegation, job, wrapped), wrapped
+		return failedJobResult(delegation, job, wrapped), errors.Join(wrapped, settleFailedStart(store, job, wrapped))
 	}
 	if err := start(executable, job); err != nil {
 		wrapped := fmt.Errorf("launch async job: %w", err)
-		return failedJobResult(delegation, job, wrapped), wrapped
+		return failedJobResult(delegation, job, wrapped), errors.Join(wrapped, settleFailedStart(store, job, wrapped))
 	}
 
 	res := runningJobResult(delegation, job)
@@ -485,9 +485,17 @@ func (l ProcessLauncher) start(executable string, job jobs.Job) (*processWorker,
 	}
 	writePID := l.writePID
 	if writePID == nil {
-		writePID = func(store jobs.Store, id string, pid int) error { return store.WritePID(id, pid) }
+		// The parent's PID publication is the same conditional registration
+		// the child makes for itself: only this attempt's worker is accepted.
+		writePID = func(store jobs.Store, id string, pid int) error {
+			return store.RegisterWorker(id, job.Attempt, jobs.IdentifyProcess(pid))
+		}
 	}
-	cmd := command(executable, "--job-run", job.ID, "--cwd", job.CWD)
+	args := []string{"--job-run", job.ID, "--cwd", job.CWD}
+	if job.Attempt != "" {
+		args = append(args, "--job-attempt", job.Attempt)
+	}
+	cmd := command(executable, args...)
 	cmd.Dir = job.CWD
 	cmd.Env = heavy.LaunchEnvironment(cmd.Environ(), job.CWD)
 	logFile, err := os.OpenFile(job.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -512,4 +520,26 @@ func cleanupStartedProcess(cmd *exec.Cmd) {
 	_ = jobs.SignalProcessGroup(cmd.Process.Pid, jobs.KillSignal())
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
+}
+
+// settleFailedStart seals a created job whose start failed with that cause,
+// through the terminal path, unless a real result or an attached worker
+// already won. A claimed resume stays with its follower, which records the
+// failed claim. An error leaves the start discoverable: it settles once this
+// launcher is gone (WorkerGone, StartAbandoned).
+func settleFailedStart(store jobs.Store, job jobs.Job, cause error) error {
+	if job.ResumeOf != nil {
+		return nil
+	}
+	current, err := store.Load(job.ID)
+	if err != nil {
+		return err
+	}
+	if jobs.IsTerminalStatus(current.Status) || store.StartOf(current) == jobs.StartRegistered {
+		return nil
+	}
+	res := result.Result{Status: result.StatusFailed, Summary: "the job's worker could not start: " + cause.Error(),
+		FailureReason: cause.Error(), ChangedFiles: []string{}, Verification: []result.Verification{},
+		Metadata: result.Metadata{JobID: current.ID, CWD: current.CWD, ExitCode: 1, StopReason: "launch_failed", StopMessage: cause.Error()}}
+	return FinishJob(store, current, res)
 }

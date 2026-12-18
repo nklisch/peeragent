@@ -287,6 +287,11 @@ cursor; `peeragent catalog prune` collects a backlog. Scoped listings
 (`internal/app/query.go`) read the catalog in one read transaction, copy the
 rows and release it before probing processes or reading folders, and read
 folders lock-free between revision readings (`observe.go`, `revision.go`).
+Launch attempts, conditional worker registration, start states and the
+terminal-result guard live in `attempt.go`; pending markers and mailbox and
+claim publication in `catalog_observe.go`; explicit removal in `forget.go`.
+A test binary never reaches the user's state root: with
+`PEERAGENT_STATE_DIR` unset it gets a private temporary root (`stateRoot`).
 
 A session's jobs are found through `index/session-jobs/` (or the catalog's
 `session_jobs`), one small folder a

@@ -171,7 +171,7 @@ func (s Store) ObserveMailbox(id string) (Mailbox, error) {
 		m.state.advanceRead()
 	}
 	m.Read = m.state.Read
-	for index := m.Read; index < len(m.Inbox) && index < len(m.state.Entries); index++ {
+	for index := m.Read; index < len(m.Inbox); index++ {
 		entry := m.state.Entries[index]
 		if !entry.Read && entry.Attempt == nil {
 			m.unread = append(m.unread, index)

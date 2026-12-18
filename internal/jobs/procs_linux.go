@@ -20,7 +20,25 @@ func olderWriters(root, assume string) ([]string, error) {
 	if assume != "" {
 		return nil, nil
 	}
-	entries, err := os.ReadDir("/proc")
+	return olderWritersIn("/proc", root)
+}
+
+// stateDirFromEnviron returns PEERAGENT_STATE_DIR from a process's
+// NUL-separated environment and nothing else: the environment can hold
+// tokens, and no other variable is kept, logged or printed. An empty result
+// means the variable is unset.
+func stateDirFromEnviron(env []byte) string {
+	value := ""
+	for _, kv := range bytes.Split(env, []byte{0}) {
+		if v, ok := bytes.CutPrefix(kv, []byte("PEERAGENT_STATE_DIR=")); ok {
+			value = string(v)
+		}
+	}
+	return value
+}
+
+func olderWritersIn(procDir, root string) ([]string, error) {
+	entries, err := os.ReadDir(procDir)
 	if err != nil {
 		return nil, fmt.Errorf("cannot inventory processes (%v); pass --assume-no-older-writers REASON", err)
 	}
@@ -36,7 +54,7 @@ func olderWriters(root, assume string) ([]string, error) {
 		if err != nil || pid == self {
 			continue
 		}
-		proc := filepath.Join("/proc", e.Name())
+		proc := filepath.Join(procDir, e.Name())
 		exe, err := os.Readlink(filepath.Join(proc, "exe"))
 		if err != nil {
 			// Another user's or a kernel process: its cache directory is
@@ -51,15 +69,13 @@ func olderWriters(root, assume string) ([]string, error) {
 			out = append(out, fmt.Sprintf("pid %d %s: environment unreadable", pid, exe))
 			continue
 		}
-		procRoot := defaultRoot
-		for _, kv := range bytes.Split(env, []byte{0}) {
-			if v, ok := bytes.CutPrefix(kv, []byte("PEERAGENT_STATE_DIR=")); ok && len(v) > 0 {
-				procRoot = string(v)
-				if !filepath.IsAbs(procRoot) {
-					if cwd, err := os.Readlink(filepath.Join(proc, "cwd")); err == nil {
-						procRoot = filepath.Join(cwd, procRoot)
-					}
-				}
+		procRoot := stateDirFromEnviron(env)
+		clear(env)
+		if procRoot == "" {
+			procRoot = defaultRoot
+		} else if !filepath.IsAbs(procRoot) {
+			if cwd, err := os.Readlink(filepath.Join(proc, "cwd")); err == nil {
+				procRoot = filepath.Join(cwd, procRoot)
 			}
 		}
 		if filepath.Clean(procRoot) != filepath.Clean(root) {

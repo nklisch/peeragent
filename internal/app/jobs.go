@@ -405,7 +405,7 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 	var sealed *jobs.TurnEnd
 	// The result waits for the lock as long as another process holds it: a
 	// holder slow to let go never turns a finished job into a failed one.
-	err := store.WithJobLockBlocking(job.ID, func() error {
+	err := store.WithTerminalLock(job.ID, true, func() error {
 		current, err := store.Load(job.ID)
 		if errors.Is(err, fs.ErrNotExist) {
 			// Something remade the removed folder, a lock among them: the
@@ -480,6 +480,21 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 // not reach: the per-user index and result archive that --wait, --result and
 // --status read once the folder is gone. Nothing is written under the folder.
 func keepRemovedJobResult(job jobs.Job, res result.Result) error {
+	// No folder to lock: the result guard serializes this with every other
+	// terminal contender and with archive expiry. A terminal result already
+	// archived for the job wins; nothing recreates the folder.
+	return jobs.WithResultLock(job.ID, true, func() error {
+		if data, err := jobs.ReadArchivedResult(job.ID); err == nil && data != nil {
+			var prior result.Result
+			if json.Unmarshal(data, &prior) == nil && prior.Metadata.JobID == job.ID && isTerminalResultStatus(prior.Status) {
+				return nil
+			}
+		}
+		return keepRemovedJobResultLocked(job, res)
+	})
+}
+
+func keepRemovedJobResultLocked(job jobs.Job, res result.Result) error {
 	res.Metadata.ResumeWarning = job.ResumeWarning
 	setResultJobMetadata(&res, job)
 	encoded, err := result.FormatJSON(res)
