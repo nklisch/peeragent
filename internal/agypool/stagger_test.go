@@ -16,9 +16,6 @@ import (
 // A pool refusal's usage_resets_at counts slots, and a resumed session still
 // keeps its own account while it has room, held or not.
 func TestHeldAccountNotChosenBeforeSlot(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	// Two enabled automatic accounts -> spacing is 7/2 days = 84h.
 	// a started at t0 (weekly ends t0+168h) and is spent on its weekly limit.
 	// b is unstarted (weekly fraction 1.0): its slot is t0 + 84h.
@@ -53,9 +50,6 @@ func TestHeldAccountNotChosenBeforeSlot(t *testing.T) {
 // When every running account's weekly limit is empty, usage_resets_at counts
 // the first account's next slot past its week end, not just its week end.
 func TestPoolRefusalCountsSlotPastWeekEnd(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	// Three accounts (spacing 56h):
 	// a ends t0+24h (started t0-144h), b ends t0+96h (started t0-72h),
 	// c ends t0+144h (started t0-24h).
@@ -83,9 +77,6 @@ func TestPoolRefusalCountsSlotPastWeekEnd(t *testing.T) {
 // A pinned --account job takes a held account, and starting its week shifts
 // the slot plan for the other accounts.
 func TestPinnedJobTakesHeldAccountAndShiftsSlot(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	spacing := WeekLength / 2 // 84h
 	st := readAs(State{}, "a", limits(0.8, t0.Add(WeekLength), 0.9, t0.Add(3*time.Hour)), t0)
 	st = readAs(st, "b", limits(1, t0.Add(WeekLength), 1, t0.Add(5*time.Hour)), t0)
@@ -116,9 +107,6 @@ func TestPinnedJobTakesHeldAccountAndShiftsSlot(t *testing.T) {
 // Priming fires once at the slot: not before it, and never twice for one week
 // (even if agy's reading has not dropped below 1.0 yet).
 func TestPrimingFiresOnceAtSlot(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return nil, nil })
 
 	store := poolWith(t) // a, b enabled automatic -> spacing 84h
@@ -177,9 +165,6 @@ func TestPrimingFiresOnceAtSlot(t *testing.T) {
 
 // A passed slot primes at once (control: a future slot does not).
 func TestPassedSlotPrimesAtOnce(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return nil, nil })
 
 	for _, tc := range []struct {
@@ -214,9 +199,6 @@ func TestPassedSlotPrimesAtOnce(t *testing.T) {
 // Five-hour windows are never primed: an account with a running weekly window
 // and an unstarted or expired 5-hour window is not primed.
 func TestFiveHourWindowsAreNeverPrimed(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return nil, nil })
 
 	store := poolWith(t)
@@ -246,9 +228,6 @@ func TestFiveHourWindowsAreNeverPrimed(t *testing.T) {
 
 // Priming never runs while a job is already running on that account and group.
 func TestPrimingSkipsAccountWithRunningJobInSameGroup(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	var mu sync.Mutex
 	running := map[string][]RunningJob{}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) {
@@ -292,9 +271,6 @@ func TestPrimingSkipsAccountWithRunningJobInSameGroup(t *testing.T) {
 // total), shows which retry is next in View, then gives up until the next slot
 // and never loops. Control: a successful retry clears the failure.
 func TestFailedPrimingBacksOffAcrossSlotAndStops(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return nil, nil })
 
 	for _, tc := range []struct {
@@ -422,9 +398,6 @@ func primeStatusOf(view Status, account, group string) *PrimeStatus {
 // Priming records live in prime.json, so an older binary rewriting both
 // state.json and quota.json without prime fields cannot erase them (S3).
 func TestPrimeRecordsSurviveOldBinaryRewritingStateAndQuota(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return nil, nil })
 
 	for _, tc := range []struct {
@@ -483,9 +456,6 @@ func TestPrimeRecordsSurviveOldBinaryRewritingStateAndQuota(t *testing.T) {
 // probing the failed account first detects a started week, and a running job
 // on an unstarted account blocks lockstep priming.
 func TestFailedPrimeDoesNotStartNextAccountInLockstep(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	var mu sync.Mutex
 	running := map[string][]RunningJob{}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) {
@@ -599,9 +569,6 @@ func TestFailedPrimeDoesNotStartNextAccountInLockstep(t *testing.T) {
 // Priming errors are truncated to one short line and never copy verification
 // URLs into prime.json, events.jsonl, or View (N1).
 func TestPrimeErrorSanitization(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return nil, nil })
 
 	url := "https://accounts.google.com/o/oauth2/verify?secret=topsecret123"
@@ -626,9 +593,6 @@ func TestPrimeErrorSanitization(t *testing.T) {
 
 // The plan recomputes immediately when an account is added or disabled.
 func TestPlanRecomputesWhenAccountAddedOrDisabled(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	st := readAs(State{}, "a", limits(0.8, t0.Add(WeekLength), 0.9, t0.Add(3*time.Hour)), t0)
 	st = readAs(st, "b", limits(1, t0.Add(WeekLength), 1, t0.Add(5*time.Hour)), t0)
 

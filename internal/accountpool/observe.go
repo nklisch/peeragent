@@ -37,10 +37,12 @@ const (
 	EventRemoved      = "removed"
 	EventSignInFailed = "sign_in_failed"
 	EventUnknownModel = "unknown_model"
-	EventPrimed       = "primed"
-	EventPrimeFailed  = "prime_failed"
-	EventReset        = "reset"
-	EventThresholds   = "thresholds"
+	// EventUsageUnreadable: the provider's usage report no longer reads.
+	EventUsageUnreadable = "usage_unreadable"
+	EventPrimed          = "primed"
+	EventPrimeFailed     = "prime_failed"
+	EventReset           = "reset"
+	EventThresholds      = "thresholds"
 )
 
 const (

@@ -20,9 +20,6 @@ import (
 // slot, and /api/pool exposes slots, waiting state, next priming, retry info,
 // and failed priming jobs. Uses a throwaway job index (PEERAGENT_STATE_DIR).
 func TestServerPrimerAndPoolViewShowStagger(t *testing.T) {
-	if !agypool.QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
 	store := agypool.Store{Root: t.TempDir()}
 	base := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)

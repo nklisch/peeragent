@@ -2,16 +2,9 @@ package agypool
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,132 +13,152 @@ import (
 	"github.com/nklisch/peeragent/internal/gemini"
 )
 
-const (
-	secretName  = "Pat Secretname"
-	secretEmail = "pat.secret@example.com"
-)
+// fakeUsage is agy's /usage answer in its 1.6 form: Gemini with its weekly
+// limit at geminiWeekly percent and its 5-hour limit at geminiFive,
+// Claude/GPT at 30% weekly and its 5-hour limit spent, and a group that fits
+// neither. Resets print to the minute in UTC.
+func fakeUsage(geminiWeekly, geminiFive int, weekly, five time.Time) string {
+	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 MST") }
+	return fmt.Sprintf(`### Session
+- Context: 0 / 1048576 tokens (0%%)
+- Total tokens: 0
 
-// fakeSummary is a RetrieveUserQuotaSummary answer in agy's shape: Gemini
-// with its weekly limit at geminiWeekly and its 5-hour limit at geminiFive,
-// Claude/GPT with the 5-hour fraction left out (none left), a disabled daily
-// bucket, a group that fits neither, a banked reset, and an account name and
-// email the pool must never keep (the real answer carries none; a fake that
-// does proves they are not decoded).
-func fakeSummary(geminiWeekly, geminiFive float64, weekly, five time.Time) string {
-	w, f := weekly.UTC().Format(time.RFC3339), five.UTC().Format(time.RFC3339)
-	return fmt.Sprintf(`{"response":{"name":%q,"email":%q,"groups":[
- {"displayName":"Gemini Models","description":"Models within this group: Gemini 4 Neon","buckets":[
-  {"bucketId":"gemini-weekly","displayName":"Weekly Limit Remaining","description":"d","window":"weekly","remainingFraction":%v,"resetTime":%q},
-  {"bucketId":"gemini-5h","displayName":"Five Hour Limit Remaining","description":"d","window":"5h","remainingFraction":%v,"resetTime":%q},
-  {"bucketId":"gemini-daily","window":"daily","remainingFraction":0,"disabled":true,"resetTime":%q}]},
- {"displayName":"Claude and GPT models","buckets":[
-  {"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.3,"resetTime":%q},
-  {"bucketId":"3p-5h","window":"5h","resetTime":%q}]},
- {"displayName":"Something New","buckets":[{"bucketId":"x-weekly","window":"weekly","remainingFraction":1}]}],
- "description":"Within each group, models share a weekly limit and a 5-hour limit.",
- "modelAvailabilities":{"m":{"state":"AVAILABLE","explanation":"e"}},
- "bankedResets":[{"resetId":"r1","displayLabel":"1 reset","claimable":true,"remainingCount":1}]}}`,
-		secretName, secretEmail, geminiWeekly, w, geminiFive, f, f, w, f)
+### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: %d%% (resets %s)
+  - Five Hour Limit Remaining: %d%% (resets %s)
+- **Claude and GPT models**
+  - Weekly Limit Remaining: 30%% (resets %s)
+  - Five Hour Limit Remaining: 0%% (resets %s)
+- **Something New**
+  - Weekly Limit Remaining: 100%%
+`, geminiWeekly, at(weekly), geminiFive, at(five), at(weekly), at(five))
 }
 
-// fakeServer is agy's language server: it answers GetUserStatus as agy does,
-// and counts what it is asked.
-func fakeServer(t *testing.T, tls bool, body func() string) (*httptest.Server, *atomic.Int32) {
-	t.Helper()
-	var asked atomic.Int32
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sent, _ := io.ReadAll(r.Body)
-		if r.Method != http.MethodPost || r.URL.Path != summaryPath || string(sent) != summaryBody || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Connect-Protocol-Version") != "1" {
-			http.Error(w, "unexpected", http.StatusBadRequest)
-			return
+// answers is a running agy whose /usage answers text, counting the reads.
+func answers(text string, asked *atomic.Int32) gemini.ReadUsage {
+	return func(context.Context) (gemini.Usage, error) {
+		if asked != nil {
+			asked.Add(1)
 		}
-		asked.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body()))
-	})
-	server := httptest.NewUnstartedServer(handler)
-	if tls {
-		server.StartTLS()
-	} else {
-		server.Start()
+		return gemini.Usage{Text: text, Version: "1.6.1"}, nil
 	}
-	t.Cleanup(server.Close)
-	return server, &asked
 }
 
-func serverPort(t *testing.T, server *httptest.Server) int {
+func fixture(t *testing.T, name string) string {
 	t.Helper()
-	u, err := url.Parse(server.URL)
+	data, err := os.ReadFile(filepath.Join("testdata", "usage", name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	port, _ := strconv.Atoi(u.Port())
-	return port
+	return string(data)
 }
 
-func TestParseQuotaSummaryReadsEachGroupsLimits(t *testing.T) {
-	weekly, five := t0.Add(6*24*time.Hour), t0.Add(3*time.Hour)
-	readings, err := ParseQuotaSummary([]byte(fakeSummary(0.84, 0.42, weekly, five)))
+// The replies agy 1.6 gave on pool accounts read as the pool keeps them.
+func TestParseUsageReadsAgysReplies(t *testing.T) {
+	at := func(text string) time.Time {
+		t.Helper()
+		v, err := time.Parse("2006-01-02 15:04 MST", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.UTC()
+	}
+	both, err := ParseUsage(fixture(t, "both-groups-reading.txt"), time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := readings.Groups[gemini.QuotaGroupGemini].Windows
-	if len(g) != 2 || g[0].Window != "weekly" || g[0].Fraction != 0.84 || !g[0].ResetAt.Equal(weekly) || g[1].Window != "5h" || g[1].Fraction != 0.42 || !g[1].ResetAt.Equal(five) {
-		t.Fatalf("gemini %+v (the disabled daily bucket must be left out)", g)
+	g := both.Groups[gemini.QuotaGroupGemini].Windows
+	if len(g) != 2 || g[0].Window != "weekly" || g[0].Fraction != 0.65 || !g[0].ResetAt.Equal(at("2026-12-26 03:02 UTC")) || g[1].Window != "5h" || g[1].Fraction != 0.63 || !g[1].ResetAt.Equal(at("2026-12-19 18:02 UTC")) {
+		t.Fatalf("gemini %+v", g)
 	}
-	// A bucket with its fraction left out has none left.
-	p := readings.Groups[gemini.QuotaGroupNonGoogle].Windows
-	if len(p) != 2 || p[0].Fraction != 0.3 || p[1].ID != "3p-5h" || p[1].Fraction != 0 {
+	// A full limit names no reset: it has not started.
+	if p := both.Groups[gemini.QuotaGroupNonGoogle].Windows; len(p) != 2 || p[0].Fraction != 1 || !p[0].ResetAt.IsZero() || p[1].Window != "5h" {
 		t.Fatalf("claude/gpt %+v", p)
 	}
-	if len(readings.Unknown) != 1 || readings.Unknown[0] != "Something New" || readings.Banked != 1 {
-		t.Fatalf("unknown %q, banked %d", readings.Unknown, readings.Banked)
-	}
-	if _, err := ParseQuotaSummary([]byte(`{"response":{"groups":[]}}`)); err != errNoQuota {
-		t.Fatalf("an answer without groups: %v", err)
-	}
-	if _, err := ParseQuotaSummary([]byte(`{"response":{"email":"` + secretEmail + `"`)); err == nil || strings.Contains(err.Error(), secretEmail) {
-		t.Fatalf("a broken answer: %v", err)
-	}
-	// An amount instead of a fraction (protobuf's JSON int64 is a string).
-	amount, _ := ParseQuotaSummary([]byte(`{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"daily","remainingAmount":"12"},{"window":"5h","remainingAmount":"0"}]}]}}`))
-	if w := amount.Groups[gemini.QuotaGroupGemini].Windows; len(w) != 2 || w[0].Fraction != 1 || *w[0].Amount != 12 || w[1].Fraction != 0 {
-		t.Fatalf("amounts %+v", w)
-	}
-}
-
-func TestReadQuotaFindsTheProcessPortsAndAsksOverHTTPOrHTTPS(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("ports are read from /proc")
-	}
-	reset := time.Now().Add(time.Hour)
-	plain, plainAsked := fakeServer(t, false, func() string { return fakeSummary(0.5, 0.5, reset, reset) })
-	secure, secureAsked := fakeServer(t, true, func() string { return fakeSummary(0.5, 0.5, reset, reset) })
-
-	ports, err := listeningPorts(os.Getpid())
+	// A disabled limit is left out; a spent group reads 0.
+	spent, err := ParseUsage(fixture(t, "spent-and-disabled.txt"), time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []int{serverPort(t, plain), serverPort(t, secure)} {
-		found := false
-		for _, port := range ports {
-			found = found || port == want
-		}
-		if !found {
-			t.Fatalf("port %d not among %v", want, ports)
+	for _, group := range Groups {
+		if w := spent.Groups[group].Windows; len(w) != 1 || w[0].Window != "weekly" || w[0].Fraction != 0 || w[0].ResetAt.IsZero() {
+			t.Fatalf("%s %+v", group, w)
 		}
 	}
-	for name, port := range map[string]int{"http": serverPort(t, plain), "https": serverPort(t, secure)} {
-		readings, err := readStatus(context.Background(), []int{port})
-		if err != nil || readings.Groups[gemini.QuotaGroupGemini].Windows[0].Fraction != 0.5 {
-			t.Fatalf("%s: %+v %v", name, readings, err)
-		}
+	mixed, err := ParseUsage(fixture(t, "mixed-resets.txt"), time.UTC)
+	if err != nil || len(mixed.Groups[gemini.QuotaGroupGemini].Windows) != 2 || len(mixed.Groups[gemini.QuotaGroupNonGoogle].Windows) != 2 {
+		t.Fatalf("mixed %+v %v", mixed, err)
 	}
-	if plainAsked.Load() != 1 || secureAsked.Load() != 1 {
-		t.Fatalf("asked plain %d, secure %d", plainAsked.Load(), secureAsked.Load())
+	// A reset in agy's local zone reads by its abbreviation in that zone.
+	denver, err := time.LoadLocation("America/Denver")
+	if err != nil {
+		t.Skip("no zone database")
 	}
-	if _, err := ReadQuota(context.Background(), os.Getpid()); err != nil {
+	local, err := ParseUsage(fixture(t, "local-zone-after-turn.txt"), denver)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if w := local.Groups[gemini.QuotaGroupGemini].Windows; len(w) != 2 || w[0].Fraction != 0.64 || !w[0].ResetAt.Equal(at("2026-12-26 03:02 UTC")) {
+		t.Fatalf("local %+v", w)
+	}
+}
+
+// Count buckets, unavailable limits, a group that fits neither, and text
+// that no longer reads.
+func TestParseUsageReadsEveryFormAndRefusesTheRest(t *testing.T) {
+	text := "### Quota\n- **Gemini Models**\n  - Daily Limit Remaining: 12 remaining (resets 2026-12-20 00:00 UTC)\n  - Five Hour Limit Remaining: 0 remaining\n  - Weekly Limit Remaining: Quota info unavailable\n- **Claude and GPT models**\n  - Quota info unavailable\n- **Something New**\n  - Weekly Limit Remaining: 50%\n"
+	r, err := ParseUsage(text, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := r.Groups[gemini.QuotaGroupGemini].Windows; len(w) != 2 || w[0].Fraction != 1 || *w[0].Amount != 12 || w[1].Fraction != 0 || *w[1].Amount != 0 {
+		t.Fatalf("counts %+v", w)
+	}
+	if _, ok := r.Groups[gemini.QuotaGroupNonGoogle]; ok || len(r.Unknown) != 1 || r.Unknown[0] != "Something New" {
+		t.Fatalf("groups %+v unknown %q", r.Groups, r.Unknown)
+	}
+	if _, err := ParseUsage("### Quota\n- **Gemini Models**\n  - Quota info unavailable\n", time.UTC); err != errNoQuota {
+		t.Fatalf("no reading yet: %v", err)
+	}
+	for _, broken := range []string{
+		"Usage is not available in this version",
+		"### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: plenty\n",
+		"### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 50% (resets next Tuesday)\n",
+		"### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 50% (resets 2026-12-20 00:00 XYZT)\n",
+	} {
+		if _, err := ParseUsage(broken, time.UTC); err != errUnreadable {
+			t.Fatalf("%q: %v", broken, err)
+		}
+	}
+}
+
+// An answer that no longer reads is recorded once per agy version, and the
+// read records nothing else.
+func TestAnUnreadableAnswerIsNotedOncePerVersion(t *testing.T) {
+	store := poolWith(t)
+	port := JobPort{Store: store}
+	read := func(version string) gemini.ReadUsage {
+		return func(context.Context) (gemini.Usage, error) {
+			return gemini.Usage{Text: "Usage moved elsewhere", Version: version}, nil
+		}
+	}
+	for _, version := range []string{"1.7.0", "1.7.0", "1.7.1"} {
+		port.WatchQuota(context.Background(), "a", read(version))(true)
+	}
+	events, _ := store.Events()
+	var noted []string
+	for _, event := range events {
+		if event.Kind == EventUsageUnreadable {
+			noted = append(noted, event.Text)
+		}
+	}
+	if len(noted) != 2 || !strings.Contains(noted[0], "1.7.0") || !strings.Contains(noted[1], "1.7.1") {
+		t.Fatalf("noted %q", noted)
+	}
+	_, st, _ := store.Load()
+	if q := st.Accounts["a"].Groups[gemini.QuotaGroupGemini].Quota; q != nil {
+		t.Fatalf("an unreadable answer was kept: %+v", q)
 	}
 }
 
@@ -155,9 +168,6 @@ func dryAt(fraction float64, reset, read time.Time) State {
 }
 
 func TestAnEmptyReadingHoldsUntilItsResetWhileFresh(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	cfg := three()
 	reset := t0.Add(2 * time.Hour)
 	st := dryAt(0, reset, t0)
@@ -183,9 +193,6 @@ func TestAnEmptyReadingHoldsUntilItsResetWhileFresh(t *testing.T) {
 }
 
 func TestTheActiveAccountMovesOnBeforeItRunsDry(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	cfg := three()
 	st := dryAt(quotaLimits.low/2, t0.Add(time.Hour), t0)
 	st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
@@ -210,9 +217,6 @@ func TestTheActiveAccountMovesOnBeforeItRunsDry(t *testing.T) {
 }
 
 func TestQuotaReadsKeepToTheirRates(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	st, ok := claimJobRead(State{}, "a", t0)
 	if !ok {
 		t.Fatal("first job read refused")
@@ -260,19 +264,16 @@ func seam[T any](t *testing.T, at *T, value T) {
 	t.Cleanup(func() { *at = old })
 }
 
-func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("ports are read from /proc")
-	}
+func TestProbingAnIdleAccountReadsItOnce(t *testing.T) {
 	store := poolWith(t)
-	reset := time.Now().Add(2 * time.Hour).Truncate(time.Second)
-	_, asked := fakeServer(t, true, func() string { return fakeSummary(0.5, 0.07, reset.Add(2*24*time.Hour), reset) })
+	reset := time.Now().Add(2 * time.Hour).Truncate(time.Minute)
+	var asked atomic.Int32
+	text := fakeUsage(50, 7, reset.Add(2*24*time.Hour), reset)
 	var probes atomic.Int32
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return map[string][]RunningJob{"b": {{JobID: "j"}}}, nil })
-	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
+	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 		probes.Add(1)
-		// The language server is this process's fake.
-		during(ctx, os.Getpid())
+		during(ctx, answers(text, &asked))
 		return gemini.Outcome{Kind: gemini.KindSuccess}
 	})
 	for i := range 2 {
@@ -315,36 +316,23 @@ func TestProbingAnIdleAccountReadsItOnceAndKeepsNoAccountData(t *testing.T) {
 	if logged != 1 {
 		t.Fatalf("unknown model logged %d times", logged)
 	}
-	view, _ := json.Marshal(View(cfg, st, nil, time.Now()))
-	for _, file := range []string{"state.json", "pool.sqlite", "pool.json"} {
-		data, _ := os.ReadFile(filepath.Join(store.Root, file))
-		view = append(view, data...)
-	}
-	for _, secret := range []string{secretName, secretEmail} {
-		if strings.Contains(string(view), secret) {
-			t.Fatalf("%q reached the pool's files or view", secret)
-		}
-	}
 }
 
 func TestAJobsAgyIsReadAsTheAttemptEnds(t *testing.T) {
 	store := poolWith(t)
 	var reads atomic.Int32
-	seam(t, &readAgyQuota, func(context.Context, int) (Readings, error) {
+	seam(t, &readAgyQuota, func(context.Context, gemini.ReadUsage) (Readings, error) {
 		reads.Add(1)
 		return Readings{Groups: map[string]GroupQuota{gemini.QuotaGroupNonGoogle: fiveHour(0.5, time.Now().Add(time.Hour))}}, nil
 	})
 	port := JobPort{Store: store}
-	port.WatchQuota(context.Background(), "a", 1)(false)
+	port.WatchQuota(context.Background(), "a", nil)(false)
 	if reads.Load() != 0 {
 		t.Fatal("a cancelled attempt was read")
 	}
-	done := port.WatchQuota(context.Background(), "a", 1)
+	done := port.WatchQuota(context.Background(), "a", nil)
 	done(true)
 	done(true)
-	if !QuotaReadable() {
-		return
-	}
 	if reads.Load() != 1 {
 		t.Fatalf("read %d times as the attempt ended", reads.Load())
 	}

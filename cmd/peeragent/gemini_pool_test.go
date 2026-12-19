@@ -81,7 +81,10 @@ func starts(t *testing.T, record string) []start {
 				Prompt []struct{ Text string } `json:"prompt"`
 			}
 			_ = json.Unmarshal(entry.Params, &params)
-			out[len(out)-1].prompt = params.Prompt[0].Text
+			// The pool's usage read sends agy's /usage command too.
+			if params.Prompt[0].Text != gemini.UsageCommand {
+				out[len(out)-1].prompt = params.Prompt[0].Text
+			}
 		case entry.Method == "session/resume" && len(out) > 0:
 			var params struct{ SessionID string }
 			_ = json.Unmarshal(entry.Params, &params)
@@ -152,6 +155,26 @@ func TestAPooledJobMovesOnWhenAnAccountIsSpent(t *testing.T) {
 				t.Fatalf("state %+v %v", st, err)
 			}
 		})
+	}
+}
+
+// A pooled job's agy is asked for its usage as the attempt ends, on a
+// session of its own: the pool keeps the reading, and the job's reply is its
+// own.
+func TestAPooledJobReadsItsAccountsUsage(t *testing.T) {
+	usage := "### Session\n- Context: 9 / 1048576 tokens (0%)\n\n### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 64% (resets 2026-12-26 03:02 UTC)\n  - Five Hour Limit Remaining: disabled\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 100%\n"
+	cwd, _, store := poolEnvironment(t, fakeagy.Script{SessionID: "sess-a", Reply: "Done on a.", Usage: usage}, "a")
+	res := geminiJob(t, cwd, poolTask)
+	if res.Status != result.StatusSuccess || finalMessage(res) != "Done on a." || res.Metadata.AgentSession != "sess-a" {
+		t.Fatalf("status=%s final=%q session=%q", res.Status, finalMessage(res), res.Metadata.AgentSession)
+	}
+	_, st, err := store.Load()
+	q := st.Accounts["a"].Groups[gemini.QuotaGroupGemini].Quota
+	if err != nil || q == nil || q.Source != agypool.QuotaFromJob || len(q.Windows) != 1 || q.Windows[0].Fraction != 0.64 {
+		t.Fatalf("reading %+v %v", q, err)
+	}
+	if o := st.Accounts["a"].Groups[gemini.QuotaGroupNonGoogle].Quota; o == nil || o.Windows[0].Fraction != 1 {
+		t.Fatalf("claude/gpt reading %+v", o)
 	}
 }
 
@@ -308,7 +331,8 @@ func TestAddSignsAnAccountInWithTheCodeTypedAndTestsIt(t *testing.T) {
 		!strings.HasPrefix(filepath.Base(fakeagy.GeminiDir(login.Args)), ".new-") {
 		t.Fatalf("sign-in start %+v", login)
 	}
-	if got := methods(entries); strings.Join(got, ",") != "initialize,session/new" {
+	// The test reads usage with agy's /usage command, which spends nothing.
+	if got := methods(entries); strings.Join(got, ",") != "initialize,session/new,session/prompt" {
 		t.Fatalf("test sent %v", got)
 	}
 	if probe := entries[1]; probe.PID == 0 || probe.SSHConnection != poolSSH || fakeagy.GeminiDir(probe.Args) != fakeagy.GeminiDir(login.Args) {

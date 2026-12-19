@@ -780,9 +780,9 @@ does a resumed session with no pool account in its job history.
   minutes it is stopped and the sign-in fails. A finished sign-in clears the account's sign-in and verification
   flags and runs `test`. An account enters `pool.json` together with its
   state, and `status` reads both from one update.
-- `test NAME` starts agy on the account and opens a session without a prompt,
-  proving the sign-in without spending quota, and reads the account's quota
-  summary from that agy before it stops (as does the test that ends a sign-in
+- `test NAME` starts agy on the account and opens a session with no model
+  prompt, proving the sign-in without spending quota, and reads the account's
+  quota with `/usage` on that session before it stops (as does the test that ends a sign-in
   or an add, and the page's Test button), whatever the probe bound says, and
   stamps it as a probe would. It prints `Tested NAME: signed in and working.`
   with the limits it read ("Gemini: weekly 85%, 5-hour 83%. Claude/GPT:
@@ -799,7 +799,7 @@ does a resumed session with no pool account in its job history.
   knows, agy's latest quota reading (`quota`: `fraction` left, `reset_at`,
   `read_at`, `source` `job` or `probe`, `stale`, `low`), and the jobs running
   on it. `quota_readable` is false, with `quota_note` saying why, on a host
-  that reads no quota (anything but Linux).
+  that reads no quota.
 - `plan [--json] [--compare]` reads `pool.json`, `state.json`, `pool.sqlite` and
   `prime.json` strictly read-only (without opening `pool.lock` or priming
   anything) and prints each quota group's staggered weekly slots and holds
@@ -862,26 +862,26 @@ waiting for sign-in or verification, not cooling, not holding the model's quota
 group, and not yet tried by this job. Every Gemini model shares one quota
 group, every non-Google model (Opus) the other.
 
-The pool reads each account's quota from agy's own local language server
-(`RetrieveUserQuotaSummary` with `{"forceRefresh":true}` on the loopback
-ports of an agy it started; never a Google endpoint, never a credential, and
-never `ClaimBankedQuotaReset`, which spends a banked reset): each quota group's
-limits, a weekly and a 5-hour one, with the share left and when each refills,
-as the desktop app shows them. Groups are matched by agy's display name
-("Gemini Models"; "Claude and GPT models" is the non-Google group); another
-group is logged once and left out, as is a disabled limit. A limit with its
-fraction left out has none left. Only the groups' names and their limits'
-ids, windows, fractions or amounts, disabled flags and resets are decoded.
+The pool reads each account's quota through agy's own `/usage` command in an
+ACP session of an agy it started (never a Google endpoint, never a
+credential, never a model call): each quota group's limits, a weekly and a
+5-hour one, with the whole percent (or count) left and when each refills, to
+the minute. Groups are matched by agy's display name ("Gemini Models";
+"Claude and GPT models" is the non-Google group); another group is logged
+once and left out, as is a disabled limit or one whose information is
+unavailable. An answer that no longer reads is recorded once per agy version
+as a `usage_unreadable` event, and the pool then learns limits from its jobs'
+stops.
 Each reading is kept with when it was read and whether from a job's agy or a
 probe; a reading taken before the newest a group has seen is dropped,
 whatever order they arrive in, and a reading from before a reset never holds
-after it. The banked resets agy reports are shown, never claimed. A job's agy is read at most once a minute per
-account while it runs and as each attempt ends; a cancel never waits on a
+after it. A job's agy is read on a session of its own beside the job's, at
+most once a minute per account while it runs and as each attempt ends; a cancel never waits on a
 read. An idle account is probed, at most once every ten minutes, when the
 page or the T3 feed is polled or before a choice that keeps or moves to it,
 again after a probe changes that choice, for the group the job needs: agy
-starts in the account's folder as for a job, opens a session without a
-prompt, is asked once, and is stopped with its process group. A probe claims
+starts in the account's folder as for a job, opens a session, sends `/usage`
+on it once (no model call), and is stopped with its process group. A probe claims
 its account under `pool.lock` only while the job index shows no job on it
 (an index read slower than five seconds claims nothing), and reserves it for
 a minute from that moment; the probe, its agy's stop included, ends inside

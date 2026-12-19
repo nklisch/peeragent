@@ -28,9 +28,6 @@ func two() Config {
 }
 
 func TestTheAccountWhoseWeekResetsSoonestGoesFirst(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	day := 24 * time.Hour
 	for _, tc := range []struct {
 		name         string
@@ -59,9 +56,6 @@ func TestTheAccountWhoseWeekResetsSoonestGoesFirst(t *testing.T) {
 }
 
 func TestAFiveHourLimitOnlyStepsAroundAnAccount(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	day := 24 * time.Hour
 	fiveReset := t0.Add(5 * time.Minute)
 	for _, tc := range []struct {
@@ -92,9 +86,6 @@ func TestAFiveHourLimitOnlyStepsAroundAnAccount(t *testing.T) {
 }
 
 func TestAnEmptyWeekHoldsUntilItsReset(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	day := 24 * time.Hour
 	for _, tc := range []struct {
 		name   string
@@ -126,9 +117,6 @@ func TestAnEmptyWeekHoldsUntilItsReset(t *testing.T) {
 }
 
 func TestUnknownWeeklyResetsFallBackToPriority(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	day := 24 * time.Hour
 	// Neither read, or both weeks unused (a full week's reset is a week from
 	// now and says nothing): priority decides, a first.
@@ -148,9 +136,6 @@ func TestUnknownWeeklyResetsFallBackToPriority(t *testing.T) {
 }
 
 func TestAWeeklyLimitIsDrainedBeforeTheAccountHandsOn(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	day := 24 * time.Hour
 	for _, tc := range []struct {
 		name         string

@@ -41,10 +41,10 @@ type Options struct {
 	// variables dropped from it.
 	Env        []string
 	EnvRemoved []string
-	// Watch is told agy's process id once it starts, and returns what is
-	// called just before agy is stopped: final is false when the attempt
-	// was cancelled and every moment counts.
-	Watch func(pid int) (done func(final bool))
+	// Watch is given a reader of agy's usage once agy starts, and returns
+	// what is called just before agy is stopped: final is false when the
+	// attempt was cancelled and every moment counts.
+	Watch func(read ReadUsage) (done func(final bool))
 }
 
 // Attempt is one run of `agy acp` on one account.
@@ -162,11 +162,18 @@ func RunAttempt(ctx context.Context, opts Options) (Attempt, Result, error) {
 		attempt := Attempt{BeforeWork: true, LogPath: kept, Outcome: Outcome{Kind: KindFailed, Message: err.Error()}}
 		return attempt, Result{ExitCode: 1, AgentLogPath: kept}, err
 	}
+	usage := newUsageAsker(opts.CWD)
+	conn := connect(proc, func(params json.RawMessage) {
+		if !usage.update(params) {
+			t.update(params)
+		}
+	}, answerRequest)
+	usage.conn = conn
 	var unwatch func(final bool)
 	if opts.Watch != nil {
-		unwatch = opts.Watch(proc.Pid())
+		unwatch = opts.Watch(usage.read)
 	}
-	c := &conversation{ctx: ctx, conn: connect(proc, t.update, answerRequest), opts: opts, turn: t, scopeUnit: proc.ScopeUnit()}
+	c := &conversation{ctx: ctx, conn: conn, opts: opts, turn: t, usage: usage, scopeUnit: proc.ScopeUnit()}
 	evidence, direct, runErr := c.run()
 	if unwatch != nil {
 		unwatch(runErr == nil)
@@ -312,6 +319,7 @@ type conversation struct {
 	conn      *acpConn
 	opts      Options
 	turn      *turn
+	usage     *usageAsker
 	session   string
 	scopeUnit string
 	// stalled says agy stopped answering; it gets no grace to shut down.
@@ -423,6 +431,9 @@ func (c *conversation) run() (turnEvidence, *Outcome, error) {
 	}
 	if outcome := versionRefusal(init.AgentInfo.Version); outcome != nil {
 		return turnEvidence{}, outcome, nil
+	}
+	if c.usage != nil {
+		c.usage.initialized(init.AgentInfo.Version)
 	}
 
 	session, err := c.openSession()
@@ -776,7 +787,8 @@ func (t *turn) started() bool {
 // sessionUpdate is one session/update. Content is an object on a message
 // chunk and an array (text, diffs, terminals) on a tool call.
 type sessionUpdate struct {
-	Update struct {
+	SessionID string `json:"sessionId"`
+	Update    struct {
 		Kind     string          `json:"sessionUpdate"`
 		Content  json.RawMessage `json:"content"`
 		Title    string          `json:"title"`
@@ -790,8 +802,9 @@ func (t *turn) update(params json.RawMessage) {
 		return
 	}
 	t.mu.Lock()
-	if !t.active {
-		// Before the prompt: a loaded session's replayed history.
+	if !t.active || update.SessionID != "" && update.SessionID != t.session {
+		// Before the prompt: a loaded session's replayed history; or
+		// another session on the same agy, the usage read's.
 		t.mu.Unlock()
 		return
 	}

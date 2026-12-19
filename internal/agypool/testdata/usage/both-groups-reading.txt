@@ -1,0 +1,11 @@
+### Session
+- Context: 0 / 1048576 tokens (0%)
+- Total tokens: 0
+
+### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: 65% (resets 2026-12-26 03:02 UTC)
+  - Five Hour Limit Remaining: 63% (resets 2026-12-19 18:02 UTC)
+- **Claude and GPT models**
+  - Weekly Limit Remaining: 100%
+  - Five Hour Limit Remaining: 100%

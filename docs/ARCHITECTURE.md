@@ -429,25 +429,29 @@ whose prompt opens with what to check before repeating anything (the revision
 the work began at, steps outside the tree, the job's messages, the earlier
 conversation's last words). A resumed session whose first task is not on disk
 is never continued blind: it waits for its own account. The pool learns about
-quota from its own jobs' stops and from agy itself. Every `agy acp` runs agy's
-language server in the same process, on two loopback ports (one plain HTTP,
-one HTTPS with a certificate it made itself); on Linux the pool finds them
-from the process's socket inodes in `/proc/PID/fd` and the listening sockets
-in `/proc/PID/net/tcp{,6}` bound to 127.0.0.1, the one address it dials,
-and asks `RetrieveUserQuotaSummary` (with `forceRefresh`, or agy answers
-from hours before) on each both ways, the whole read bounded at once. The
-answer gives each quota group's weekly and 5-hour limits with the share left
-and their resets, the same summary the desktop app shows; the pool decodes
-only those fields, maps groups by display name, logs once a group that fits
-neither, and never calls `ClaimBankedQuotaReset`.
+quota from its own jobs' stops and from agy itself, through agy's supported
+interface: the `/usage` slash command sent as a prompt's only text in an ACP
+session (`internal/gemini/usage.go`). It answers in well under a second with
+one Markdown message and makes no model call: each quota group's weekly and
+5-hour limits as a whole percent left (or a count left) with the reset to the
+minute in agy's zone. `agypool.ParseUsage` reads only those lines, maps groups
+by display name, logs once a group that fits neither, and leaves out a
+disabled or unavailable limit; text that no longer reads is recorded once per
+agy version (`usage_unreadable`) and the pool falls back to learning limits
+from its jobs' stops. A refusal for a while keeps the usage-wait handling.
+An ACP session runs one prompt at a time, and a command sent to a job's
+session waits for its turn to end, so a job's usage is read on a second
+session the runner opens on the same agy at the first read and keeps; its
+updates are routed by session id, so the read's text never enters the job's
+reply. A probe reads on its own session, where no turn runs.
 A running job's agy is asked through the runner's watch hook at most once a
 minute per account and again as each attempt ends; ending the watch abandons
 a read in flight, so a cancel reaches agy's group at once. Readings are
 ordered by when they were taken, and an older one never replaces a newer. An
 idle account is read,
 when the page is open or a choice turns on it, by a short-lived agy started in
-its folder the way a job starts one, which opens a session without a prompt,
-is asked once and is stopped with its process group, at most once every ten
+its folder the way a job starts one, which opens a session, sends `/usage` on
+it once and is stopped with its process group, at most once every ten
 minutes. Its claim is one decision under `pool.lock` with the job index, and
 reserves the account from the moment it is made; the probe and its agy's stop
 end inside the reservation by construction. A job whose choice falls there

@@ -584,26 +584,16 @@ func TestRefreshAntigravityHandler(t *testing.T) {
 	gateFile := filepath.Join(dir, "agy-gate")
 	startedFile := filepath.Join(dir, "agy-started")
 	failFile := filepath.Join(dir, "agy-fail")
-	summary := fmt.Sprintf(`{"response":{"groups":[
-		{"displayName":"Gemini 4","buckets":[
-			{"bucketId":"gw","window":"weekly","remainingFraction":0.85,"resetTime":%q},
-			{"bucketId":"g5","window":"5h","remainingFraction":0.72,"resetTime":%q}
-		]},
-		{"displayName":"Claude Opus","buckets":[
-			{"bucketId":"cw","window":"weekly","remainingFraction":0.60,"resetTime":%q},
-			{"bucketId":"c5","window":"5h","remainingFraction":0.50,"resetTime":%q}
-		]}
-	]}}`,
-		now.Add(5*24*time.Hour).Format(time.RFC3339),
-		now.Add(4*time.Hour).Format(time.RFC3339),
-		now.Add(6*24*time.Hour).Format(time.RFC3339),
-		now.Add(3*time.Hour).Format(time.RFC3339),
-	)
+	at := func(d time.Duration) string { return now.Add(d).Format("2006-01-02 15:04 MST") }
+	usage := fmt.Sprintf("### Session\n- Context: 0 / 1048576 tokens (0%%)\n\n### Quota\n"+
+		"- **Gemini Models**\n  - Weekly Limit Remaining: 85%% (resets %s)\n  - Five Hour Limit Remaining: 72%% (resets %s)\n"+
+		"- **Claude and GPT models**\n  - Weekly Limit Remaining: 60%% (resets %s)\n  - Five Hour Limit Remaining: 50%% (resets %s)\n",
+		at(5*24*time.Hour), at(4*time.Hour), at(6*24*time.Hour), at(3*time.Hour))
 	p := newPage(t, fakeagy.Script{
-		QuotaSummary:     summary,
-		QuotaGateFile:    gateFile,
-		QuotaStartedFile: startedFile,
-		QuotaFailFile:    failFile,
+		Usage:            usage,
+		UsageGateFile:    gateFile,
+		UsageStartedFile: startedFile,
+		UsageFailFile:    failFile,
 	}, "a", "lapsed", "cooling", "busy")
 	// Wire real idle prober for Findings 8, 16, and 18.
 	p.server.probes = newProber(p.store.ProbeQuota)
@@ -648,7 +638,8 @@ func TestRefreshAntigravityHandler(t *testing.T) {
 		return
 	}
 
-	// Refreshes right after a reading, updates both groups, and sends no prompt.
+	// Refreshes right after a reading, updates both groups, and sends no
+	// prompt but agy's /usage command.
 	out := p.post("/api/accounts/a/refresh", "{}")
 	if decodeField(t, out, "message") != "Usage refreshed" {
 		t.Fatalf("refresh a: %s", out)
@@ -660,8 +651,8 @@ func TestRefreshAntigravityHandler(t *testing.T) {
 		t.Fatalf("expected refreshed readings, got gemini=%+v non-google=%+v", gq, nq)
 	}
 	for _, entry := range fakeagy.Read(t, p.record) {
-		if entry.Method == "session/prompt" {
-			t.Fatal("refresh sent a prompt that spends quota")
+		if entry.Method == "session/prompt" && !strings.Contains(string(entry.Params), `"text":"/usage"`) {
+			t.Fatalf("refresh sent a prompt that spends quota: %s", entry.Params)
 		}
 	}
 
@@ -872,16 +863,10 @@ func TestRefreshAntigravityHandler(t *testing.T) {
 // existing older reading on the omitted group, and names both updated and
 // unavailable groups.
 func TestRefreshAntigravityPartialReply(t *testing.T) {
-	if !agypool.QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	now := time.Now().UTC()
-	geminiOnly := fmt.Sprintf(`{"response":{"groups":[
-		{"displayName":"Gemini 4","buckets":[
-			{"bucketId":"gw","window":"weekly","remainingFraction":0.91,"resetTime":%q}
-		]}
-	]}}`, now.Add(5*24*time.Hour).Format(time.RFC3339))
-	p := newPage(t, fakeagy.Script{QuotaSummary: geminiOnly}, "a")
+	geminiOnly := fmt.Sprintf("### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 91%% (resets %s)\n- **Claude and GPT models**\n  - Quota info unavailable\n",
+		now.Add(5*24*time.Hour).Format("2006-01-02 15:04 MST"))
+	p := newPage(t, fakeagy.Script{Usage: geminiOnly}, "a")
 	oldAt := now.Add(-5 * time.Minute)
 	if err := p.store.Update(now, func(_ *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
 		*st = agypool.ApplyQuota(*st, "a", agypool.Readings{
@@ -915,9 +900,6 @@ func TestRefreshAntigravityPartialReply(t *testing.T) {
 // Finding 15: Missing agy executable surfaces a specific safe startup error
 // through the HTTP handler instead of "agy opened no session".
 func TestRefreshAntigravityMissingCLI(t *testing.T) {
-	if !agypool.QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	p := newPage(t, fakeagy.Script{}, "a")
 	t.Setenv("PATH", t.TempDir())
 	code, body := p.do("POST", "/api/accounts/a/refresh", "{}", true)

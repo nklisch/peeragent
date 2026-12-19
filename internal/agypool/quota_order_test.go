@@ -17,9 +17,6 @@ func reading(fraction float64, reset, at time.Time) Readings {
 // Ending a watch abandons a read in flight: a cancel reaches agy's group at
 // once, however long agy's language server takes to answer.
 func TestEndingAWatchNeverWaitsOnARead(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &quotaLimits.jobEvery, 5*time.Millisecond)
 	store := poolWith(t)
 	started, release := make(chan struct{}, 8), make(chan struct{})
@@ -28,7 +25,7 @@ func TestEndingAWatchNeverWaitsOnARead(t *testing.T) {
 	var block atomic.Bool
 	var reads atomic.Int32
 	block.Store(true)
-	seam(t, &readAgyQuota, func(context.Context, int) (Readings, error) {
+	seam(t, &readAgyQuota, func(context.Context, gemini.ReadUsage) (Readings, error) {
 		if block.Load() {
 			started <- struct{}{}
 			<-release // an unresponsive server that ignores its context
@@ -48,7 +45,7 @@ func TestEndingAWatchNeverWaitsOnARead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			done := JobPort{Store: store}.WatchQuota(ctx, "a", 1)
+			done := JobPort{Store: store}.WatchQuota(ctx, "a", nil)
 			<-started // a read is in flight
 			returned := make(chan struct{})
 			go func() { done(tc.final); close(returned) }()
@@ -65,7 +62,7 @@ func TestEndingAWatchNeverWaitsOnARead(t *testing.T) {
 	}
 	// Control: an attempt that ends normally gets its final read.
 	block.Store(false)
-	JobPort{Store: store}.WatchQuota(context.Background(), "a", 1)(true)
+	JobPort{Store: store}.WatchQuota(context.Background(), "a", nil)(true)
 	if reads.Load() < 1 {
 		t.Fatalf("final reads %d", reads.Load())
 	}
@@ -74,9 +71,6 @@ func TestEndingAWatchNeverWaitsOnARead(t *testing.T) {
 // A job choosing an account a probe is reading waits for the probe to end,
 // and a probe never claims an account a job runs on.
 func TestAProbeAndAJobNeverShareAnAccount(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	store := poolWith(t)
 	if err := store.Update(time.Now(), func(cfg *Config, _ *State) ([]Event, error) {
 		cfg.Accounts = cfg.Accounts[:1] // only a
@@ -92,7 +86,7 @@ func TestAProbeAndAJobNeverShareAnAccount(t *testing.T) {
 		return running, nil
 	})
 	inProbe, release := make(chan struct{}), make(chan struct{})
-	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
+	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 		close(inProbe)
 		<-release
 		return gemini.Outcome{Kind: gemini.KindFailed}
@@ -198,9 +192,6 @@ func TestAnOlderReadingNeverReplacesANewerOne(t *testing.T) {
 // A probe that changes the choice is followed by a probe of the account the
 // choice moves to; a probe that leaves it keeps the move to itself.
 func TestAChoiceProbesTheAccountItMovesTo(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	for _, tc := range []struct {
 		name   string
 		aLeft  float64
@@ -238,9 +229,6 @@ func TestAChoiceProbesTheAccountItMovesTo(t *testing.T) {
 // Freshness is the asked group's: a fresh Gemini reading does not stand in
 // for a missing Opus one.
 func TestAProbeIsDueForTheGroupWithoutAReading(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	st := dryAt(0.5, t0.Add(time.Hour), t0)
 	now := t0.Add(time.Minute)
 	if !probeDue(st, "a", []string{gemini.QuotaGroupNonGoogle}, now) {
@@ -253,9 +241,6 @@ func TestAProbeIsDueForTheGroupWithoutAReading(t *testing.T) {
 
 // Resumes and new jobs both respect the configured usage limit.
 func TestAResumeKeepsItsAccountWhileItHasRoom(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	st := dryAt(0.07, t0.Add(time.Hour), t0)
 	st.Active = map[string]string{gemini.QuotaGroupGemini: "a"}
 	now := t0.Add(time.Minute)

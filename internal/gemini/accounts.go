@@ -73,7 +73,7 @@ type Accounts interface {
 // QuotaWatcher is a pool that reads an account's quota from the agy an
 // attempt runs on, while it runs and as it ends.
 type QuotaWatcher interface {
-	WatchQuota(ctx context.Context, account string, pid int) (done func(final bool))
+	WatchQuota(ctx context.Context, account string, read ReadUsage) (done func(final bool))
 }
 
 // PoolOptions are what a pooled job adds to its Options.
@@ -208,7 +208,7 @@ func (r *pooledRun) attempt(ctx context.Context, pool Accounts, account Account)
 	opts.Env = append(slices.Clone(r.opts.Env), AccountEnv...)
 	opts.EnvRemoved = AccountEnvRemoved
 	if watcher, ok := pool.(QuotaWatcher); ok {
-		opts.Watch = func(pid int) func(bool) { return watcher.WatchQuota(ctx, account.Name, pid) }
+		opts.Watch = func(read ReadUsage) func(bool) { return watcher.WatchQuota(ctx, account.Name, read) }
 	}
 	opts.Prompt, opts.Resume = r.prompt, ""
 	if r.resume != "" {

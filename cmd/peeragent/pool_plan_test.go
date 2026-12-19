@@ -13,9 +13,6 @@ import (
 )
 
 func TestPoolStatusAndPlanOutput(t *testing.T) {
-	if !agypool.QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	store := agypool.Store{Root: t.TempDir()}
 	now := time.Now().UTC().Truncate(time.Minute)
 	if err := store.Update(now, func(cfg *agypool.Config, st *agypool.State) ([]agypool.Event, error) {

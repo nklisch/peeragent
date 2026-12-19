@@ -50,7 +50,7 @@ agy plugin install https://github.com/nklisch/peeragent/tree/main/plugin
 Pi:
 
 ```sh
-pi install git:github.com/nklisch/peeragent@v0.33.0
+pi install git:github.com/nklisch/peeragent@v0.34.0
 ```
 
 The Pi package loads the `peer` skill from `plugin/skills`, so its wrapper
@@ -351,8 +351,12 @@ before its slot waits out of unpinned choices until its slot arrives, and
 `peeragent agy-pool serve` starts each week at its slot with one tiny pinned
 priming job for that group (five-hour windows are never primed, and use is not
 paced). The pool reads each account's weekly and 5-hour
-limits from agy itself (the quota summary of an agy it started, on loopback; on
-Linux). Each pool stores current readings, history and the last 500 events
+limits from agy itself, through agy's own `/usage` command in an ACP session of
+an agy it started: a short-lived agy for an idle account, the page's Refresh or
+`agy-pool test`, and a session of its own on a running job's agy, at most once
+a minute and as each attempt ends. The command makes no model call. When agy's
+answer no longer reads, the pool records that once per agy version and learns
+limits from its jobs' quota stops until peeragent reads it again. Each pool stores current readings, history and the last 500 events
 in `pool.sqlite` beside the editable `pool.json`. The first load imports
 the previous quota and event files and leaves them as recovery copies.
 New readings keep seven days of full detail and the latest reading per
@@ -1050,23 +1054,23 @@ published as downloadable archives for manual install.
 Build release archives locally:
 
 ```sh
-make release VERSION=0.33.0
+make release VERSION=0.34.0
 ```
 
 That writes:
 
 ```text
-dist/release/peeragent_0.33.0_linux_amd64.tar.gz
-dist/release/peeragent_0.33.0_linux_arm64.tar.gz
-dist/release/peeragent_0.33.0_darwin_amd64.tar.gz
-dist/release/peeragent_0.33.0_darwin_arm64.tar.gz
+dist/release/peeragent_0.34.0_linux_amd64.tar.gz
+dist/release/peeragent_0.34.0_linux_arm64.tar.gz
+dist/release/peeragent_0.34.0_darwin_amd64.tar.gz
+dist/release/peeragent_0.34.0_darwin_arm64.tar.gz
 dist/release/checksums.txt
 ```
 
 Publish a GitHub release from a machine with `gh` authenticated:
 
 ```sh
-make publish-release VERSION=0.33.0
+make publish-release VERSION=0.34.0
 ```
 
 The GitHub Actions workflow in `.github/workflows/release.yml` also publishes

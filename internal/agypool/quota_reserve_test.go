@@ -25,9 +25,6 @@ func onlyA(t *testing.T) Store {
 // A probe's agy is stopped inside its reservation however long the claim's
 // index read took, so a job never takes the account while it is alive.
 func TestAProbeEndsInsideItsReservation(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &quotaLimits.probing, 1500*time.Millisecond)
 	seam(t, &quotaLimits.stop, 300*time.Millisecond)
 	for _, tc := range []struct {
@@ -47,7 +44,7 @@ func TestAProbeEndsInsideItsReservation(t *testing.T) {
 			var mu sync.Mutex
 			var stopped time.Time
 			started := make(chan struct{})
-			seam(t, &probeAgy, func(ctx context.Context, _ string, _ func(context.Context, int)) gemini.Outcome {
+			seam(t, &probeAgy, func(ctx context.Context, _ string, _ func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 				close(started)
 				if tc.hangs {
 					<-ctx.Done()
@@ -79,11 +76,8 @@ func TestAProbeEndsInsideItsReservation(t *testing.T) {
 
 // An index read slower than its bound claims nothing.
 func TestASlowIndexReadClaimsNoProbe(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &quotaLimits.scan, 100*time.Millisecond)
-	seam(t, &probeAgy, func(context.Context, string, func(context.Context, int)) gemini.Outcome {
+	seam(t, &probeAgy, func(context.Context, string, func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 		return gemini.Outcome{Kind: gemini.KindFailed}
 	})
 	for _, tc := range []struct {
@@ -111,9 +105,6 @@ func TestASlowIndexReadClaimsNoProbe(t *testing.T) {
 // A reading taken before a window reset never holds after it, once the
 // reading that window held is gone.
 func TestAReadingFromBeforeAResetNeverHoldsAfterIt(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	firstReset := t0.Add(time.Hour)
 	st := ApplyQuota(State{}, "a", reading(0.6, firstReset, t0.Add(10*time.Minute)), QuotaFromJob, t0.Add(10*time.Minute))
 	afterReset := firstReset.Add(time.Minute)
@@ -143,9 +134,6 @@ func TestAReadingFromBeforeAResetNeverHoldsAfterIt(t *testing.T) {
 // now turns on: the probe found the active account empty, so the account the
 // group moves to is read before the job takes it.
 func TestAfterWaitingOnAProbeTheChoiceProbesAgain(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	for _, tc := range []struct {
 		name   string
 		aLeft  float64

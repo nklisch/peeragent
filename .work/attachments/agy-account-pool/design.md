@@ -26,10 +26,10 @@ evidence.
   T3's user-hosted quota source, with no change to T3.
 - A desktop notification says when a model's every account is spent and when an account needs
   signing in again.
-- No call is made to Google's internal APIs by peeragent. What the pool knows about quota it learns
-  from its own jobs' stops and from agy itself: the language server inside every agy the pool starts
-  answers `RetrieveUserQuotaSummary` on loopback with each quota group's weekly and 5-hour limits
-  ("Reading quota from agy", below).
+- No call is made to Google's APIs by peeragent, nor to agy's internal endpoints. What the pool
+  knows about quota it learns from its own jobs' stops and from agy itself, through agy's supported
+  interface: the `/usage` command in an ACP session of an agy the pool started answers with each
+  quota group's weekly and 5-hour limits ("Reading quota from agy", below).
 
 ## Where each part lives
 
@@ -149,28 +149,42 @@ so two jobs starting together see each other.
 
 ## Reading quota from agy
 
-Every `agy acp` runs agy's language server in its own process on two loopback ports, one plain HTTP
-and one HTTPS with a certificate it made itself. `POST
-/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary` (`Content-Type:
-application/json`, `Connect-Protocol-Version: 1`, body `{"forceRefresh":true}`; without the refresh
-agy answers from hours before) answers with no token: `response.groups[]`, each with a
-`displayName` ("Gemini Models", "Claude and GPT models") and `buckets[]` (`bucketId` such as
-`gemini-weekly` or `3p-5h`, `window` `weekly`, `5h` or `daily`, `remainingFraction` or
-`remainingAmount`, `disabled`, `resetTime`), and `bankedResets[]`. It is the summary the desktop app
-shows. agy fetches it as its own client; the pool asks only the local agy and decodes only those
-fields. `GetUserStatus`'s per-model `quotaInfo` is not read: it showed every Claude model full while
-the summary showed the Claude/GPT 5-hour limit empty and the week at 0.30.
-`ClaimBankedQuotaReset` is never called (it spends a banked reset); banked resets are shown on the
-page, to claim in the desktop app.
+agy's ACP server offers a `usage` command (in its `available_commands_update` after
+`session/new`). A `session/prompt` whose only text is `/usage` ends with `stopReason: "end_turn"`
+in well under a second, makes no model call, and streams one `agent_message_chunk` of Markdown:
 
-- **Ports:** on Linux, the process's socket inodes (`/proc/PID/fd`) matched against the sockets
-  listening on 127.0.0.1 (the one address dialled) in `/proc/PID/net/tcp` and `tcp6`; each port is
-  asked over HTTP, then HTTPS, the whole read bounded at once.
-  Other platforms read no quota and say so on the page; the pool works from stops alone there.
+```
+### Session
+- Context: 0 / 1048576 tokens (0%)
+- Total tokens: 0
+
+### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: 65% (resets 2026-12-26 03:02 UTC)
+  - Five Hour Limit Remaining: 63% (resets 2026-12-19 18:02 UTC)
+- **Claude and GPT models**
+  - Weekly Limit Remaining: 100%
+  - Five Hour Limit Remaining: disabled
+```
+
+The percent is whole and the reset is printed to the minute in agy's zone (UTC above, under
+`TZ=UTC`; otherwise the local abbreviation, which the pool reads in its own zone, the one agy
+inherits). A full limit names no reset; a limit may read `disabled`, `<N> remaining` for a count,
+or that its information is unavailable. `agy usage --json` reads only the default sign-in and
+refuses `--gemini-dir`, so it cannot read a pool account. The pool asks only the local agy and
+reads only the Quota section (`agypool.ParseUsage`, fixtures in `internal/agypool/testdata/usage`).
+The reply names no banked resets; none are shown. Text that no longer reads is a
+`usage_unreadable` event once per agy version, and the pool then works from its jobs' stops alone,
+as if the host read no quota.
+
+- **Sessions:** an ACP session runs one prompt at a time; `/usage` sent to a job's session while
+  its turn runs waits for the turn to end. A second session on the same agy answers at once while
+  the job's turn goes on, so a job's reads go to a session of their own, opened at the first read
+  and kept for the agy's life, its updates routed by session id away from the job's reply. A probe
+  reads on its own session, where no turn runs.
 - **Groups:** a display name naming Gemini is the Gemini group; Claude or GPT the non-Google group;
-  anything else is logged once as an event and left out. A disabled bucket is left out. protobuf's
-  JSON leaves a zero out, so a bucket with no fraction or amount has none left; an amount counts as
-  room while above 0.
+  anything else is logged once as an event and left out. A disabled or unavailable limit is left
+  out; a count counts as room while above 0.
 - **When:** a running job's agy through the runner's watch hook, at most once a minute per account
   across every job, and once more as each attempt ends (not when it was cancelled); ending the watch
   abandons a read in flight, never waits on it. An idle account is probed when the page or the T3
@@ -180,8 +194,7 @@ page, to claim in the desktop app.
   from that moment; the probe and its agy's stop end inside the reservation. A job whose choice
   falls on it waits until the probe ends and probes again before it chooses, so a probe's agy and a
   job's never share an account. The probe: agy starts in the account's folder as for a job (`SSH_CONNECTION` set, the credential
-  variables dropped), opens a session without a prompt (the language server starts with the first
-  session), is asked once, and is stopped by its own pid with its process group; at most once every
+  variables dropped), opens a session, sends `/usage` on it (no model call), and is stopped by its own pid with its process group; at most once every
   ten minutes per account. All three bounds are starting values.
 - **What it changes:** a reading counts for ten minutes. While it counts, a group whose weekly or
   5-hour limit is empty holds the account until that limit refills (the later when both are), as a

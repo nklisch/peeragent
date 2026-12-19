@@ -1,16 +1,9 @@
 package agypool
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,47 +12,12 @@ import (
 	"github.com/nklisch/peeragent/internal/gemini"
 )
 
-// summaryPath is agy's language server's quota-summary call (Connect, JSON):
-// the weekly and 5-hour limits per group the desktop app shows. Its body asks
-// agy to refresh the summary first; without that agy can answer from hours
-// before.
-const (
-	summaryPath = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
-	summaryBody = `{"forceRefresh":true}`
-)
+// QuotaReadable says this host can read quota from agy: everywhere, since
+// the read is agy's own /usage command over ACP.
+func QuotaReadable() bool { return true }
 
-// statusBodyLimit bounds the answer read: it is a few kilobytes.
-const statusBodyLimit = 4 << 20
-
-// QuotaReadable says this host can read quota from agy: Linux, where agy's
-// ports are found in /proc. Elsewhere the pool learns quota only from its
-// jobs' stops.
-func QuotaReadable() bool { return runtime.GOOS == "linux" }
-
-// ReadQuota asks the agy the pool started as process pid for its quota. agy's
-// language server listens on two loopback ports, one plain HTTP and one HTTPS
-// with a certificate it made itself; each is tried both ways. The call names
-// no credential, and nothing but the quota fields is decoded from the answer.
-// The whole read, every port and scheme, is bounded by ask; the readings are
-// stamped with when it began.
-func ReadQuota(ctx context.Context, pid int) (Readings, error) {
-	began := time.Now().UTC()
-	ctx, cancel := context.WithTimeout(ctx, quotaLimits.ask)
-	defer cancel()
-	ports, err := listeningPorts(pid)
-	if err != nil {
-		return Readings{}, err
-	}
-	if len(ports) == 0 {
-		return Readings{}, errors.New("agy is not listening on any loopback port yet")
-	}
-	readings, err := readStatus(ctx, ports)
-	readings.At = began
-	return readings, err
-}
-
-// quotaRateLimitError preserves an explicit HTTP 429 from agy's quota endpoint
-// so neither the port/scheme loop nor the startup retry loop sends more requests.
+// quotaRateLimitError keeps a wait agy asked for on a usage read, so the
+// startup retry loop sends no more reads.
 type quotaRateLimitError struct {
 	delay time.Duration
 }
@@ -68,86 +26,47 @@ func (e *quotaRateLimitError) Error() string {
 	return "Antigravity asked to wait before reading usage again"
 }
 
-// readStatus asks each port, over HTTP and then HTTPS, until one answers with
-// quota.
-func readStatus(ctx context.Context, ports []int) (Readings, error) {
-	last := errors.New("no port answered")
-	for _, port := range ports {
-		for _, scheme := range []string{"http", "https"} {
-			readings, err := askStatus(ctx, scheme, port)
-			if err == nil {
-				return readings, nil
-			}
-			var rateErr *quotaRateLimitError
-			if errors.Is(err, errNoQuota) || errors.As(err, &rateErr) || ctx.Err() != nil {
-				return readings, err
-			}
-			last = err
-		}
+// ReadQuota asks a running agy for its /usage report and reads the quota
+// from it. The readings are stamped with when the read began.
+func ReadQuota(ctx context.Context, read gemini.ReadUsage) (Readings, error) {
+	if read == nil {
+		return Readings{}, errors.New("no agy to read usage from")
 	}
-	return Readings{}, last
-}
-
-// loopbackClient talks only to 127.0.0.1, takes no proxy from the
-// environment, and accepts the certificate agy's language server made for
-// itself: it is the pool's own child on this machine.
-var loopbackClient = &http.Client{
-	Transport: &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if err != nil || host != "127.0.0.1" {
-				return nil, fmt.Errorf("refusing to dial %s: agy's language server is on 127.0.0.1", addr)
-			}
-			return (&net.Dialer{}).DialContext(ctx, network, addr)
-		},
-		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // loopback to agy's self-signed server
-		DisableKeepAlives: true,
-	},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
-func askStatus(ctx context.Context, scheme string, port int) (Readings, error) {
+	began := time.Now().UTC()
 	ctx, cancel := context.WithTimeout(ctx, quotaLimits.ask)
 	defer cancel()
-	url := scheme + "://127.0.0.1:" + strconv.Itoa(port) + summaryPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte(summaryBody)))
+	usage, err := read(ctx)
+	var wait *gemini.UsageWaitError
+	if errors.As(err, &wait) {
+		return Readings{}, &quotaRateLimitError{delay: wait.Delay}
+	}
 	if err != nil {
 		return Readings{}, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-	resp, err := loopbackClient.Do(req)
-	if err != nil {
-		return Readings{}, fmt.Errorf("%s port %d: no answer", scheme, port)
+	readings, err := ParseUsage(usage.Text, time.Local)
+	readings.At = began
+	if errors.Is(err, errUnreadable) {
+		return readings, &unreadableError{version: usage.Version}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		delay := accountpool.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now().UTC())
-		if delay <= 0 {
-			delay = accountpool.ParseWaitDelay(string(body))
-		}
-		return Readings{}, &quotaRateLimitError{delay: delay}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return Readings{}, fmt.Errorf("%s port %d: answered %d", scheme, port, resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, statusBodyLimit))
-	if err != nil {
-		return Readings{}, fmt.Errorf("%s port %d: %w", scheme, port, err)
-	}
-	return ParseQuotaSummary(body)
+	return readings, err
 }
 
-// readWhenUp asks agy until its language server answers with quota, or ctx
-// ends: a freshly started agy opens its ports and fetches its status a
-// moment after its session opens.
-func readWhenUp(ctx context.Context, pid int) (Readings, error) {
+// unreadableError says agy's /usage answer no longer reads as the parser
+// expects; the pool then learns the account's limits from its jobs' stops.
+type unreadableError struct {
+	version string
+}
+
+func (e *unreadableError) Error() string {
+	return "agy's /usage answer could not be read"
+}
+
+// readWhenUp asks agy until its answer names a quota group, or ctx ends: a
+// freshly opened session can answer before agy fetched its quota.
+func readWhenUp(ctx context.Context, read gemini.ReadUsage) (Readings, error) {
 	for {
-		readings, err := readAgyQuota(ctx, pid)
-		var rateErr *quotaRateLimitError
-		if err == nil || errors.As(err, &rateErr) {
+		readings, err := readAgyQuota(ctx, read)
+		if !errors.Is(err, errNoQuota) {
 			return readings, err
 		}
 		select {
@@ -181,6 +100,30 @@ func (s Store) keepReadings(name string, readings Readings, source string, now t
 	})
 }
 
+// noteUnreadable records, once per agy version, that agy's /usage answer
+// did not read: the pool then learns limits from its jobs' stops, as on a host
+// that reads no quota, until the parser follows agy's new form.
+func (s Store) noteUnreadable(err error, account string, now time.Time) {
+	var unreadable *unreadableError
+	if !errors.As(err, &unreadable) {
+		return
+	}
+	version := unreadable.version
+	if version == "" {
+		version = "(version not reported)"
+	}
+	text := fmt.Sprintf("agy %s answered /usage in a form peeragent cannot read; until peeragent reads it, the pool learns each account's limits from its jobs' quota stops", version)
+	prior, _ := s.Events()
+	for _, event := range prior {
+		if event.Kind == EventUsageUnreadable && event.Text == text {
+			return
+		}
+	}
+	_ = s.Update(now, func(*Config, *State) ([]Event, error) {
+		return []Event{{At: now, Kind: EventUsageUnreadable, Account: account, Text: text}}, nil
+	})
+}
+
 // WatchQuota reads the account's quota from the agy a job's attempt runs on:
 // at most once per jobEvery per account while it runs, across every job on
 // the account, and once more as the attempt ends (unless it was cancelled).
@@ -188,7 +131,7 @@ func (s Store) keepReadings(name string, readings Readings, source string, now t
 // cancel reaches agy's group as fast as without the watch; the read as an
 // attempt ends gives way to the job's own cancellation. A read that fails
 // changes nothing.
-func (p JobPort) WatchQuota(ctx context.Context, account string, pid int) func(final bool) {
+func (p JobPort) WatchQuota(ctx context.Context, account string, read gemini.ReadUsage) func(final bool) {
 	if !QuotaReadable() {
 		return func(bool) {}
 	}
@@ -205,7 +148,7 @@ func (p JobPort) WatchQuota(ctx context.Context, account string, pid int) func(f
 				if watching.Err() != nil {
 					return
 				}
-				p.readJob(watching, account, pid, false)
+				p.readJob(watching, account, read, false)
 			}
 		}
 	}()
@@ -219,7 +162,7 @@ func (p JobPort) WatchQuota(ctx context.Context, account string, pid int) func(f
 			finished := make(chan struct{})
 			go func() {
 				defer close(finished)
-				p.readJob(ctx, account, pid, true)
+				p.readJob(ctx, account, read, true)
 			}()
 			select {
 			case <-finished:
@@ -231,7 +174,7 @@ func (p JobPort) WatchQuota(ctx context.Context, account string, pid int) func(f
 
 // readJob asks a job's agy once. A read while the job runs takes its turn
 // first; the read as an attempt ends always asks.
-func (p JobPort) readJob(ctx context.Context, account string, pid int, ending bool) {
+func (p JobPort) readJob(ctx context.Context, account string, read gemini.ReadUsage, ending bool) {
 	now := p.now()
 	claimed := ending
 	err := p.Store.Update(now, func(cfg *Config, st *State) ([]Event, error) {
@@ -252,8 +195,9 @@ func (p JobPort) readJob(ctx context.Context, account string, pid int, ending bo
 	if err != nil || !claimed || ctx.Err() != nil {
 		return
 	}
-	readings, err := readAgyQuota(ctx, pid)
+	readings, err := readAgyQuota(ctx, read)
 	if err != nil || ctx.Err() != nil {
+		p.Store.noteUnreadable(err, account, p.now())
 		return
 	}
 	_ = p.Store.keepReadings(account, readings, QuotaFromJob, p.now())
@@ -262,8 +206,8 @@ func (p JobPort) readJob(ctx context.Context, account string, pid int, ending bo
 // ProbeQuota reads an idle account's quota: when no job runs on it, it is
 // signed in, it has no reading that counts and it was not probed within
 // probeEvery, a short-lived agy is started in its folder the way a job
-// starts one, a session is opened without a prompt, its language server is
-// asked once, and the agy is stopped with its process group. It reports
+// starts one, a session is opened, agy's /usage command is sent on it once
+// (no model call), and the agy is stopped with its process group. It reports
 // whether it probed. A sign-in the probe finds lapsed is recorded as a
 // test's would be.
 func (s Store) ProbeQuota(ctx context.Context, name string) (bool, error) {
@@ -472,12 +416,13 @@ func (s Store) runProbe(ctx context.Context, name string, res accountpool.Reserv
 	var readings Readings
 	var readErr error
 	sessionOpened := false
-	outcome := probeAgy(probeCtx, s.AccountDir(name), func(ctx context.Context, pid int) {
+	outcome := probeAgy(probeCtx, s.AccountDir(name), func(ctx context.Context, read gemini.ReadUsage) {
 		sessionOpened = true
 		up, cancel := context.WithTimeout(ctx, quotaLimits.up)
 		defer cancel()
-		readings, readErr = readWhenUp(up, pid)
+		readings, readErr = readWhenUp(up, read)
 	})
+	s.noteUnreadable(readErr, name, s.now())
 	// agy is stopped: release our reservation if we still own it.
 	if ctx.Err() != nil {
 		if err := s.base().ReleaseReservation(res); err != nil {

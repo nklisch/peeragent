@@ -3,8 +3,6 @@ package agypool
 import (
 	"context"
 	"errors"
-	"net"
-	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,9 +15,6 @@ import (
 // Finding 3: Refresh, Test, and SignIn share a per-account reservation in both
 // orders, while Test remains a recovery path for a lapsed sign-in.
 func TestAccountReservationAcrossRefreshTestAndSignIn(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return map[string][]RunningJob{}, nil })
 
 	t.Run("refresh blocks test and sign-in", func(t *testing.T) {
@@ -27,16 +22,16 @@ func TestAccountReservationAcrossRefreshTestAndSignIn(t *testing.T) {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		var calls atomic.Int32
-		seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
+		seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 			calls.Add(1)
 			close(started)
 			<-release
 			if during != nil {
-				during(ctx, 1)
+				during(ctx, nil)
 			}
 			return gemini.Outcome{Kind: gemini.KindSuccess}
 		})
-		seam(t, &readAgyQuota, func(context.Context, int) (Readings, error) {
+		seam(t, &readAgyQuota, func(context.Context, gemini.ReadUsage) (Readings, error) {
 			return reading(0.8, time.Now().UTC().Add(time.Hour), time.Now().UTC()), nil
 		})
 		done := make(chan error, 1)
@@ -75,16 +70,16 @@ func TestAccountReservationAcrossRefreshTestAndSignIn(t *testing.T) {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		var calls atomic.Int32
-		seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
+		seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 			calls.Add(1)
 			close(started)
 			<-release
 			if during != nil {
-				during(ctx, 1)
+				during(ctx, nil)
 			}
 			return gemini.Outcome{Kind: gemini.KindSuccess, Message: "signed in"}
 		})
-		seam(t, &readAgyQuota, func(context.Context, int) (Readings, error) {
+		seam(t, &readAgyQuota, func(context.Context, gemini.ReadUsage) (Readings, error) {
 			return reading(0.9, now.Add(time.Hour), now), nil
 		})
 		done := make(chan error, 1)
@@ -113,12 +108,9 @@ func TestAccountReservationAcrossRefreshTestAndSignIn(t *testing.T) {
 // Finding 5: Priming stops when the shared probe receives a busy response and
 // invokes the priming runner zero times while recording usage retry backoff.
 func TestPrimingStopsOnBusyProbe(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	store := onlyA(t)
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return map[string][]RunningJob{}, nil })
-	seam(t, &probeAgy, func(context.Context, string, func(context.Context, int)) gemini.Outcome {
+	seam(t, &probeAgy, func(context.Context, string, func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 		return gemini.Outcome{Kind: gemini.KindBusy, Message: "service busy", RetryDelay: 90 * time.Second}
 	})
 	var primeCalls atomic.Int32
@@ -146,41 +138,24 @@ func TestPrimingStopsOnBusyProbe(t *testing.T) {
 	}
 }
 
-// Finding 11: Quota-endpoint HTTP 429 ends after 1 request, honors Retry-After,
-// reports when to retry, and leaves job availability intact.
+// Finding 11: A usage read agy refuses for a while ends after one read,
+// honors the wait agy named, reports when to retry, and leaves job
+// availability intact.
 func TestQuotaEndpoint429StopsAfterOneRequest(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	var hits atomic.Int32
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Retry-After", "90")
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"message":"rate limited"}`))
-	})}
-	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
-	port := ln.Addr().(*net.TCPAddr).Port
-
 	store := onlyA(t)
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return map[string][]RunningJob{}, nil })
-	seam(t, &readAgyQuota, func(ctx context.Context, _ int) (Readings, error) {
-		return readStatus(ctx, []int{port})
-	})
-	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
+	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 		if during != nil {
-			during(ctx, 1)
+			during(ctx, func(context.Context) (gemini.Usage, error) {
+				hits.Add(1)
+				return gemini.Usage{}, &gemini.UsageWaitError{Delay: 90 * time.Second}
+			})
 		}
 		return gemini.Outcome{Kind: gemini.KindSuccess}
 	})
 
-	_, err = store.Refresh(t.Context(), "a")
+	_, err := store.Refresh(t.Context(), "a")
 	var waitErr *accountpool.UsageWaitError
 	if !errors.As(err, &waitErr) {
 		t.Fatalf("expected UsageWaitError, got %v", err)
@@ -208,9 +183,6 @@ func TestQuotaEndpoint429StopsAfterOneRequest(t *testing.T) {
 // Finding 12: An expired probe leaves a newer reservation intact and does not
 // apply late sign-in failures over a newer owner.
 func TestExpiredProbeLeavesNewerReservationIntact(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	store := onlyA(t)
 	now := time.Now().UTC()
 	var newer accountpool.Reservation
@@ -237,7 +209,7 @@ func TestExpiredProbeLeavesNewerReservationIntact(t *testing.T) {
 
 	// Case 2: probe started with an older reservation, stalled until a newer
 	// owner claimed the account, then returned KindSignIn.
-	seam(t, &probeAgy, func(context.Context, string, func(context.Context, int)) gemini.Outcome {
+	seam(t, &probeAgy, func(context.Context, string, func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 		return gemini.Outcome{Kind: gemini.KindSignIn, Message: "stale sign-in error"}
 	})
 	oldLive := accountpool.Reservation{Account: "a", Until: now.Add(30 * time.Second), Owner: "old-owner"}
@@ -257,14 +229,11 @@ func TestExpiredProbeLeavesNewerReservationIntact(t *testing.T) {
 // Finding 15: Known startup outcomes return safe specific messages; arbitrary
 // provider stderr stays private and distinct from post-startup quota failures.
 func TestStartupFailureMessagesAndPrivacy(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	seam(t, &runningJobs, func() (map[string][]RunningJob, error) { return map[string][]RunningJob{}, nil })
 
 	t.Run("missing executable", func(t *testing.T) {
 		store := onlyA(t)
-		seam(t, &probeAgy, func(context.Context, string, func(context.Context, int)) gemini.Outcome {
+		seam(t, &probeAgy, func(context.Context, string, func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 			return gemini.Outcome{Kind: gemini.KindFailed, Cause: gemini.CauseMissingCLI, Message: "Antigravity CLI not found in PATH"}
 		})
 		_, err := store.Refresh(t.Context(), "a")
@@ -275,7 +244,7 @@ func TestStartupFailureMessagesAndPrivacy(t *testing.T) {
 
 	t.Run("arbitrary provider error stays private", func(t *testing.T) {
 		store := onlyA(t)
-		seam(t, &probeAgy, func(context.Context, string, func(context.Context, int)) gemini.Outcome {
+		seam(t, &probeAgy, func(context.Context, string, func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 			return gemini.Outcome{Kind: gemini.KindFailed, Message: "SECRET_PROVIDER_DIAGNOSTIC_TOKEN"}
 		})
 		_, err := store.Refresh(t.Context(), "a")
@@ -287,12 +256,12 @@ func TestStartupFailureMessagesAndPrivacy(t *testing.T) {
 	t.Run("quota request failure after startup", func(t *testing.T) {
 		store := onlyA(t)
 		seam(t, &quotaLimits.up, 200*time.Millisecond)
-		seam(t, &readAgyQuota, func(context.Context, int) (Readings, error) {
+		seam(t, &readAgyQuota, func(context.Context, gemini.ReadUsage) (Readings, error) {
 			return Readings{}, errors.New("http port 12345: answered 500")
 		})
-		seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
+		seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 			if during != nil {
-				during(ctx, 1)
+				during(ctx, nil)
 			}
 			return gemini.Outcome{Kind: gemini.KindSuccess}
 		})

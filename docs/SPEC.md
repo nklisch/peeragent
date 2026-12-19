@@ -243,8 +243,8 @@ slots). `--account NAME` pins a job to one account (ignoring slot holds), and
 a resumed session keeps its own account while it has room, held or not.
 `peeragent agy-pool status` shows where each account and its slot stand, and
 `peeragent agy-pool plan` prints the staggered schedule read-only. The pool
-learns about quota from its own jobs' stops and from agy's local language
-server on loopback (never calling a Google API directly). With no account in
+learns about quota from its own jobs' stops and from agy's own `/usage`
+command over ACP (never calling a Google API directly). With no account in
 the pool, Gemini runs on agy's own default sign-in.
 
 ## Session Continuity

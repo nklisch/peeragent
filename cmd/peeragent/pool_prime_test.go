@@ -72,7 +72,8 @@ func TestRunPrimeJobNeonAndOpusAndEnv(t *testing.T) {
 					var p struct {
 						Prompt []struct{ Text string } `json:"prompt"`
 					}
-					if json.Unmarshal(e.Params, &p) == nil && len(p.Prompt) > 0 {
+					// The pool's usage read sends agy's /usage command too.
+					if json.Unmarshal(e.Params, &p) == nil && len(p.Prompt) > 0 && p.Prompt[0].Text != gemini.UsageCommand {
 						gotPrompt = p.Prompt[0].Text
 					}
 				}

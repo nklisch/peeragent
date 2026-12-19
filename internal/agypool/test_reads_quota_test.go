@@ -2,7 +2,6 @@ package agypool
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,12 +11,9 @@ import (
 
 // A test reads the account's quota from the agy it runs, records it and
 // stamps the probe bound; a test agy that opened no session reads nothing.
-func TestATestReadsTheQuotaSummary(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
+func TestATestReadsTheUsageReport(t *testing.T) {
 	now := time.Now()
-	fakeServer(t, true, func() string { return fakeSummary(0.85, 0.83, now.Add(6*24*time.Hour), now.Add(3*time.Hour)) })
+	text := fakeUsage(85, 83, now.Add(6*24*time.Hour), now.Add(3*time.Hour))
 	for _, tc := range []struct {
 		name    string
 		outcome gemini.Outcome
@@ -28,9 +24,9 @@ func TestATestReadsTheQuotaSummary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := poolWith(t)
-			seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
+			seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, gemini.ReadUsage)) gemini.Outcome {
 				if tc.outcome.Kind == gemini.KindSuccess && during != nil {
-					during(ctx, os.Getpid())
+					during(ctx, answers(text, nil))
 				}
 				return tc.outcome
 			})
@@ -51,17 +47,14 @@ func TestATestReadsTheQuotaSummary(t *testing.T) {
 }
 
 // A test of a spent account says when it is back: Claude/GPT's 5-hour limit
-// reads empty (the fake leaves its fraction out).
+// reads empty.
 func TestATestOfASpentAccountShowsTheHold(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	now := time.Now()
 	five := now.Add(90 * time.Minute)
-	fakeServer(t, true, func() string { return fakeSummary(0.85, 0.83, now.Add(6*24*time.Hour), five) })
+	text := fakeUsage(85, 83, now.Add(6*24*time.Hour), five)
 	store := poolWith(t)
-	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, int)) gemini.Outcome {
-		during(ctx, os.Getpid())
+	seam(t, &probeAgy, func(ctx context.Context, _ string, during func(context.Context, gemini.ReadUsage)) gemini.Outcome {
+		during(ctx, answers(text, nil))
 		return gemini.Outcome{Kind: gemini.KindSuccess}
 	})
 	if _, err := store.Test(context.Background(), "a"); err != nil {
@@ -80,9 +73,6 @@ func TestATestOfASpentAccountShowsTheHold(t *testing.T) {
 // A full limit says it has not started in place of its sliding reset; a
 // used one keeps saying nothing of the kind.
 func TestAFullLimitSaysItHasNotStarted(t *testing.T) {
-	if !QuotaReadable() {
-		t.Skip("quota is read on Linux only")
-	}
 	now := time.Now()
 	st := readAs(State{}, "a", limits(1, now.Add(7*24*time.Hour), 0.4, now.Add(2*time.Hour)), now)
 	line := QuotaLine(st, "a", now.Add(time.Minute))

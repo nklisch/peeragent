@@ -9,24 +9,25 @@ import (
 
 // Event kinds.
 const (
-	EventAdded        = accountpool.EventAdded
-	EventSignedIn     = accountpool.EventSignedIn
-	EventTested       = accountpool.EventTested
-	EventNeedsSignIn  = accountpool.EventNeedsSignIn
-	EventNeedsVerify  = accountpool.EventNeedsVerify
-	EventHeld         = accountpool.EventHeld
-	EventCooling      = accountpool.EventCooling
-	EventActive       = accountpool.EventActive
-	EventHandedOff    = accountpool.EventHandedOff
-	EventPoolSpent    = accountpool.EventPoolSpent
-	EventEnabled      = accountpool.EventEnabled
-	EventDisabled     = accountpool.EventDisabled
-	EventPriority     = accountpool.EventPriority
-	EventRemoved      = accountpool.EventRemoved
-	EventSignInFailed = accountpool.EventSignInFailed
-	EventUnknownModel = accountpool.EventUnknownModel
-	EventPrimed       = accountpool.EventPrimed
-	EventPrimeFailed  = accountpool.EventPrimeFailed
+	EventAdded           = accountpool.EventAdded
+	EventSignedIn        = accountpool.EventSignedIn
+	EventTested          = accountpool.EventTested
+	EventNeedsSignIn     = accountpool.EventNeedsSignIn
+	EventNeedsVerify     = accountpool.EventNeedsVerify
+	EventHeld            = accountpool.EventHeld
+	EventCooling         = accountpool.EventCooling
+	EventActive          = accountpool.EventActive
+	EventHandedOff       = accountpool.EventHandedOff
+	EventPoolSpent       = accountpool.EventPoolSpent
+	EventEnabled         = accountpool.EventEnabled
+	EventDisabled        = accountpool.EventDisabled
+	EventPriority        = accountpool.EventPriority
+	EventRemoved         = accountpool.EventRemoved
+	EventSignInFailed    = accountpool.EventSignInFailed
+	EventUnknownModel    = accountpool.EventUnknownModel
+	EventUsageUnreadable = accountpool.EventUsageUnreadable
+	EventPrimed          = accountpool.EventPrimed
+	EventPrimeFailed     = accountpool.EventPrimeFailed
 )
 
 // Observe records how an attempt on account ended.

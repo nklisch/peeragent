@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -405,9 +406,10 @@ func Probe(ctx context.Context, geminiDir string) Outcome {
 	return ProbeWith(ctx, geminiDir, nil)
 }
 
-// ProbeWith is Probe that, once the session is open, calls during with agy's
-// process id before agy is stopped: agy's language server is up by then.
-func ProbeWith(ctx context.Context, geminiDir string, during func(ctx context.Context, pid int)) Outcome {
+// ProbeWith is Probe that, once the session is open, calls during with a
+// reader of agy's usage before agy is stopped; it reads on the probe's own
+// session, where no turn runs.
+func ProbeWith(ctx context.Context, geminiDir string, during func(ctx context.Context, read ReadUsage)) Outcome {
 	path, err := lookPath("agy")
 	if err != nil {
 		return Outcome{Kind: KindFailed, Cause: CauseMissingCLI, Message: "Antigravity CLI not found in PATH"}
@@ -429,10 +431,12 @@ func ProbeWith(ctx context.Context, geminiDir string, during func(ctx context.Co
 	if err != nil {
 		return Outcome{Kind: KindFailed, Cause: CauseStartFailed, Message: err.Error()}
 	}
-	conn := connect(proc, nil, answerRequest)
-	outcome := probe(ctx, conn, geminiDir)
+	usage := newUsageAsker(geminiDir)
+	conn := connect(proc, func(params json.RawMessage) { usage.update(params) }, answerRequest)
+	usage.conn = conn
+	outcome := probe(ctx, conn, geminiDir, usage)
 	if outcome.Kind == KindSuccess && during != nil {
-		during(ctx, proc.Pid())
+		during(ctx, usage.read)
 	}
 	_, _ = proc.Finish(ctx, 5*time.Second)
 	if outcome.Kind == KindFailed && outcome.Message == "" {
@@ -441,17 +445,19 @@ func ProbeWith(ctx context.Context, geminiDir string, during func(ctx context.Co
 	return outcome
 }
 
-func probe(ctx context.Context, conn *acpConn, cwd string) Outcome {
+func probe(ctx context.Context, conn *acpConn, cwd string, usage *usageAsker) Outcome {
 	var init initializeResult
 	err := conn.call(ctx, "initialize", initializeParams, &init, limits.setupQuiet)
+	var session sessionResult
 	if err == nil {
 		if refused := versionRefusal(init.AgentInfo.Version); refused != nil {
 			return *refused
 		}
-		var session sessionResult
 		err = conn.call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &session, limits.setupQuiet)
 	}
 	if err == nil {
+		usage.useSession(session.SessionID)
+		usage.initialized(init.AgentInfo.Version)
 		return Outcome{Kind: KindSuccess, Message: "signed in"}
 	}
 	var rerr *rpcError

@@ -1,0 +1,11 @@
+### Session
+- Context: 19989 / 1048576 tokens (2%)
+- Total tokens: 19989 (input: 19822, output: 167, incl. 54 thinking)
+
+### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: 64% (resets 2026-12-25 20:02 MST)
+  - Five Hour Limit Remaining: 62% (resets 2026-12-19 11:02 MST)
+- **Claude and GPT models**
+  - Weekly Limit Remaining: 100%
+  - Five Hour Limit Remaining: 100%

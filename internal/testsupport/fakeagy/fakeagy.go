@@ -7,8 +7,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -93,19 +91,17 @@ type Script struct {
 	// LoginEmail is the Google account a --login names in its log, as agy
 	// 1.5.21 does ("applyAuthResult: email=...").
 	LoginEmail string `json:"login_email,omitempty"`
-	// QuotaSummary is the JSON body served on 127.0.0.1 for agy's language
-	// server quota summary RPC while this fake agy runs.
-	QuotaSummary string `json:"quota_summary,omitempty"`
-	// QuotaStatus overrides the HTTP status code served for RetrieveUserQuotaSummary (default 200).
-	QuotaStatus int `json:"quota_status,omitempty"`
-	// QuotaRetryAfter sets the Retry-After header when QuotaStatus is non-200.
-	QuotaRetryAfter string `json:"quota_retry_after,omitempty"`
-	// QuotaGateFile, if present on disk, blocks RetrieveUserQuotaSummary until removed
-	// (writing QuotaStartedFile when entered).
-	QuotaGateFile    string `json:"quota_gate_file,omitempty"`
-	QuotaStartedFile string `json:"quota_started_file,omitempty"`
-	// QuotaFailFile, if present on disk when RetrieveUserQuotaSummary is called, returns HTTP 500.
-	QuotaFailFile string `json:"quota_fail_file,omitempty"`
+	// Usage is the text agy answers its /usage command with, on whichever
+	// session asks, as one agent message; UsageError answers it with an
+	// error instead.
+	Usage      string    `json:"usage,omitempty"`
+	UsageError *RPCError `json:"usage_error,omitempty"`
+	// UsageGateFile, while present on disk, holds a /usage answer (writing
+	// UsageStartedFile when the command arrives); UsageFailFile, present,
+	// answers it with an internal error.
+	UsageGateFile    string `json:"usage_gate_file,omitempty"`
+	UsageStartedFile string `json:"usage_started_file,omitempty"`
+	UsageFailFile    string `json:"usage_fail_file,omitempty"`
 }
 
 // LoginSentinel is a credential the fake's --login prints, which nobody may
@@ -231,56 +227,6 @@ func Serve(script Script) {
 	if script.StopReason == "" {
 		script.StopReason = "end_turn"
 	}
-	if script.QuotaSummary != "" || script.QuotaStatus != 0 {
-		if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
-			defer ln.Close()
-			body := script.QuotaSummary
-			status := script.QuotaStatus
-			retryAfter := script.QuotaRetryAfter
-			gateFile := script.QuotaGateFile
-			startedFile := script.QuotaStartedFile
-			failFile := script.QuotaFailFile
-			go func() {
-				_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path != "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary" {
-						http.NotFound(w, r)
-						return
-					}
-					if gateFile != "" {
-						if _, err := os.Stat(gateFile); err == nil {
-							if startedFile != "" {
-								_ = os.WriteFile(startedFile, []byte("1"), 0o600)
-							}
-							for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-								if _, err := os.Stat(gateFile); os.IsNotExist(err) {
-									break
-								}
-								if r.Context().Err() != nil {
-									return
-								}
-							}
-						}
-					}
-					if failFile != "" {
-						if _, err := os.Stat(failFile); err == nil {
-							w.WriteHeader(http.StatusInternalServerError)
-							return
-						}
-					}
-					if status != 0 && status != http.StatusOK {
-						if retryAfter != "" {
-							w.Header().Set("Retry-After", retryAfter)
-						}
-						w.WriteHeader(status)
-						_, _ = w.Write([]byte(body))
-						return
-					}
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(body))
-				}))
-			}()
-		}
-	}
 	s := &server{script: script, dir: dir, out: bufio.NewWriter(os.Stdout), current: map[string]string{"model": "gemini-4-neon", "thought_level": "high", "mode": "default"}}
 	s.record(startEntry())
 	for i, arg := range os.Args {
@@ -350,7 +296,7 @@ func (s *server) startChild() {
 }
 
 // stopTurn ends the turn as agy 1.5.21 ends a failed one.
-func (s *server) stopTurn(id json.RawMessage) {
+func (s *server) stopTurn(id json.RawMessage, session string) {
 	message := "\n⚠ " + s.script.Stop + "\n"
 	chunks := []string{message}
 	if s.script.SplitStop {
@@ -364,7 +310,7 @@ func (s *server) stopTurn(id json.RawMessage) {
 		}
 	}
 	for _, chunk := range chunks {
-		s.update(Text(chunk))
+		s.update(session, Text(chunk))
 	}
 	logged := s.script.StopLog
 	if logged == "" {
@@ -379,8 +325,8 @@ func (s *server) stopTurn(id json.RawMessage) {
 	s.answer(id, map[string]any{"stopReason": "end_turn"}, nil)
 }
 
-func (s *server) update(update map[string]any) {
-	s.send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": s.session, "update": update}})
+func (s *server) update(session string, update map[string]any) {
+	s.send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": session, "update": update}})
 }
 
 func startEntry() Entry {
@@ -433,7 +379,8 @@ type server struct {
 	mu      sync.Mutex
 	current map[string]string
 	held    json.RawMessage
-	session string
+	// opened counts the sessions session/new opened.
+	opened int
 }
 
 func (s *server) record(entry Entry) {
@@ -488,7 +435,6 @@ func (s *server) configOptions() []map[string]any {
 }
 
 func (s *server) open(id string) map[string]any {
-	s.session = id
 	return map[string]any{
 		"sessionId":     id,
 		"modes":         map[string]any{"currentModeId": s.current["mode"], "availableModes": []map[string]any{{"id": "default"}, {"id": "accept-edits"}, {"id": "auto"}, {"id": "plan"}}},
@@ -519,7 +465,13 @@ func (s *server) handle(id json.RawMessage, method string, params json.RawMessag
 			s.answer(id, nil, s.script.NewError)
 			return
 		}
-		s.answer(id, s.open(s.script.SessionID), nil)
+		// Each session after the first is a new one, as agy opens them.
+		s.opened++
+		session := s.script.SessionID
+		if s.opened > 1 {
+			session = fmt.Sprintf("%s-%d", session, s.opened)
+		}
+		s.answer(id, s.open(session), nil)
 	case "session/resume":
 		if s.script.ResumeError != nil {
 			s.answer(id, nil, s.script.ResumeError)
@@ -541,6 +493,17 @@ func (s *server) handle(id json.RawMessage, method string, params json.RawMessag
 		s.current[p.ConfigID] = p.Value
 		s.answer(id, map[string]any{"configOptions": s.configOptions()}, nil)
 	case "session/prompt":
+		var prompt struct {
+			Prompt []struct {
+				Text string `json:"text"`
+			} `json:"prompt"`
+		}
+		_ = json.Unmarshal(params, &prompt)
+		if len(prompt.Prompt) == 1 && strings.TrimSpace(prompt.Prompt[0].Text) == "/usage" {
+			// Like agy, the command answers beside a running turn.
+			go s.usage(id, p.SessionID)
+			return
+		}
 		if s.script.Shell != "" {
 			cmd := exec.Command("sh", "-c", s.script.Shell)
 			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
@@ -556,11 +519,11 @@ func (s *server) handle(id json.RawMessage, method string, params json.RawMessag
 			// Like agy, keep answering other requests while the turn runs.
 			go func() {
 				time.Sleep(time.Duration(s.script.PromptDelayMS) * time.Millisecond)
-				s.turn(id)
+				s.turn(id, p.SessionID)
 			}()
 			return
 		}
-		s.turn(id)
+		s.turn(id, p.SessionID)
 	case "session/cancel":
 		if held := s.takeHeld(); held != nil {
 			s.answer(held, map[string]any{"stopReason": "cancelled"}, nil)
@@ -584,8 +547,38 @@ func RemoveWorktree(dir string) {
 	}
 }
 
+// usage answers the /usage command on session.
+func (s *server) usage(id json.RawMessage, session string) {
+	if gate := s.script.UsageGateFile; gate != "" {
+		if _, err := os.Stat(gate); err == nil {
+			if s.script.UsageStartedFile != "" {
+				_ = os.WriteFile(s.script.UsageStartedFile, []byte("1"), 0o600)
+			}
+			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if _, err := os.Stat(gate); os.IsNotExist(err) {
+					break
+				}
+			}
+		}
+	}
+	if fail := s.script.UsageFailFile; fail != "" {
+		if _, err := os.Stat(fail); err == nil {
+			s.answer(id, nil, &RPCError{Code: -32603, Message: "Internal error"})
+			return
+		}
+	}
+	if s.script.UsageError != nil {
+		s.answer(id, nil, s.script.UsageError)
+		return
+	}
+	if s.script.Usage != "" {
+		s.update(session, Text(s.script.Usage))
+	}
+	s.answer(id, map[string]any{"stopReason": "end_turn"}, nil)
+}
+
 // turn streams the prompt's updates and answers it.
-func (s *server) turn(id json.RawMessage) {
+func (s *server) turn(id json.RawMessage, session string) {
 	// A job that removes its own worktree does so before its final words.
 	if dir := os.Getenv(RemoveBeforeFinalEnv); dir != "" {
 		RemoveWorktree(dir)
@@ -595,11 +588,11 @@ func (s *server) turn(id json.RawMessage) {
 		updates = append(updates, Text(s.script.Reply))
 	}
 	for _, update := range updates {
-		s.update(update)
+		s.update(session, update)
 	}
 	switch {
 	case s.script.Stop != "":
-		s.stopTurn(id)
+		s.stopTurn(id, session)
 	case s.script.PromptError != nil:
 		s.answer(id, nil, s.script.PromptError)
 	case s.script.HoldPrompt:

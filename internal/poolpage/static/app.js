@@ -1200,6 +1200,7 @@ function eventLine(e) {
     case "handed_off": return ["job ", e.job || "", " moved from ", who(e.from), " to ", who(e.account)];
     case "pool_spent": return [g, ": every account spent", until ? "; first back " + until : "", job];
     case "removed": return [who(e.account), " removed"];
+    case "usage_unreadable": return [e.text || "agy's usage report could not be read"];
     case "unknown_model": return ["agy reports quota for ", e.model || "a model", ", which fits neither quota group; left out"];
     case "primed": return [who(e.account), " ", g, " weekly window primed"];
     case "prime_failed": return [who(e.account), " ", g, " priming failed", e.text ? ": " + e.text : ""];

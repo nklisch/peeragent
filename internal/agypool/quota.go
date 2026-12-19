@@ -1,8 +1,8 @@
 package agypool
 
 import (
-	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +27,8 @@ var quotaLimits = struct {
 	fresh      time.Duration
 	low        float64
 	lowWeekly  float64
+	// ask bounds one usage read: a job's first opens its side session
+	// (about two seconds on agy 1.6), then /usage answers in under one.
 	ask, up    time.Duration
 	probe      time.Duration
 	choose     time.Duration
@@ -40,7 +42,7 @@ var quotaLimits = struct {
 	fresh:      10 * time.Minute,
 	low:        0.10,
 	lowWeekly:  0.02,
-	ask:        3 * time.Second,
+	ask:        20 * time.Second,
 	up:         8 * time.Second,
 	probe:      45 * time.Second,
 	choose:     45 * time.Second,
@@ -68,79 +70,80 @@ func currentQuotaLimits() accountpool.QuotaLimits {
 	}
 }
 
-var errNoQuota = errors.New("agy's quota summary names no group yet")
+var (
+	errNoQuota    = errors.New("agy's usage report names no quota group yet")
+	errUnreadable = errors.New("agy's usage report is not in the form expected")
+)
 
-type quotaSummary struct {
-	Response *struct {
-		Groups []struct {
-			DisplayName string `json:"displayName"`
-			Buckets     []struct {
-				BucketID          string          `json:"bucketId"`
-				Window            string          `json:"window"`
-				RemainingFraction *float64        `json:"remainingFraction"`
-				RemainingAmount   json.RawMessage `json:"remainingAmount"`
-				Disabled          bool            `json:"disabled"`
-				ResetTime         string          `json:"resetTime"`
-			} `json:"buckets"`
-		} `json:"groups"`
-		BankedResets []struct {
-			Claimable      bool `json:"claimable"`
-			RemainingCount int  `json:"remainingCount"`
-		} `json:"bankedResets"`
-	} `json:"response"`
-}
+// usageGroup is a group's line in /usage's Quota section ("- **Gemini
+// Models**"), usageLimit a limit's line beneath it ("- Weekly Limit
+// Remaining: 64% (resets 2026-12-26 03:02 UTC)").
+var (
+	usageGroup   = regexp.MustCompile(`^-\s+\*\*(.+?)\*\*\s*:?\s*(.*)$`)
+	usageLimit   = regexp.MustCompile(`^-\s+(.+?):\s*(.+)$`)
+	usagePercent = regexp.MustCompile(`^(\d+(?:\.\d+)?)\s*%`)
+	usageCount   = regexp.MustCompile(`^(\d+)\s+remaining`)
+	usageReset   = regexp.MustCompile(`\(resets\s+([^)]+)\)`)
+)
 
-// ParseQuotaSummary reads each quota group's limits from
-// RetrieveUserQuotaSummary's answer.
-func ParseQuotaSummary(body []byte) (Readings, error) {
-	var summary quotaSummary
-	if err := json.Unmarshal(body, &summary); err != nil {
-		return Readings{}, errors.New("agy's quota summary is not the JSON expected")
-	}
-	if summary.Response == nil {
-		return Readings{}, errors.New("agy's answer carries no quota summary")
-	}
+// ParseUsage reads each quota group's limits from the Markdown text agy's
+// /usage command answers: a "### Quota" section with a bold line per group
+// and a line per limit beneath it, each a whole percent left or a count left,
+// with its reset to the minute in agy's zone (loc's, unless the text names
+// UTC). A limit that is "disabled" or whose information is unavailable is
+// left out. Text that has no Quota section, or a limit line that reads as
+// none of these, is errUnreadable.
+func ParseUsage(text string, loc *time.Location) (Readings, error) {
 	out := Readings{Groups: map[string]GroupQuota{}}
-	for _, banked := range summary.Response.BankedResets {
-		if banked.Claimable {
-			out.Banked += max(banked.RemainingCount, 1)
+	inQuota, sawQuota := false, false
+	group, groupLabel := "", ""
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "#") {
+			inQuota = strings.EqualFold(strings.TrimSpace(strings.TrimLeft(line, "#")), "Quota")
+			sawQuota = sawQuota || inQuota
+			group, groupLabel = "", ""
+			continue
 		}
-	}
-	for _, g := range summary.Response.Groups {
-		group := summaryGroup(g.DisplayName)
-		if group == "" {
-			if !slices.Contains(out.Unknown, g.DisplayName) {
-				out.Unknown = append(out.Unknown, g.DisplayName)
+		if !inQuota || line == "" {
+			continue
+		}
+		if m := usageGroup.FindStringSubmatch(line); m != nil {
+			groupLabel = strings.TrimSpace(m[1])
+			group = summaryGroup(groupLabel)
+			if group == "" && !slices.Contains(out.Unknown, groupLabel) {
+				out.Unknown = append(out.Unknown, groupLabel)
 			}
 			continue
 		}
-		var windows []Window
-		for _, b := range g.Buckets {
-			if b.Disabled {
+		m := usageLimit.FindStringSubmatch(line)
+		if m == nil {
+			if strings.Contains(strings.ToLower(line), "unavailable") {
 				continue
 			}
-			w := Window{ID: b.BucketID, Window: b.Window}
-			if b.ResetTime != "" {
-				reset, err := time.Parse(time.RFC3339, b.ResetTime)
-				if err != nil {
-					continue
-				}
-				w.ResetAt = reset.UTC()
-			}
-			switch amount, ok := parseAmount(b.RemainingAmount); {
-			case b.RemainingFraction != nil:
-				w.Fraction = min(max(*b.RemainingFraction, 0), 1)
-			case ok:
-				w.Amount = &amount
-				if amount > 0 {
-					w.Fraction = 1
-				}
-			}
-			windows = append(windows, w)
+			return out, errUnreadable
 		}
-		if len(windows) > 0 {
-			out.Groups[group] = GroupQuota{Windows: windows}
+		if groupLabel == "" {
+			return out, errUnreadable
 		}
+		window, ok := usageWindow(m[1])
+		if !ok || group == "" {
+			continue
+		}
+		w, ok, err := usageValue(m[2], loc)
+		if err != nil {
+			return out, err
+		}
+		if !ok {
+			continue
+		}
+		w.ID, w.Window = group+"-"+window, window
+		q := out.Groups[group]
+		q.Windows = append(q.Windows, w)
+		out.Groups[group] = q
+	}
+	if !sawQuota {
+		return out, errUnreadable
 	}
 	if len(out.Groups) == 0 {
 		return out, errNoQuota
@@ -148,16 +151,78 @@ func ParseQuotaSummary(body []byte) (Readings, error) {
 	return out, nil
 }
 
-func parseAmount(raw json.RawMessage) (int64, bool) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return 0, false
+// usageWindow is the pool's name for a limit's label.
+func usageWindow(label string) (string, bool) {
+	lower := strings.ToLower(label)
+	switch {
+	case strings.Contains(lower, "weekly"):
+		return "weekly", true
+	case strings.Contains(lower, "five hour"), strings.Contains(lower, "5 hour"), strings.Contains(lower, "5-hour"):
+		return "5h", true
+	case strings.Contains(lower, "daily"):
+		return "daily", true
 	}
-	var text string
-	if json.Unmarshal(raw, &text) != nil {
-		text = string(raw)
+	return "", false
+}
+
+// usageValue reads one limit's value. ok is false for a limit with no
+// reading: disabled, or its information unavailable.
+func usageValue(value string, loc *time.Location) (Window, bool, error) {
+	value = strings.TrimSpace(value)
+	lower := strings.ToLower(value)
+	if lower == "disabled" || strings.Contains(lower, "unavailable") {
+		return Window{}, false, nil
 	}
-	n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
-	return n, err == nil
+	var w Window
+	switch {
+	case usagePercent.MatchString(value):
+		pct, err := strconv.ParseFloat(usagePercent.FindStringSubmatch(value)[1], 64)
+		if err != nil {
+			return Window{}, false, errUnreadable
+		}
+		w.Fraction = min(max(pct/100, 0), 1)
+	case usageCount.MatchString(value):
+		n, err := strconv.ParseInt(usageCount.FindStringSubmatch(value)[1], 10, 64)
+		if err != nil {
+			return Window{}, false, errUnreadable
+		}
+		w.Amount = &n
+		if n > 0 {
+			w.Fraction = 1
+		}
+	default:
+		return Window{}, false, errUnreadable
+	}
+	if m := usageReset.FindStringSubmatch(value); m != nil {
+		reset, err := parseUsageTime(m[1], loc)
+		if err != nil {
+			return Window{}, false, err
+		}
+		w.ResetAt = reset
+	}
+	return w, true, nil
+}
+
+// parseUsageTime reads a reset as /usage prints it: "2026-12-26 03:02 UTC",
+// or in agy's local zone by its abbreviation ("MST") or offset ("+0530").
+// agy runs in the pool's own environment, so an abbreviation is loc's; one
+// loc does not know is errUnreadable rather than a guess.
+func parseUsageTime(text string, loc *time.Location) (time.Time, error) {
+	text = strings.TrimSpace(text)
+	for _, layout := range []string{"2006-01-02 15:04 -0700", "2006-01-02 15:04 -07:00", "2006-01-02 15:04 -07"} {
+		if t, err := time.Parse(layout, text); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	t, err := time.ParseInLocation("2006-01-02 15:04 MST", text, loc)
+	if err != nil {
+		return time.Time{}, errUnreadable
+	}
+	name, offset := t.Zone()
+	if offset == 0 && name != "UTC" && name != "GMT" && t.Location() != loc {
+		return time.Time{}, errUnreadable
+	}
+	return t.UTC(), nil
 }
 
 func summaryGroup(name string) string {

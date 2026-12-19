@@ -231,12 +231,14 @@ func (s Store) test(ctx context.Context, dir string) (gemini.Outcome, *Readings)
 		return probeAgy(ctx, dir, nil), nil
 	}
 	var readings *Readings
-	outcome := probeAgy(ctx, dir, func(ctx context.Context, pid int) {
+	outcome := probeAgy(ctx, dir, func(ctx context.Context, read gemini.ReadUsage) {
 		up, cancel := context.WithTimeout(ctx, quotaLimits.up)
 		defer cancel()
-		if r, err := readWhenUp(up, pid); err == nil {
+		r, err := readWhenUp(up, read)
+		if err == nil {
 			readings = &r
 		}
+		s.noteUnreadable(err, "", s.now())
 	})
 	return outcome, readings
 }
