@@ -1020,31 +1020,6 @@ unread-message notices use stderr. Multi-job status and job listings use JSONL.
 An async launch with `--text` starts with `job <id>` on its own line. `--text`
 selects the output format; put prompts after `--` or use `--prompt-file`.
 
-
-## Switching A State Root To The Job Catalog
-
-Every installation serves the file job index until its state root is switched
-on purpose. A release with the catalog protocol installs beside older binaries
-and changes nothing for them. To switch one root:
-
-1. Install the compatible release everywhere that writes the root (launchers,
-   pools, the gateway, plugins and shims) and let older peeragent processes
-   exit on their own. `peeragent catalog status` lists any still running
-   (`older_writers`); none is ever stopped for the switch.
-2. Rehearse: `peeragent catalog import --preview --out FILE` builds a catalog
-   from the root into FILE, compares it with its sources and reports counts and
-   phase times without touching the root. Resolve its problems first.
-3. In an agreed window run `peeragent catalog activate --window 60s`. It takes
-   the root's mode guard exclusively without waiting behind writers, refuses
-   while an older writer may run, imports, compares, verifies and selects the
-   catalog, or aborts and leaves the files serving. Launches during the hold
-   fail with a retry notice; running jobs' writes wait for it.
-4. After the switch the retired file indexes sit in `index/retired-N/`.
-   `peeragent catalog status` reports protocol conflicts, backlog and
-   pending removals; `peeragent catalog prune` collects a backlog after a
-   retention cut. Rolling back needs a compatible binary; a stale backup is
-   never restored over later work.
-
 ## Repository Shape
 
 This repo is shaped as a Claude Code marketplace, a Codex marketplace, and a

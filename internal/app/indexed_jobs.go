@@ -108,9 +108,6 @@ func indexedEntryFromResult(res result.Result) jobs.IndexedJob {
 	} else {
 		entry.StartedAt, _ = time.Parse("20060102T150405Z", strings.SplitN(entry.ID, "-", 2)[0])
 	}
-	if res.TurnEnd != nil {
-		entry.Turn = res.TurnEnd.Kind
-	}
 	if entry.FinishedAt == nil && isTerminalResultStatus(res.Status) {
 		finished := time.Now().UTC()
 		entry.FinishedAt = &finished

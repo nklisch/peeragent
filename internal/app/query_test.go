@@ -77,9 +77,7 @@ func snapshotFiles(t *testing.T, dirs ...string) fileState {
 	out := fileState{}
 	for _, dir := range dirs {
 		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-			// A WAL reader marks its read position in the shared-memory
-			// file: SQLite's coordination, not a mutation of any job.
-			if err != nil || d.IsDir() || strings.HasSuffix(p, ".sqlite-shm") {
+			if err != nil || d.IsDir() {
 				return nil
 			}
 			info, err := d.Info()
@@ -116,73 +114,64 @@ func rowsByID(env QueryEnvelope) map[string]QueryRow {
 	return out
 }
 
-// Every source of the scoped query, under both protocols, writes nothing,
+// Every source of the scoped query writes nothing on clean state,
 // takes no job lock (a held lock leaves the row busy rather than waiting),
 // and reports each running worker's identity as checked now.
 func TestScopedQueryIsReadOnlyAndChecksWorkers(t *testing.T) {
 	f := newQueryFixture(t)
 	svc := NewService(Options{})
 	store := jobs.NewStore(f.repo)
-	for _, protocol := range []string{"file", "catalog"} {
-		if protocol == "catalog" {
-			if rep, err := jobs.Activate(jobs.ActivateOptions{Window: time.Minute, AssumeNoOlderWriters: "isolated test root"}); err != nil {
-				t.Fatalf("activate: %v %+v", err, rep)
-			}
+	for _, q := range []JobQuery{
+		{Repo: f.repo, Snapshot: true},
+		{Repo: f.repo, Live: true, Active: true},
+		{Repo: f.repo, Live: true},
+		{Session: "s1", Checkouts: []string{f.repo}, Live: true},
+	} {
+		held, release, done := make(chan struct{}), make(chan struct{}), make(chan error)
+		go func() {
+			done <- store.WithJobLock(f.busy, func() error { close(held); <-release; return nil })
+		}()
+		<-held
+		before := snapshotFiles(t, f.state, f.repo, f.worktree)
+		start := time.Now()
+		env, err := svc.QueryJobs(q)
+		elapsed := time.Since(start)
+		after := snapshotFiles(t, f.state, f.repo, f.worktree)
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
 		}
-		for _, q := range []JobQuery{
-			{Repo: f.repo, Snapshot: true},
-			{Repo: f.repo, Live: true, Active: true},
-			{Repo: f.repo, Live: true},
-			{Session: "s1", Checkouts: []string{f.repo}, Live: true},
-		} {
-			held, release, done := make(chan struct{}), make(chan struct{}), make(chan error)
-			go func() {
-				done <- store.WithJobLock(f.busy, func() error { close(held); <-release; return nil })
-			}()
-			<-held
-			before := snapshotFiles(t, f.state, f.repo, f.worktree)
-			start := time.Now()
-			env, err := svc.QueryJobs(q)
-			elapsed := time.Since(start)
-			after := snapshotFiles(t, f.state, f.repo, f.worktree)
-			close(release)
-			if err := <-done; err != nil {
-				t.Fatal(err)
+		if err != nil {
+			t.Fatalf("%+v: %v", q, err)
+		}
+		if changes := diffFiles(before, after); len(changes) > 0 {
+			t.Fatalf("%s query wrote files: %v", env.Source, changes)
+		}
+		if elapsed > 3*time.Second {
+			t.Fatalf("%s query waited on a held lock: %s", env.Source, elapsed)
+		}
+		rows := rowsByID(env)
+		if r, ok := rows[f.running]; !ok || r.Worker != string(jobs.WorkerAlive) {
+			t.Errorf("%s: running worker %+v", env.Source, r)
+		}
+		if q.Session == "" {
+			if r, ok := rows[f.lost]; !ok || r.Worker != string(jobs.WorkerLost) {
+				t.Errorf("%s: lost worker %+v", env.Source, r)
 			}
-			if err != nil {
-				t.Fatalf("%s %+v: %v", protocol, q, err)
-			}
-			if changes := diffFiles(before, after); len(changes) > 0 {
-				t.Fatalf("%s %s query wrote files: %v", protocol, env.Source, changes)
-			}
-			if elapsed > 3*time.Second {
-				t.Fatalf("%s %s query waited on a held lock: %s", protocol, env.Source, elapsed)
-			}
-			rows := rowsByID(env)
-			if r, ok := rows[f.running]; !ok || r.Worker != string(jobs.WorkerAlive) {
-				t.Errorf("%s %s: running worker %+v", protocol, env.Source, r)
-			}
-			if q.Session == "" {
-				if r, ok := rows[f.lost]; !ok || r.Worker != string(jobs.WorkerLost) {
-					t.Errorf("%s %s: lost worker %+v", protocol, env.Source, r)
-				}
-			} else if _, ok := rows[f.lost]; ok {
-				t.Errorf("%s session query left its checkouts: %+v", protocol, rows[f.lost])
-			}
-			if _, ok := rows[f.done]; q.Active && ok {
-				t.Errorf("%s active query listed settled history", protocol)
-			}
-			if r, ok := rows[f.busy]; ok && env.Source != "index" && !r.Busy {
-				t.Errorf("%s %s: a held job read as settled: %+v", protocol, env.Source, r)
-			}
-			if !env.Coverage.Complete {
-				t.Errorf("%s %s coverage incomplete: %+v", protocol, env.Source, env.Coverage)
-			}
-			if env.Source != "index" {
-				if r := rows[f.running]; r.RecordDir == nil || filepath.Base(*r.RecordDir) != f.running {
-					t.Errorf("%s physical row without record_dir: %+v", protocol, r)
-				}
-			}
+		} else if _, ok := rows[f.lost]; ok {
+			t.Errorf("session query left its checkouts: %+v", rows[f.lost])
+		}
+		if _, ok := rows[f.done]; q.Active && ok {
+			t.Errorf("active query listed settled history")
+		}
+		if r, ok := rows[f.busy]; ok && !r.Busy {
+			t.Errorf("%s: a held job read as settled: %+v", env.Source, r)
+		}
+		if !env.Coverage.Complete {
+			t.Errorf("%s coverage incomplete: %+v", env.Source, env.Coverage)
+		}
+		if r := rows[f.running]; r.RecordDir == nil || filepath.Base(*r.RecordDir) != f.running {
+			t.Errorf("physical row without record_dir: %+v", r)
 		}
 	}
 }
@@ -198,29 +187,22 @@ func TestRepoQueryKeepsRemovedCheckout(t *testing.T) {
 	if out, err := exec.Command("git", "-C", f.repo, "worktree", "prune").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	for _, protocol := range []string{"file", "catalog"} {
-		if protocol == "catalog" {
-			if _, err := jobs.Activate(jobs.ActivateOptions{Window: time.Minute, AssumeNoOlderWriters: "test"}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		env, err := svc.QueryJobs(JobQuery{Repo: f.repo, Live: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(env.Scope.RemovedCheckouts) != 1 || env.Scope.RemovedCheckouts[0] != f.worktree {
-			t.Fatalf("%s removed checkouts %v", protocol, env.Scope.RemovedCheckouts)
-		}
-		if _, ok := rowsByID(env)[f.lost]; !ok {
-			t.Fatalf("%s: the removed checkout's job is missing", protocol)
-		}
-		only, err := svc.QueryJobs(JobQuery{Checkouts: []string{f.repo}, Live: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := rowsByID(only)[f.lost]; ok {
-			t.Fatalf("%s: an exact checkout query widened to a sibling", protocol)
-		}
+	env, err := svc.QueryJobs(JobQuery{Repo: f.repo, Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Scope.RemovedCheckouts) != 1 || env.Scope.RemovedCheckouts[0] != f.worktree {
+		t.Fatalf("removed checkouts %v", env.Scope.RemovedCheckouts)
+	}
+	if _, ok := rowsByID(env)[f.lost]; !ok {
+		t.Fatalf("the removed checkout's job is missing")
+	}
+	only, err := svc.QueryJobs(JobQuery{Checkouts: []string{f.repo}, Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rowsByID(only)[f.lost]; ok {
+		t.Fatalf("an exact checkout query widened to a sibling")
 	}
 }
 
@@ -258,35 +240,6 @@ func TestLiveQueryMatchesReleasedListing(t *testing.T) {
 	}
 	if !strings.HasPrefix(CoverageLine(env), "peeragent: source physical") {
 		t.Fatalf("coverage line %q", CoverageLine(env))
-	}
-}
-
-// After a worker dies the launch pass settles its candidate through the
-// writer, and the next snapshot shows no running row for it.
-func TestLaunchPassSettlesLostWorker(t *testing.T) {
-	f := newQueryFixture(t)
-	if _, err := jobs.Activate(jobs.ActivateOptions{Window: time.Minute, AssumeNoOlderWriters: "test"}); err != nil {
-		t.Fatal(err)
-	}
-	sel, _ := jobs.CurrentSelection()
-	for i := 0; i < 4; i++ {
-		if _, err := jobs.MaintainCatalog(sel, jobs.LaunchMaintenanceBudget, true); err != nil {
-			t.Fatal(err)
-		}
-	}
-	job, err := jobs.NewStore(f.worktree).Load(f.lost)
-	if err != nil || job.Status != jobs.StatusInterrupted {
-		t.Fatalf("lost worker not settled: %s %v", job.Status, err)
-	}
-	env, err := NewService(Options{}).QueryJobs(JobQuery{Repo: f.repo, Snapshot: true, Active: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r, ok := rowsByID(env)[f.lost]; ok {
-		t.Fatalf("settled job still listed active: %+v", r)
-	}
-	if r, ok := rowsByID(env)[f.running]; !ok || r.Worker != string(jobs.WorkerAlive) {
-		t.Fatalf("live worker lost from the active snapshot: %+v", r)
 	}
 }
 

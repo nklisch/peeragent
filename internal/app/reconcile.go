@@ -88,9 +88,9 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 	return job, err
 }
 
-// publishSettled updates the job index and removes the running marker on every
-// protocol once a job settles, so settled jobs leave index/running and stop
-// appearing as running in index/jobs.
+// publishSettled updates index/jobs and removes the index/running marker once
+// a job settles, so settled jobs leave index/running and stop appearing as
+// running in index/jobs.
 func publishSettled(job jobs.Job, res *result.Result) {
 	if res == nil {
 		if prior, exists, err := readStoredResult(job.ResultPath); err == nil && exists && isTerminalResultStatus(prior.Status) {

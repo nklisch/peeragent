@@ -97,19 +97,10 @@ func ArchiveResult(id string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	// The archive file itself is kept under either protocol: it is the result
-	// readable after the record folder is gone.
-	return publish(func() error {
-		if err := writeIndexFile(path, content); err != nil {
-			return err
-		}
-		return pruneArchivedResults(filepath.Dir(path), time.Now().Add(-resultRetention))
-	}, func(sel Selection) error {
-		if err := writeIndexFile(path, content); err != nil {
-			return err
-		}
-		return catalogPublishArchive(sel, id, time.Now())
-	})
+	if err := writeIndexFile(path, content); err != nil {
+		return err
+	}
+	return pruneArchivedResults(filepath.Dir(path), time.Now().Add(-resultRetention))
 }
 
 func ReadArchivedResult(id string) ([]byte, error) {

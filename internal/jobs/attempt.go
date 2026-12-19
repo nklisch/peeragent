@@ -4,9 +4,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 )
 
 // A launch attempt names one try at starting a job's worker. The starting
@@ -137,13 +139,23 @@ func (s Store) StartOf(job Job) StartState {
 	return StartPending
 }
 
+// resultLockPath is the external guard for a job's terminal winner and its
+// sources: 256 persistent lock files, keyed by the first hash byte.
+func resultLockPath(root, id string) string {
+	return filepath.Join(root, "index", "result-locks", sha256Hex(id)[:2])
+}
+
+func sandboxDenied(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
+
 // WithResultLock runs fn under the external guard for a job's terminal
 // winner and its sources (index/result-locks/<first byte of SHA-256(id)>),
-// taken after the job lock where the job folder exists and before any
-// SQLite write. It serializes the contenders a job lock cannot: a result
-// kept after the folder vanished and archive expiry. A process that cannot
-// open the guard (a sandbox, an unusable state root) runs fn unguarded, as
-// its index publications already fail with a warning.
+// taken after the job lock where the job folder exists. It serializes the
+// contenders a job lock cannot: a result kept after the folder vanished and
+// archive expiry. A process that cannot open the guard (a sandbox, an
+// unusable state root) runs fn unguarded, as its index publications already
+// fail with a warning.
 func WithResultLock(id string, blocking bool, fn func() error) error {
 	root, err := stateRoot()
 	if err != nil {
@@ -169,26 +181,7 @@ func WithResultLock(id string, blocking bool, fn func() error) error {
 // path that commits a terminal winner takes.
 func (s Store) WithTerminalLock(id string, blocking bool, fn func() error) error {
 	locked := func() error {
-		return WithResultLock(id, blocking, func() error {
-			sel, held := HeldSelection()
-			catalogued := held && sel.Catalogued() && !sel.Unguarded
-			if catalogued {
-				// A crash between these files and the commit leaves the
-				// row pending for repair rather than settled and stale.
-				_ = markPending(sel, id)
-				s.Resample(id)
-			}
-			if err := fn(); err != nil {
-				return err
-			}
-			if catalogued {
-				// Publish the observed record; this clears the marker.
-				if job, err := s.Load(id); err == nil {
-					_, _ = WriteIndexedJob(JobIndexEntry(job))
-				}
-			}
-			return nil
-		})
+		return WithResultLock(id, blocking, fn)
 	}
 	if blocking {
 		return s.WithJobLockBlocking(id, locked)

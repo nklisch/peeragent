@@ -302,22 +302,15 @@ acts: a listed absence grants nothing.
   `stale_lock`, read for its atomic facts only, and cleared only by
   `peeragent catalog repair JOB`.
 
-### Job index protocols
+### Job store and maintenance
 
-A state root serves one index protocol. A root without `index/protocol.json`
-serves the file indexes below. `peeragent catalog activate` switches a root to
-the job catalog, `index/jobs.sqlite`, under the exclusive mode guard
-(`index/protocol.lock`): every compatible writer takes that guard shared
-around each publication and job lock and publishes under the selection it read
-there. Activation refuses while a peeragent process without the catalog
-protocol may write the root, defers when the guard is busy and aborts to files
-when the import does not match its sources or its window (`--window`, one
-minute by default) runs out; nothing selects the catalog implicitly and no
-process is stopped. While maintenance holds the guard a new launch fails with
-a retry notice. On a catalog root a retired file index that reappears is a
-protocol conflict and new launches refuse it. `peeragent catalog status`,
-`import --preview --out FILE`, `rebuild`, `repair JOB` and `prune` are the rest
-of the maintenance surface (`peeragent catalog --help`).
+A state root serves the file store directly: primary records (`records/`,
+`index/jobs`, `index/results`, `index/sessions`) and working indexes
+(`index/running`, `index/parked`, `index/session-jobs`, `index/keys`).
+`peeragent catalog repair JOB` clears a stale dead owner's lock, settles a
+lost worker and republishes the job's index entry; `peeragent catalog repair
+JOB --abandoned-start` and `peeragent catalog forget JOB...` handle explicit
+record maintenance (`peeragent catalog --help`).
 
 ### Starting and settling a worker
 
@@ -340,12 +333,6 @@ Every path that commits a terminal winner (finish, cancellation, worker
 reconciliation, a result kept after its folder vanished) takes the job lock and
 then the result guard `index/result-locks/<first byte of SHA-256(id)>`, the
 guard alone where the folder is gone; a terminal result already archived wins.
-On a catalog root the row is marked pending before such a write and cleared by
-the publication after it, so an interruption leaves a pending candidate that
-the next writer or maintenance pass republishes from the files. Mailbox,
-cursor and claim changes publish their counts and successor from the critical
-section that made them; a job's restricted child writes only its folder, and
-its parent resamples before its next publication and before sealing.
 
 `peeragent catalog repair JOB --abandoned-start` settles, after inspection, a
 running job no worker ever registered for (no identity, no pid, no result, an
@@ -1145,12 +1132,16 @@ Windows retains the worker's native handle until its wait completes.
   lock.guard     persistent kernel-lock inode; lock contains the transient owner identity
 ```
 
-On a root serving the file protocol, the private per-user lookup index is stored under
-`<os.UserCacheDir()>/peeragent/index/{jobs,sessions,session-jobs,keys,parked}/`, or
-`$PEERAGENT_STATE_DIR/index/...` when overridden. `session-jobs/<hash>/` holds one
+The private per-user index store lives under
+`<os.UserCacheDir()>/peeragent/index/{jobs,results,sessions,running,parked,session-jobs,keys}/`, or
+`$PEERAGENT_STATE_DIR/index/...` when overridden. `index/jobs`, `index/results`,
+and `index/sessions` are primary records alongside the job folders (nothing
+rebuilds them from folders). `index/running`, `index/parked`,
+`index/session-jobs`, and `index/keys` are working indexes written alongside
+the records they follow: `session-jobs/<hash>/` holds one
 file a job of the session (its folder) and `complete` once it holds them all;
 `keys/` maps a caller key to its job; `parked/` lists suspended turns until
-their resume starts. Keys are hashed;
+their resume starts; `running/` tracks running job candidates. Keys are hashed;
 session values are absolute working directories. Job values are compact JSON
 metadata; legacy path-only job entries are still accepted. Index directories use `0700` and
 files `0600` on Unix. Independent atomic entries support concurrent launches

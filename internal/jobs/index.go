@@ -3,10 +3,8 @@ package jobs
 import (
 	"bytes"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +13,19 @@ import (
 	"testing"
 )
 
+// The file store is peeragent's one primary store under <state>:
+//
+//   - Records (primary; nothing rebuilds them): the job folders while they
+//     exist (records/<checkout-hash>/.peeragent/jobs/<id>/), index/jobs,
+//     index/results, and index/sessions. Each keeps its own retention span, so
+//     older index entries routinely outlive their job folders.
+//   - Working indexes (written alongside the record they follow; stale rows
+//     are cleaned where read and missing rows are not rebuilt, except
+//     index/session-jobs filling in when its "complete" mark is absent):
+//     index/running, index/parked, index/session-jobs, and index/keys
+//     (which deduplicates keyed launches one file at a time and must not be
+//     deleted under live work).
+//
 // Separate per-job files avoid lost updates between simultaneous launches.
 // Job entries may be legacy directory strings or compact JSON metadata.
 
@@ -117,21 +128,10 @@ func readIndex(kind, key string) (string, error) {
 }
 
 func IndexJob(id, cwd string) error {
-	abs, err := filepath.Abs(cwd)
-	if err != nil {
-		return err
-	}
-	return publish(func() error { return writeIndex("jobs", id, cwd) },
-		func(sel Selection) error { return catalogPublishPath(sel, id, abs) })
+	return writeIndex("jobs", id, cwd)
 }
 
 func LookupJob(id string) (string, error) {
-	if sel, err := readSelection(); err != nil {
-		return "", err
-	} else if sel.Catalogued() {
-		cwd, _, err := catalogLookupJob(sel, id)
-		return cwd, err
-	}
 	path, err := indexPath("jobs", id)
 	if err != nil {
 		return "", err
@@ -155,42 +155,15 @@ func decodeJobIndex(data []byte) (IndexedJob, error) {
 }
 
 func IndexSession(agent, session, cwd string) error {
-	abs, err := filepath.Abs(cwd)
-	if err != nil {
-		return err
-	}
-	return publish(func() error { return writeIndex("sessions", agent+"\x00"+session, cwd) },
-		func(sel Selection) error { return catalogPublishSessionAlias(sel, agent, session, abs) })
+	return writeIndex("sessions", agent+"\x00"+session, cwd)
 }
 
 // sessionAlias is the directory the session index names for agent's session.
 func sessionAlias(agent, session string) (string, error) {
-	if sel, err := readSelection(); err != nil {
-		return "", err
-	} else if sel.Catalogued() {
-		c, err := catalogReader(sel)
-		if err != nil {
-			return "", err
-		}
-		var cwd string
-		err = c.Read(func(tx *sql.Tx) error {
-			err := tx.QueryRow("SELECT cwd FROM session_alias WHERE key = ?", sessionAliasKey(agent, session)).Scan(&cwd)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			return err
-		})
-		return cwd, err
-	}
 	return readIndex("sessions", agent+"\x00"+session)
 }
 
 func LookupSession(agent, session string) (string, error) {
-	if sel, err := readSelection(); err != nil {
-		return "", err
-	} else if sel.Catalogued() {
-		return catalogLookupSession(sel, agent, session)
-	}
 	cwd, err := readIndex("sessions", agent+"\x00"+session)
 	if err != nil || cwd != "" {
 		return cwd, err

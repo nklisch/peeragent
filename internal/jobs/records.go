@@ -85,21 +85,6 @@ func (s Store) RemovedWorktrees() ([]string, error) {
 	if s.records == "" || s.commonDir == "" {
 		return nil, nil
 	}
-	if sel, err := readSelection(); err != nil {
-		return nil, err
-	} else if sel.Catalogued() {
-		links, err := CatalogCheckouts(sel, checkoutKey(s.commonDir))
-		if err != nil {
-			return nil, err
-		}
-		var dirs []string
-		for _, dir := range links {
-			if _, err := os.Stat(dir); os.IsNotExist(err) {
-				dirs = append(dirs, dir)
-			}
-		}
-		return dirs, nil
-	}
 	indexDir := s.worktreeIndex()
 	entries, err := os.ReadDir(indexDir)
 	if os.IsNotExist(err) {

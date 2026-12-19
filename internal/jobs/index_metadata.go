@@ -55,13 +55,6 @@ type IndexedJob struct {
 	StopMessage    string     `json:"stop_message,omitempty"`
 	StartedAt      time.Time  `json:"started_at"`
 	FinishedAt     *time.Time `json:"finished_at,omitempty"`
-	// Turn is the sealed turn's end kind. The catalog keeps it; the legacy
-	// compact file format does not carry it.
-	Turn string `json:"-"`
-	// LastEventAt and LastMessage are the progress a meaningful save
-	// coalesced, for the catalog only; raw progress stays in agent.log.
-	LastEventAt *time.Time `json:"-"`
-	LastMessage string     `json:"-"`
 }
 
 func JobIndexEntry(job Job) IndexedJob {
@@ -70,9 +63,6 @@ func JobIndexEntry(job Job) IndexedJob {
 		AgentSession: job.Session(), Account: job.Account, SessionAccount: job.SessionAccount, StartedAt: job.CreatedAt}
 	if IsTerminalStatus(job.Status) {
 		entry.FinishedAt = &job.UpdatedAt
-	}
-	if job.TurnEnd != nil {
-		entry.Turn = job.TurnEnd.Kind
 	}
 	return entry
 }
@@ -94,8 +84,7 @@ func WriteIndexedJob(entry IndexedJob) (IndexedJob, error) {
 			entry.Summary = string(text[:599]) + "…"
 		}
 	}
-	return entry, publish(func() error { return writeIndexedJobFile(entry) },
-		func(sel Selection) error { return catalogPublishIndexed(sel, entry) })
+	return entry, writeIndexedJobFile(entry)
 }
 
 func writeIndexedJobFile(entry IndexedJob) error {
@@ -128,11 +117,6 @@ func writeIndexedJobFile(entry IndexedJob) error {
 func ReadIndexedJob(id string) (IndexedJob, bool, error) {
 	if err := ValidateID(id); err != nil {
 		return IndexedJob{}, false, err
-	}
-	if sel, err := readSelection(); err != nil {
-		return IndexedJob{}, false, err
-	} else if sel.Catalogued() {
-		return catalogReadIndexed(sel, id)
 	}
 	path, err := indexPath("jobs", id)
 	if err != nil {
@@ -174,19 +158,6 @@ func readJobIndexFileBefore(path string, before time.Time) (IndexedJob, error) {
 }
 
 func IndexedJobs() ([]IndexedJob, error) {
-	if sel, err := readSelection(); err != nil {
-		return nil, err
-	} else if sel.Catalogued() {
-		rows, err := QueryCatalog(sel, CatalogQuery{RetainedOnly: true})
-		if err != nil {
-			return nil, err
-		}
-		out := make([]IndexedJob, 0, len(rows))
-		for _, r := range rows {
-			out = append(out, r.IndexedJob())
-		}
-		return out, nil
-	}
 	path, err := indexPath("jobs", "")
 	if err != nil {
 		return nil, err
@@ -286,13 +257,6 @@ func indexFileName(name string) bool {
 }
 
 func PruneJobIndex() error {
-	if sel, err := readSelection(); err != nil {
-		return err
-	} else if sel.Catalogued() {
-		// The catalog selects due work by index; launch and finish run the
-		// bounded pass (MaintainCatalog) outside their locks instead.
-		return nil
-	}
 	path, err := indexPath("jobs", "")
 	if err != nil {
 		return err
@@ -344,19 +308,6 @@ func pruneJobIndex(dir string, before time.Time, limit int) error {
 // existed. Writers publish a marker before publishing a running snapshot,
 // so even a concurrent seed or an interrupted write can only add candidates.
 func RunningIndex() ([]IndexedJob, error) {
-	if sel, err := readSelection(); err != nil {
-		return nil, err
-	} else if sel.Catalogued() {
-		rows, err := QueryCatalog(sel, CatalogQuery{Running: true})
-		if err != nil {
-			return nil, err
-		}
-		out := make([]IndexedJob, 0, len(rows))
-		for _, r := range rows {
-			out = append(out, r.IndexedJob())
-		}
-		return out, nil
-	}
 	path, err := indexPath("running", "")
 	if err != nil {
 		return nil, err
@@ -408,10 +359,10 @@ func RunningIndex() ([]IndexedJob, error) {
 	return out, nil
 }
 
-// FileRunningCandidates reads index/running on the file protocol without
-// seeding or creating index/running/ready. Stale markers whose index/jobs
-// snapshot is already terminal (or whose snapshot expired/vanished long ago)
-// are dropped so live listings stop revisiting them.
+// FileRunningCandidates reads index/running without seeding or creating
+// index/running/ready. Stale markers whose index/jobs snapshot is already
+// terminal (or whose snapshot expired/vanished long ago) are dropped so live
+// listings stop revisiting them.
 func FileRunningCandidates() (map[string]IndexedJob, error) {
 	path, err := indexPath("running", "")
 	if err != nil {

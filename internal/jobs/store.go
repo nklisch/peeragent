@@ -138,14 +138,13 @@ type Store struct {
 	legacyRoot    string
 	absent        bool
 	// local marks a job's own folder as a restricted child sees it: its
-	// inbox, say, park and finish write only there, under the job lock,
-	// without opening the state root's mode guard or catalog.
+	// inbox, say, park and finish write only there, under the job lock.
 	local bool
 }
 
 // StoreAt is a writer's store for one jobs folder, as a record root names it
-// (`peeragent catalog repair|forget --record-root`): it takes the mode guard
-// and the job locks like any writer.
+// (`peeragent catalog repair|forget --record-root`): it takes the job locks
+// like any writer.
 func StoreAt(jobsDir string) Store { return Store{Root: filepath.Clean(jobsDir)} }
 
 // LocalStore is the store a job's own child process writes: the folder that
@@ -258,32 +257,13 @@ func (s Store) CreateWithID(id, cwd string, spec ExecSpec, prompt string) (Job, 
 		return Job{}, s.rootErr
 	}
 	if s.records != "" {
-		catalogued := false
-		err := publish(func() error {
-			if s.commonDir != "" && filepath.Dir(filepath.Dir(s.gitRoot)) != s.commonDir {
-				if err := writeIndexFile(filepath.Join(s.worktreeIndex(), checkoutKey(s.checkout)), []byte(s.checkout)); err != nil {
-					return fmt.Errorf("record linked worktree: %w", err)
-				}
+		if s.commonDir != "" && filepath.Dir(filepath.Dir(s.gitRoot)) != s.commonDir {
+			if err := writeIndexFile(filepath.Join(s.worktreeIndex(), checkoutKey(s.checkout)), []byte(s.checkout)); err != nil {
+				return Job{}, fmt.Errorf("record linked worktree: %w", err)
 			}
-			return nil
-		}, func(sel Selection) error {
-			catalogued = true
-			if s.commonDir != "" && filepath.Dir(filepath.Dir(s.gitRoot)) != s.commonDir {
-				if err := catalogLinkCheckout(sel, s.checkout, checkoutKey(s.commonDir)); err != nil {
-					return fmt.Errorf("record linked worktree: %w", err)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return Job{}, err
 		}
-		// The catalog selects due folders by index in the bounded launch
-		// pass; the file protocol keeps its walk.
-		if !catalogued {
-			if err := pruneRecords(s.records, now); err != nil {
-				return Job{}, fmt.Errorf("prune job records: %w", err)
-			}
+		if err := pruneRecords(s.records, now); err != nil {
+			return Job{}, fmt.Errorf("prune job records: %w", err)
 		}
 	}
 	dir := filepath.Join(s.Root, id)
@@ -465,22 +445,7 @@ func (s Store) WithJobLock(id string, fn func() error) error {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("lock job %s: %w", id, ErrRecordRemoved)
 	}
-	if s.local {
-		return withFileLock(filepath.Join(dir, "lock"), fn)
-	}
-	// The mode guard comes before the job lock, so a publication inside fn
-	// reuses this hold and activation never waits behind a job lock.
-	return WithMode(func(Selection) error {
-		return withFileLock(filepath.Join(dir, "lock"), func() error {
-			err := fn()
-			if err == nil {
-				s.publishObservations(id, dir)
-			} else {
-				takeTouched(dir)
-			}
-			return err
-		})
-	})
+	return withFileLock(filepath.Join(dir, "lock"), fn)
 }
 
 // WithJobLockBlocking is WithJobLock that waits for as long as another live

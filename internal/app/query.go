@@ -20,15 +20,15 @@ import (
 // The scoped job query serves `peeragent list` with --repo, repeatable
 // --checkout and --record-root, --session, --active, --since and one source:
 //
-//   - --snapshot: the published index, every running candidate's recorded
-//     worker identity checked now. On a file-protocol root it is served by a
-//     labeled physical scan.
-//   - --live --active: index candidates plus every unindexed directory name in
-//     the requested stores, inspected physically; settled history unopened.
+//   - --snapshot: served by a labeled physical scan of the requested stores.
+//   - --live --active: index/running and index/parked candidates plus every
+//     unindexed directory name in the requested stores, inspected physically;
+//     settled history unopened.
 //   - --live: full physical discovery of the requested stores.
 //
 // A query takes no job lock, acknowledges no mail, clears no claim, promotes
-// no archive and repairs nothing: actions recheck at use.
+// no archive and repairs nothing: actions recheck at use. Live listings clean
+// stale index/running rows they encounter.
 
 // QuerySchema versions the envelope.
 const QuerySchema = "peeragent.jobs/1"
@@ -134,14 +134,9 @@ func (r *queryRun) fail(kind, scope, id, msg string) {
 
 // QueryJobs answers one scoped request.
 func (s *Service) QueryJobs(q JobQuery) (QueryEnvelope, error) {
-	env := QueryEnvelope{Schema: QuerySchema, Version: version.Version, Errors: []QueryError{}, Rows: []QueryRow{},
+	env := QueryEnvelope{Schema: QuerySchema, Protocol: "file", Version: version.Version, Errors: []QueryError{}, Rows: []QueryRow{},
 		Coverage: QueryCoverage{Examined: []string{}, Counts: map[string]int{}}}
 	run := &queryRun{q: q, env: &env}
-	sel, err := jobs.CurrentSelection()
-	if err != nil {
-		return env, err
-	}
-	env.Protocol = string(sel.Protocol)
 	switch {
 	case q.Snapshot:
 		env.Source = "index"
@@ -153,7 +148,6 @@ func (s *Service) QueryJobs(q JobQuery) (QueryEnvelope, error) {
 	env.Scope = QueryScope{Session: q.Session, Active: q.Active, Since: q.Since, RecordRoots: q.RecordRoots, Checkouts: []string{}}
 
 	checkouts := append([]string(nil), q.Checkouts...)
-	repoKey := ""
 	if q.Repo != "" {
 		rs, ok, err := jobs.ResolveRepo(q.Repo)
 		switch {
@@ -164,7 +158,6 @@ func (s *Service) QueryJobs(q JobQuery) (QueryEnvelope, error) {
 			checkouts = append(checkouts, q.Repo)
 		default:
 			env.Scope.Repo = rs.CommonDir
-			repoKey = rs.CommonDir
 			checkouts = append(checkouts, rs.Live...)
 			checkouts = append(checkouts, rs.Removed...)
 			env.Scope.RemovedCheckouts = rs.Removed
@@ -188,23 +181,7 @@ func (s *Service) QueryJobs(q JobQuery) (QueryEnvelope, error) {
 	env.Scope.Checkouts = checkouts
 	env.ObservedAt = time.Now().UTC()
 
-	indexed := map[string]jobs.CatalogRow{}
-	indexOK := false
-	if sel.Catalogued() && (q.Snapshot || q.Active || q.Live) {
-		rows, err := run.readIndex(sel, checkouts, repoKey)
-		if err != nil {
-			run.fail("index_unreadable", "", "", err.Error())
-			env.Coverage.Limitations = append(env.Coverage.Limitations, "the catalog could not be read: physical discovery within the requested stores only")
-		} else {
-			indexOK = true
-			for _, r := range rows {
-				indexed[r.ID] = r
-			}
-		}
-	}
-	env.Coverage.IndexComplete = indexOK
-
-	if !sel.Catalogued() && q.Live {
+	if q.Live {
 		if running, err := jobs.FileRunningCandidates(); err != nil {
 			run.fail("index_unreadable", "", "", err.Error())
 		} else {
@@ -224,55 +201,21 @@ func (s *Service) QueryJobs(q JobQuery) (QueryEnvelope, error) {
 	}
 
 	rows := map[string]QueryRow{}
-	physicalOK := true
+	var physicalOK bool
 	switch {
-	case q.Snapshot && indexOK:
-		for _, r := range indexed {
-			rows[r.ID] = run.indexRow(r, true)
-		}
-		physicalOK = false
-		env.Coverage.Limitations = append(env.Coverage.Limitations, "dated index observation: a job outside the index can exist; running workers were checked now")
 	case q.Snapshot:
-		if !sel.Catalogued() {
-			env.Coverage.Limitations = append(env.Coverage.Limitations, "this state root serves the file protocol: the snapshot is served by a physical scan")
-		}
-		physicalOK = run.physical(checkouts, q.RecordRoots, nil, nil, rows)
+		env.Coverage.Limitations = append(env.Coverage.Limitations, "this state root serves the file store: the snapshot is served by a physical scan")
+		physicalOK = run.physical(checkouts, q.RecordRoots, rows)
 	case q.Live && q.Active:
-		var members map[string]bool
-		var catalogIndex map[string]jobs.CatalogRow
-		if indexOK {
-			catalogIndex = indexed
-			if members, err = jobs.CatalogMembership(sel, checkouts, repoKey); err != nil {
-				run.fail("index_unreadable", "", "", err.Error())
-				members = nil
-			}
-		}
-		physicalOK = run.physical(checkouts, q.RecordRoots, catalogIndex, members, rows)
-		if !indexOK && !run.fileIndexReady {
-			env.Coverage.Limitations = append(env.Coverage.Limitations, "no catalog: every job folder in scope was opened to find active ones")
+		physicalOK = run.physical(checkouts, q.RecordRoots, rows)
+		if !run.fileIndexReady {
+			env.Coverage.Limitations = append(env.Coverage.Limitations, "running/parked indexes unreadable: every job folder in scope was opened to find active ones")
 		}
 	default:
-		physicalOK = run.physical(checkouts, q.RecordRoots, nil, nil, rows)
-		if indexOK {
-			for id, r := range indexed {
-				if _, found := rows[id]; !found {
-					row := run.indexRow(r, true)
-					row.RecordDirReason = "no folder found in the requested stores"
-					rows[id] = row
-				}
-			}
-		}
+		physicalOK = run.physical(checkouts, q.RecordRoots, rows)
 	}
 	env.Coverage.PhysicalComplete = physicalOK && len(env.Coverage.Inaccessible) == 0
-	if q.Snapshot && indexOK {
-		env.Coverage.Complete = true
-	} else {
-		env.Coverage.Complete = env.Coverage.PhysicalComplete
-	}
-	if again, err := jobs.CurrentSelection(); err != nil || again.Generation != sel.Generation || again.Protocol != sel.Protocol {
-		env.Coverage.Complete = false
-		env.Coverage.Limitations = append(env.Coverage.Limitations, "the job store's protocol changed during the query: retry")
-	}
+	env.Coverage.Complete = env.Coverage.PhysicalComplete
 
 	for _, row := range rows {
 		if !run.keep(row) {
@@ -300,24 +243,10 @@ func (s *Service) QueryJobs(q JobQuery) (QueryEnvelope, error) {
 	return env, nil
 }
 
-func (r *queryRun) readIndex(sel jobs.Selection, checkouts []string, repo string) ([]jobs.CatalogRow, error) {
-	cq := jobs.CatalogQuery{Checkouts: checkouts, Repo: repo, Session: r.q.Session, Since: r.q.Since}
-	if r.q.Active {
-		cq.Active = true
-	}
-	if len(checkouts) == 0 && repo == "" && r.q.Session == "" {
-		// Record roots alone: their IDs are joined physically.
-		return nil, nil
-	}
-	rows, err := jobs.QueryCatalog(sel, cq)
-	r.count("index_rows", len(rows))
-	return rows, err
-}
-
 // keep applies the session, active and time filters a source could not.
 func (r *queryRun) keep(row QueryRow) bool {
 	q := r.q
-	if q.Session != "" && row.AgentSession != q.Session && row.Source != "index" {
+	if q.Session != "" && row.AgentSession != q.Session {
 		return false
 	}
 	active := rowActive(row)
@@ -351,105 +280,9 @@ func rowActive(row QueryRow) bool {
 	return false
 }
 
-// indexRow is a catalog row as a listing row. probe checks a running
-// candidate's identity and, on loss, the record's atomic facts and archive.
-func (r *queryRun) indexRow(c jobs.CatalogRow, probe bool) QueryRow {
-	e := c.IndexedJob()
-	row := QueryRow{JobStatus: indexedJobStatus(e), Checkout: c.Checkout, Source: "index", IndexedAt: &c.IndexedAt, ObservedAt: c.ObservedAt}
-	row.IndexedOnly, row.IndexWarning = false, ""
-	row.TurnEnd = c.Turn
-	if c.Turn == jobs.TurnSuspended {
-		row.ResumedBy = c.NextID
-	}
-	if c.Payload.Messages != nil {
-		row.MessageStats = *c.Payload.Messages
-	}
-	row.LastMessage = c.Payload.LastMessage
-	row.LastEventAt = c.LastEventAt
-	if c.RecordDir != "" {
-		dir := c.RecordDir
-		row.RecordDir = &dir
-	} else {
-		row.RecordDirReason = "no folder recorded"
-	}
-	if c.Status == jobs.StatusRunning && probe {
-		r.count("candidates_checked", 1)
-		row.Worker = string(jobs.ProbeWorker(c.Worker))
-		if row.Worker == string(jobs.WorkerLost) || row.Worker == string(jobs.WorkerNoIdentity) {
-			row.Worker = r.explainLoss(c, row.Worker)
-		}
-		r.count("worker_"+row.Worker, 1)
-		if r.q.Progress && c.RecordDir != "" {
-			// The bounded agent.log tail (8 KiB) on the active set only.
-			r.count("progress_reads", 1)
-			if p, err := jobs.ReadProgress(filepath.Join(c.RecordDir, "agent.log")); err == nil && p.At != nil {
-				if row.LastEventAt == nil || p.At.After(*row.LastEventAt) {
-					r.count("stale_progress_corrected", 1)
-					row.LastEventAt, row.LastMessage = p.At, p.LastMessage
-				}
-			}
-		}
-	}
-	return row
-}
-
-// explainLoss checks, read-only, whether a lost-looking candidate changed
-// worker, already holds a terminal result or vanished with its archive.
-func (r *queryRun) explainLoss(c jobs.CatalogRow, observed string) string {
-	if c.RecordDir != "" {
-		job, err := os.ReadFile(filepath.Join(c.RecordDir, "job.json"))
-		if errors.Is(err, fs.ErrNotExist) {
-			return r.archived(c, observed)
-		}
-		if err != nil {
-			return string(jobs.WorkerUnknown)
-		}
-		var rec jobs.Job
-		if json.Unmarshal(job, &rec) != nil || rec.ID != c.ID {
-			return string(jobs.WorkerUnknown)
-		}
-		if jobs.IsTerminalStatus(rec.Status) {
-			return "terminal_unpublished"
-		}
-		if data, err := os.ReadFile(filepath.Join(c.RecordDir, "result.json")); err == nil {
-			var res result.Result
-			if json.Unmarshal(data, &res) == nil && isTerminalResultStatus(res.Status) {
-				return "terminal_unpublished"
-			}
-		}
-		if rec.Worker != nil && (c.Worker == nil || *rec.Worker != *c.Worker) {
-			if w := jobs.ProbeWorker(rec.Worker); w != jobs.WorkerLost {
-				return string(w)
-			}
-		}
-		if observed == string(jobs.WorkerNoIdentity) {
-			return "starting"
-		}
-		return string(jobs.WorkerLost)
-	}
-	return r.archived(c, observed)
-}
-
-func (r *queryRun) archived(c jobs.CatalogRow, observed string) string {
-	data, err := jobs.ReadArchivedResult(c.ID)
-	if err != nil {
-		return string(jobs.WorkerUnknown)
-	}
-	if data != nil {
-		var res result.Result
-		if json.Unmarshal(data, &res) == nil && res.Metadata.JobID == c.ID && sameJobDirectory(res.Metadata.CWD, c.CWD) {
-			return "terminal_unpublished"
-		}
-	}
-	if observed == string(jobs.WorkerNoIdentity) {
-		return "abandoned_start"
-	}
-	return string(jobs.WorkerLost)
-}
-
-// physical enumerates the requested stores. With an index, a settled indexed
-// name is counted and left unopened; everything else is inspected.
-func (r *queryRun) physical(checkouts, recordRoots []string, index map[string]jobs.CatalogRow, members map[string]bool, rows map[string]QueryRow) bool {
+// physical enumerates the requested stores. Under --live --active, a settled
+// indexed name is counted and left unopened; everything else is inspected.
+func (r *queryRun) physical(checkouts, recordRoots []string, rows map[string]QueryRow) bool {
 	type target struct{ dir, cwd, root string }
 	var targets []target
 	complete := true
@@ -483,11 +316,7 @@ func (r *queryRun) physical(checkouts, recordRoots []string, index map[string]jo
 			if !e.IsDir() {
 				continue
 			}
-			if active, ok := members[id]; ok && !active {
-				r.count("settled_unopened", 1)
-				continue
-			}
-			if members == nil && r.q.Live && r.q.Active && r.fileIndexReady {
+			if r.q.Live && r.q.Active && r.fileIndexReady {
 				if _, isRunning := r.runningCandidates[id]; !isRunning && !r.parkedCandidates[id] {
 					if entry, found, err := jobs.ReadIndexedJob(id); err == nil && found && jobs.IsTerminalStatus(entry.Status) {
 						r.count("settled_unopened", 1)
@@ -533,30 +362,13 @@ func (r *queryRun) physical(checkouts, recordRoots []string, index map[string]jo
 		if !found[i] {
 			continue
 		}
-		if prior, ok := rows[row.JobID]; ok && prior.Source != "index" {
+		if prior, ok := rows[row.JobID]; ok {
 			r.fail("duplicate_id", targets[i].root, row.JobID, "the same job ID is recorded in two stores: "+*prior.RecordDir+" and "+targets[i].dir)
 			continue
 		}
 		rows[row.JobID] = row
 	}
-	if index != nil {
-		// Active index candidates whose folder no requested store holds.
-		for id, c := range index {
-			if _, ok := rows[id]; ok || !catalogActive(c) {
-				continue
-			}
-			row := r.indexRow(c, true)
-			if c.RecordDir != "" {
-				if _, err := os.Stat(c.RecordDir); err == nil {
-					// Its folder lies outside the requested stores.
-					if again, ok := r.observe(c.RecordDir); ok {
-						row = again
-					}
-				}
-			}
-			rows[id] = row
-		}
-	} else if r.q.Live && len(r.runningCandidates) > 0 && len(checkouts) > 0 {
+	if r.q.Live && len(r.runningCandidates) > 0 && len(checkouts) > 0 {
 		for id, entry := range r.runningCandidates {
 			if _, ok := rows[id]; ok {
 				continue
@@ -611,10 +423,6 @@ func writeBackGoneRunning(entry jobs.IndexedJob) {
 	if jobs.IsTerminalStatus(reconciled.Status) {
 		_, _ = jobs.WriteIndexedJob(reconciled)
 	}
-}
-
-func catalogActive(c jobs.CatalogRow) bool {
-	return c.Status == jobs.StatusRunning || c.Pending || (c.Turn == jobs.TurnSuspended && c.NextID == "") || !jobs.IsTerminalStatus(c.Status)
 }
 
 // observe reads one folder lock-free into a row.

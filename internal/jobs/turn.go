@@ -263,7 +263,6 @@ var ErrClaimed = errors.New("the turn's resume is already claimed")
 // ErrClaimed when another follower holds it. The file is created exclusively,
 // so two followers can never both claim; the caller holds the job lock.
 func (s Store) ClaimResume(id string, claim ResumeClaim) error {
-	touch(pendingDir(s, id))
 	path, err := s.turnFile(id, resumeFile)
 	if err != nil {
 		return err
@@ -291,7 +290,6 @@ func (s Store) ClaimResume(id string, claim ResumeClaim) error {
 // claimer gone and its job never created or started) or marks it failed; the
 // caller holds the job lock.
 func (s Store) ReplaceResumeClaim(id string, claim ResumeClaim) error {
-	touch(pendingDir(s, id))
 	path, err := s.turnFile(id, resumeFile)
 	if err != nil {
 		return err
@@ -303,7 +301,6 @@ func (s Store) ReplaceResumeClaim(id string, claim ResumeClaim) error {
 // creating that job, so the turn can be claimed again; the caller holds the
 // job lock.
 func (s Store) ClearResumeClaim(id, job string) error {
-	touch(pendingDir(s, id))
 	claim, err := s.ReadResumeClaim(id)
 	if err != nil || claim == nil || claim.Job != job {
 		return err

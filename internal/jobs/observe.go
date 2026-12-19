@@ -135,6 +135,23 @@ func observeOnce(dir string, opts ObserveOptions) (Observation, error) {
 	return obs, nil
 }
 
+func loadJobFile(dir string) (Job, error) {
+	content, err := ReadFile(filepath.Join(dir, "job.json"))
+	if err != nil {
+		return Job{}, err
+	}
+	var job Job
+	record := storedJob{jobRecord: (*jobRecord)(&job)}
+	if err := json.Unmarshal(content, &record); err != nil {
+		return Job{}, err
+	}
+	if record.MessagingEnabled != nil {
+		job.messagingRecorded = true
+		job.MessagingEnabled = *record.MessagingEnabled
+	}
+	return job, nil
+}
+
 func parseOwner(data string) (ProcessIdentity, bool) {
 	if data == "\x00empty" {
 		return ProcessIdentity{}, false

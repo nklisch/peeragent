@@ -118,8 +118,7 @@ Usage:
   claude-pool status [--json]     Show Claude usage and model routes.
   claude-pool renewal ...         Manage private Claude subscription renewal dates.
   claude-pool --help              Manage the optional local Claude gateway.
-  peeragent catalog status|import|activate|rebuild|repair|prune
-                                  The job index's protocol and maintenance
+  peeragent catalog repair|forget Job record maintenance
                                   (peeragent catalog --help).
 
 Flags:

@@ -43,8 +43,7 @@ func IndexSessionJob(session, id, cwd string) error {
 	if err != nil {
 		return err
 	}
-	return publish(func() error { return writeIndexFile(filepath.Join(dir, id), []byte(cwd)) },
-		func(sel Selection) error { return catalogPublishSessionJob(sel, session, id, cwd) })
+	return writeIndexFile(filepath.Join(dir, id), []byte(cwd))
 }
 
 // MarkSessionIndexed says session's folder now holds every one of its jobs: a
@@ -57,18 +56,12 @@ func MarkSessionIndexed(session string) error {
 	if err != nil {
 		return err
 	}
-	return publish(func() error { return writeIndexFile(filepath.Join(dir, sessionIndexComplete), []byte("1")) },
-		func(sel Selection) error { return catalogMarkSessionComplete(sel, session) })
+	return writeIndexFile(filepath.Join(dir, sessionIndexComplete), []byte("1"))
 }
 
 // SessionIndex lists the jobs recorded for session, oldest id first, and
 // whether the list is complete.
 func SessionIndex(session string) ([]JobRef, bool, error) {
-	if sel, err := readSelection(); err != nil {
-		return nil, false, err
-	} else if sel.Catalogued() {
-		return catalogSessionIndex(sel, session)
-	}
 	dir, err := sessionIndexDir(session)
 	if err != nil {
 		return nil, false, err
@@ -175,11 +168,6 @@ func WithLaunchKey(key string, found func(KeyedLaunch) (bool, error), launch fun
 // a small folder of their ids: what `list --parked` and heavy's unwatched
 // check read without walking every job.
 func OpenContinuations() ([]JobRef, error) {
-	if sel, err := readSelection(); err != nil {
-		return nil, err
-	} else if sel.Catalogued() {
-		return catalogParked(sel)
-	}
 	path, err := indexPath("parked", "")
 	if err != nil {
 		return nil, err
@@ -229,8 +217,7 @@ func OpenContinuation(id, cwd string) error {
 	if err != nil {
 		return err
 	}
-	return publish(func() error { return writeIndexFile(path, []byte(cwd)) },
-		func(sel Selection) error { return catalogSetParked(sel, id, cwd, true) })
+	return writeIndexFile(path, []byte(cwd))
 }
 
 // CloseContinuation removes a turn from the open list once its resume is claimed.
@@ -239,10 +226,8 @@ func CloseContinuation(id string) error {
 	if err != nil {
 		return err
 	}
-	return publish(func() error {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		return nil
-	}, func(sel Selection) error { return catalogSetParked(sel, id, "", false) })
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }

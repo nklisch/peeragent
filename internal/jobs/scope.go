@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // RepoScope is a repository's membership for a listing: its live checkouts
@@ -83,16 +84,8 @@ func ResolveRepo(dir string) (RepoScope, bool, error) {
 	return scope, true, nil
 }
 
-// linkedCheckouts reads the recorded worktree links of a repository from the
-// selected protocol.
+// linkedCheckouts reads the recorded worktree links of a repository.
 func linkedCheckouts(commonDir string) ([]string, error) {
-	sel, err := readSelection()
-	if err != nil {
-		return nil, err
-	}
-	if sel.Catalogued() {
-		return CatalogCheckouts(sel, checkoutKey(commonDir))
-	}
 	root, err := recordsRoot()
 	if err != nil {
 		return nil, nil
@@ -142,4 +135,25 @@ func ResolveRepoTop(dir string) (string, bool, error) {
 	}
 	sc := resolveScope(dir)
 	return sc.checkout, sc.repo != "", nil
+}
+
+// scopeCache resolves a CWD's checkout and repository (Git common directory)
+// once per process.
+var scopeCache sync.Map
+
+type cwdScope struct{ checkout, repo string }
+
+func resolveScope(cwd string) cwdScope {
+	if v, ok := scopeCache.Load(cwd); ok {
+		return v.(cwdScope)
+	}
+	sc := cwdScope{checkout: filepath.Clean(cwd)}
+	if checkout, ok := discoverGitCheckout(cwd); ok {
+		if checkout.top != "" && filepath.IsAbs(checkout.top) {
+			sc.checkout = filepath.Clean(checkout.top)
+		}
+		sc.repo = filepath.Clean(checkout.commonDir)
+	}
+	scopeCache.Store(cwd, sc)
+	return sc
 }

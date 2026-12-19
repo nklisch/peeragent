@@ -29,10 +29,17 @@ func TestTestsNeverReachTheRealStateRoot(t *testing.T) {
 	if !strings.HasPrefix(job.LogPath, root) {
 		t.Fatalf("a fixture job landed outside the isolated root: %s", job.LogPath)
 	}
-	if err := WithMode(func(Selection) error { return nil }); err != nil {
+	if _, err := WriteIndexedJob(JobIndexEntry(job)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(modeGuardPath(root)); err != nil {
-		t.Fatalf("mode guard not in the isolated root: %v", err)
+	idxPath, err := indexPath("jobs", job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(idxPath, root) {
+		t.Fatalf("index entry landed outside the isolated root: %s", idxPath)
+	}
+	if _, err := os.Stat(idxPath); err != nil {
+		t.Fatalf("index entry not in the isolated root: %v", err)
 	}
 }

@@ -1,7 +1,6 @@
 package jobs
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,10 +10,9 @@ import (
 
 // Forget removes one settled job: its record folder and every index entry
 // naming it (compact metadata, running marker, parked entry, session
-// membership and archived result), under the job's terminal lock and the
-// protocol the root serves. It refuses a job that is not terminal, a parked
-// turn and a symlinked folder: explicit cleanup never reaches a job a
-// session may still own.
+// membership and archived result), under the job's terminal lock. It refuses
+// a job that is not terminal, a parked turn and a symlinked folder: explicit
+// cleanup never reaches a job a session may still own.
 func (s Store) Forget(id string) error {
 	dir, err := s.jobDir(id)
 	if err != nil {
@@ -50,8 +48,7 @@ func (s Store) Forget(id string) error {
 		return err
 	}
 	return WithResultLock(id, false, func() error {
-		return publish(func() error { return forgetFiles(id, session) },
-			func(sel Selection) error { return forgetRows(sel, id) })
+		return forgetFiles(id, session)
 	})
 }
 
@@ -82,25 +79,4 @@ func forgetFiles(id, session string) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-func forgetRows(sel Selection, id string) error {
-	if path, err := indexPath("results", id); err == nil {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	c, err := catalogFor(sel, true)
-	if err != nil {
-		return err
-	}
-	return c.Write(func(tx *sql.Tx) error {
-		for _, q := range []string{`DELETE FROM jobs WHERE id = ?`, `DELETE FROM archive WHERE id = ?`,
-			`DELETE FROM session_jobs WHERE id = ?`, `DELETE FROM parked WHERE id = ?`} {
-			if _, err := tx.Exec(q, id); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }

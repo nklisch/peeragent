@@ -167,7 +167,6 @@ func (s Store) writeInboxStateLocked(id string, state inboxState) error {
 	if err != nil {
 		return err
 	}
-	touch(dir)
 	return AtomicWriteFile(filepath.Join(dir, "inbox-state.json"), append(data, '\n'), 0o600)
 }
 
