@@ -44,8 +44,11 @@ type Request struct {
 	Jobs                   bool
 	All                    bool
 	Version                bool
+	Sessions               bool
 	MessageCommand         string
 	MessageJobID           string
+	MessageTo              string
+	MessageAs              string
 	Pool                   *PoolRequest
 	NoPreamble             bool
 	KeepTerminalEnv        bool
@@ -88,6 +91,9 @@ type Request struct {
 }
 
 func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Request, error) {
+	if len(args) > 0 && args[0] == "sessions" {
+		return parseSessions(args[1:])
+	}
 	if len(args) > 0 && (args[0] == "say" || args[0] == "tell" || args[0] == "inbox" || args[0] == "messages") {
 		return parseMessage(args, getwd)
 	}
@@ -374,7 +380,7 @@ func isInteractiveTTY(stdin io.Reader) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-const RealCommands = "job, list, park, finish, wait, say, tell, inbox, messages, agy-pool, codex-pool, claude-pool; controls: --jobs, --status, --result, --wait, --wait-any, --cancel"
+const RealCommands = "job, list, park, finish, wait, sessions, say, tell, inbox, messages, agy-pool, codex-pool, claude-pool; controls: --jobs, --status, --result, --wait, --wait-any, --cancel"
 
 var commandWord = regexp.MustCompile(`^[a-z][a-z-]*$`)
 

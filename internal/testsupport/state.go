@@ -13,7 +13,7 @@ import (
 func RunWithPrivateState(run func() int) int {
 	// Tests launched by a real job must not inspect or announce that job's inbox.
 	// Intentional fake CLI/target subprocesses enter their helpers before here.
-	for _, key := range []string{"PEERAGENT_JOB_ID", "PEERAGENT_JOB_DIR", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_AGENT"} {
+	for _, key := range []string{"PEERAGENT_JOB_ID", "PEERAGENT_JOB_DIR", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SESSION_NAME", "CLAUDE_SESSION_NAME", "ANTIGRAVITY_AGENT"} {
 		if err := os.Unsetenv(key); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -29,6 +29,10 @@ func RunWithPrivateState(run func() int) int {
 	}
 	defer os.RemoveAll(root)
 	if err := os.Setenv("PEERAGENT_STATE_DIR", root); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := os.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "claude-config")); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

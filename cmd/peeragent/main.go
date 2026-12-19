@@ -100,12 +100,20 @@ Usage:
                                   folder: --fresh-in DIR continues it as a new conversation
                                   there with its task and pending mail). Run it in the
                                   background and let its exit wake you.
-  peeragent say ["<text>"] [--prompt-file <path>]  (2,000 characters maximum)
+  peeragent sessions [--json | --text]
+                                  List live registered Claude Code orchestrators by name
+                                  with when each was last seen (never prints tokens).
+  peeragent say [--to NAME] [--as NAME] ["<text>"] [--prompt-file <path>]  (2,000 characters maximum)
+                                  Inside a peer job: message the launcher, or any
+                                  registered Claude session with --to NAME. Outside a
+                                  peer job: pass both --to NAME and --as SENDER.
   peeragent tell <job-id> [--cwd DIR] ['<text>'] [--prompt-file <path>]
-                                  Send a message to a running job, or queue it on a
-                                  finished job with a session for its next --resume.
-  peeragent inbox
-  peeragent messages <job-id> [--cwd DIR] [--json | --text]
+  peeragent tell --as NAME ['<text>'] [--prompt-file <path>]
+                                  Send a message to a running job (or queue it on a
+                                  finished job with a session for its next --resume),
+                                  or queue a reply in a standalone agent's --as mailbox.
+  peeragent inbox [--as NAME]
+  peeragent messages (<job-id> [--cwd DIR] | --as NAME) [--json | --text]
   peeragent --result|--wait|--cancel <job-id> [flags]
   peeragent --resume-unread <job-id> [--cwd DIR] [launch flags]
   peeragent --status|--wait-any <job-id>... [flags]
@@ -200,7 +208,25 @@ pointing at an existing replacement worktree. Single-quote tell messages to
 prevent the shell from executing backticks; use --prompt-file for longer text.
 `
 
+func isWorkerArgs(args []string) bool {
+	if len(args) > 0 && args[0] == "--start-resume" {
+		return true
+	}
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "--job-run" {
+			return true
+		}
+	}
+	return false
+}
+
 func run(args []string) error {
+	if !isWorkerArgs(args) {
+		_ = app.RegisterCurrentClaudeSession()
+	}
 	if len(args) > 0 && args[0] == "catalog" {
 		return runCatalogCommand(args[1:])
 	}
@@ -267,6 +293,13 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 			return nil
 		}
 		return runTurnCommand(ctx, req)
+	}
+	if req.Sessions {
+		if req.Help {
+			fmt.Print(usageText)
+			return nil
+		}
+		return listSessions(ctx, req)
 	}
 	if req.MessageCommand != "" {
 		return runMessageCommand(ctx, req)

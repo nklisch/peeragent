@@ -51,8 +51,56 @@ func printUnreadNotice() error {
 	return nil
 }
 
+func listSessions(ctx context.Context, req input.Request) error {
+	sessions, err := app.ListRegisteredSessions(ctx)
+	if err != nil {
+		return err
+	}
+	if req.JSON {
+		encoder := json.NewEncoder(os.Stdout)
+		for _, session := range sessions {
+			if err := encoder.Encode(session); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, err = fmt.Fprint(os.Stdout, app.FormatSessionsText(sessions, time.Now().UTC()))
+	return err
+}
+
+func writeConversation(entries []jobs.Message, asJSON bool) error {
+	encoder := json.NewEncoder(os.Stdout)
+	for _, entry := range entries {
+		if asJSON {
+			if err := encoder.Encode(entry); err != nil {
+				return err
+			}
+		} else {
+			state, reason := "", ""
+			if entry.Status != "" {
+				state = " (" + entry.Status + ")"
+			}
+			if entry.Reason != "" {
+				reason = " [" + entry.Reason + "]"
+			}
+			if _, err := fmt.Fprintf(os.Stdout, "%s %s from %s%s: %s%s\n", entry.Time.UTC().Format(time.RFC3339Nano), entry.Direction, entry.From, state, entry.Text, reason); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func runMessageCommand(ctx context.Context, req input.Request) error {
 	if req.MessageCommand == "messages" {
+		if req.MessageAs != "" {
+			entries, err := applicationService.AgentMessages(ctx, req.MessageAs)
+			if err != nil {
+				return err
+			}
+			return writeConversation(entries, req.JSON)
+		}
 		res, err := applicationService.JobMessages(ctx, app.JobRequest{CWD: req.CWD, JobID: req.MessageJobID})
 		if err != nil {
 			return err
@@ -66,28 +114,24 @@ func runMessageCommand(ctx context.Context, req input.Request) error {
 		if res.Metadata.IndexedOnly {
 			fmt.Fprintln(os.Stderr, "message history unavailable: only indexed job metadata remains")
 		}
-		encoder := json.NewEncoder(os.Stdout)
-		for _, entry := range res.Conversation {
-			if req.JSON {
-				if err := encoder.Encode(entry); err != nil {
-					return err
-				}
-			} else {
-				state, reason := "", ""
-				if entry.Status != "" {
-					state = " (" + entry.Status + ")"
-				}
-				if entry.Reason != "" {
-					reason = " [" + entry.Reason + "]"
-				}
-				if _, err := fmt.Fprintf(os.Stdout, "%s %s from %s%s: %s%s\n", entry.Time.UTC().Format(time.RFC3339Nano), entry.Direction, entry.From, state, entry.Text, reason); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return writeConversation(res.Conversation, req.JSON)
 	}
 	if req.MessageCommand == "tell" {
+		if req.MessageAs != "" {
+			from := app.CurrentClaudeSessionName()
+			if from == "" {
+				from = os.Getenv("HERDR_PANE_ID")
+			}
+			if from == "" {
+				from = os.Getenv("PEERAGENT_JOB_ID")
+			}
+			receipt, err := applicationService.TellAgentWithReceipt(ctx, req.MessageAs, from, req.TaskText)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(os.Stdout, "delivered to agent %s; %s; the agent reads its inbox with peeragent inbox --as %s\n", receipt.Name, receipt.UnreadSummary(), receipt.Name)
+			return err
+		}
 		from := os.Getenv("HERDR_PANE_ID")
 		if from == "" {
 			from = os.Getenv("PEERAGENT_JOB_ID")
@@ -122,6 +166,37 @@ func runMessageCommand(ctx context.Context, req input.Request) error {
 		}
 		return nil
 	}
+	if req.MessageCommand == "inbox" && req.MessageAs != "" {
+		return jobs.ReadAgentInbox(req.MessageAs, func(entries []jobs.Message) error {
+			encoder := json.NewEncoder(os.Stdout)
+			for _, entry := range entries {
+				if err := encoder.Encode(entry); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	if req.MessageCommand == "say" && req.MessageAs != "" {
+		if m, err := jobs.AgentMailbox(req.MessageAs); err == nil {
+			if n := m.UnreadCount(); n > 0 {
+				fmt.Fprintf(os.Stderr, "peeragent: %d unread message(s): run peeragent inbox --as %s\n", n, req.MessageAs)
+			}
+		}
+		receipt, err := applicationService.SayAs(ctx, req.MessageAs, req.MessageTo, req.TaskText)
+		if err != nil {
+			return err
+		}
+		if receipt.Status == "queued" {
+			_, err = fmt.Fprintf(os.Stdout, "queued in agent %s outbox (inspect with peeragent messages --as %s): %s; no automatic retry\n", req.MessageAs, req.MessageAs, receipt.Reason)
+		} else {
+			_, err = fmt.Fprintln(os.Stdout, receipt.Reason)
+		}
+		return err
+	}
+	if req.MessageCommand == "say" && req.MessageTo != "" && os.Getenv("PEERAGENT_JOB_ID") == "" && os.Getenv("PEERAGENT_JOB_DIR") == "" {
+		return fmt.Errorf("say --to outside a peeragent job requires --as <name>")
+	}
 	store, id, err := currentJob()
 	if err != nil {
 		return err
@@ -131,7 +206,7 @@ func runMessageCommand(ctx context.Context, req input.Request) error {
 		if err != nil {
 			return err
 		}
-		receipt, err := applicationService.Say(ctx, app.JobRequest{CWD: job.CWD, JobID: id}, req.TaskText)
+		receipt, err := applicationService.SayTo(ctx, app.JobRequest{CWD: job.CWD, JobID: id}, req.MessageTo, req.TaskText)
 		if err != nil {
 			return err
 		}
@@ -199,7 +274,7 @@ func commandReadsCurrentMailbox(req input.Request) bool {
 	if id == "" {
 		return false
 	}
-	if req.MessageCommand == "say" || req.MessageCommand == "inbox" {
+	if req.MessageAs == "" && (req.MessageCommand == "say" || req.MessageCommand == "inbox") {
 		return true
 	}
 	for _, candidate := range []string{req.StatusJobID, req.ResultJobID, req.WaitJobID} {

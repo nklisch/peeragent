@@ -17,6 +17,7 @@ type Message struct {
 	ID                string    `json:"id,omitempty"`
 	Time              time.Time `json:"time"`
 	From              string    `json:"from"`
+	To                string    `json:"to,omitempty"`
 	Text              string    `json:"text"`
 	Direction         string    `json:"direction,omitempty"`
 	Status            string    `json:"status,omitempty"`
@@ -166,6 +167,10 @@ func (s Store) readMessageFilesLocked(id string) (Mailbox, error) {
 	if err != nil {
 		return Mailbox{}, err
 	}
+	return readMessageFilesFromDir(dir)
+}
+
+func readMessageFilesFromDir(dir string) (Mailbox, error) {
 	var m Mailbox
 	for _, file := range []struct {
 		name    string
@@ -225,6 +230,10 @@ func (s Store) AppendMessageLocked(id, box string, entry Message) error {
 	if err != nil {
 		return err
 	}
+	return appendMessageToDir(dir, box, entry)
+}
+
+func appendMessageToDir(dir, box string, entry Message) error {
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return err
@@ -272,6 +281,12 @@ func (s Store) ReadInboxContext(ctx context.Context, id string, deliver func([]M
 }
 
 const InboxReadContext = "the job reads its inbox between long steps"
+
+// FormatAge formats an elapsed duration in whole seconds below a minute and
+// whole minutes at or above a minute, clamping negative values to 0s.
+func FormatAge(age time.Duration) string {
+	return unreadAge(age)
+}
 
 func unreadAge(age time.Duration) string {
 	if age < 0 {

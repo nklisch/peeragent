@@ -627,35 +627,63 @@ bin/peeragent --agent codex --model luna -- "review 20261027T161759Z-654b65f7"
 ## Job messages
 
 The launcher can reply to a running job — or queue a message on a finished job
-with a recorded session for its next `--resume` — and the job can ask its
-launcher a question without receiving terminal-control addresses:
+with a recorded session for its next `--resume` — and any agent (a peer job or
+a standalone Codex, Antigravity or Pi session) can message any live registered
+Claude Code orchestrator by name without receiving terminal-control addresses:
 
 ```sh
+peeragent sessions                           # list live registered Claude orchestrators (no tokens)
+peeragent sessions --json                    # JSON Lines, one session per line
 peeragent tell <job-id> [--cwd DIR] '<text>'  # launcher → job mailbox
 peeragent tell <job-id> --prompt-file reply.md # read a longer reply from a file
-peeragent inbox                            # job → print unread replies and mark read
+peeragent tell --as <name> '<text>'          # orchestrator → standalone agent mailbox
+peeragent inbox                              # job → print unread replies and mark read
+peeragent inbox --as <name>                  # standalone agent → print unread replies and mark read
 peeragent messages <job-id> [--cwd DIR]      # print both directions, oldest first
+peeragent messages --as <name> [--json]      # print standalone agent history without marking read
 peeragent messages <job-id> --json           # JSON Lines, one message per line
-peeragent say "<text>"                      # job → native launcher inbox, or queued for review
-peeragent say --prompt-file question.md       # file input also works for say
+peeragent say "<text>"                       # job → native launcher inbox, or queued for review
+peeragent say --to <session> "<text>"        # job → named live Claude orchestrator inbox
+peeragent say --to <session> --as <name> "<text>" # standalone agent → named Claude orchestrator
+peeragent say --prompt-file question.md      # file input also works for say (and say --to)
 ```
 
-Outbound messages always begin with:
+Whenever peeragent runs inside a Claude Code session (any user command: launch,
+wait, tell, list, sessions, etc.), it records that session's name, socket, token
+and session id in a private per-user registry under the state folder
+(`sessions/`, directory mode `0700`, files mode `0600`, matching `launcher.json`).
+The name comes from Claude Code's session metadata (`$CLAUDE_CONFIG_DIR/sessions/*.json`,
+default `~/.claude/sessions/*.json`, never reading `.key` files), then
+`CLAUDE_CODE_SESSION_NAME`/`CLAUDE_SESSION_NAME`, falling back to
+`CLAUDE_CODE_SESSION_ID`. Entries whose sockets no longer accept a connection
+are dropped when read. `peeragent sessions` lists each live orchestrator's name,
+session id and last-seen time and never prints tokens.
+
+Outbound messages always begin with a sender header:
 
 ```text
 ⟦peer · <agent> job <job-id> · <worktree basename>@<branch> · reply: peeragent tell <job-id> "…"⟧ <text>
+⟦agent · <name> · reply: peeragent tell --as <name> "…"⟧ <text>
 ```
 
+A peer job keeps its own job header and job inbox even when using `say --to`;
+an agent outside peeragent passes `--as <name>` (letters, digits, `.`, `_`, `-`)
+so the orchestrator can reply with `peeragent tell --as <name> "…"` into a
+private per-name mailbox read with `peeragent inbox --as <name>`.
+
 Body header brackets are replaced. Limits are 2,000 characters and three messages
-per five minutes per job. `say` help shows the 2,000-character cap; a rate-limit
+per five minutes per sender (per job or per `--as` name). `say` help shows the
+2,000-character cap; a rate-limit
 refusal gives the exact UTC time when the next send is allowed. `messages`
 includes timestamps, direction, sender, text and outbound delivery status, and
 does not acknowledge or consume inbox replies. Message history stays in local
-job files and terminal result archives; compact indexed metadata has no history.
-Without a safe native launcher inbox,
-`say` retains the question as `queued` in the job's `--result` conversation and
+job files, per-name agent mailboxes and terminal result archives; compact indexed metadata has no history.
+Without a safe native launcher inbox (or when a `--to` target is gone or
+unreachable),
+`say` retains the question as `queued` in the job's `--result` conversation (or
+the named agent's outbox) and
 prints an explicit queued receipt. It never writes to terminal input. Claude
-Code launchers use their recorded local socket; nested jobs use the parent job's
+Code launchers and registered sessions use their recorded local socket; nested jobs use the parent job's
 mailbox. Herdr-only and unsupported launchers queue. Transport failures also queue, without automatic retries.
 Native submission does not acknowledge acceptance or reading.
 

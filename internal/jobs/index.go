@@ -55,6 +55,12 @@ func isolatedTestRoot() (string, error) {
 	return testRoot, testRootErr
 }
 
+// StateRoot returns peeragent's per-user state directory (PEERAGENT_STATE_DIR,
+// an isolated temporary root during tests, or UserCacheDir/peeragent).
+func StateRoot() (string, error) {
+	return stateRoot()
+}
+
 func stateRoot() (string, error) {
 	root := os.Getenv("PEERAGENT_STATE_DIR")
 	if root == "" && testing.Testing() {

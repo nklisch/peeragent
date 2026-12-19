@@ -80,3 +80,86 @@ func TestMessagingPromptFileMatchesLaunchJoining(t *testing.T) {
 		t.Fatalf("literal flag: %#v %v", got, err)
 	}
 }
+
+func TestSessionsAndNamedMessagingParsing(t *testing.T) {
+	root := t.TempDir()
+	file := writeTempPrompt(t, "from file")
+	const id = "20261022T000000Z-12345678"
+
+	// sessions subcommand
+	for _, tc := range []struct {
+		args []string
+		json bool
+		help bool
+	}{
+		{[]string{"sessions"}, false, false},
+		{[]string{"sessions", "--text"}, false, false},
+		{[]string{"sessions", "--json"}, true, false},
+		{[]string{"sessions", "--help"}, false, true},
+	} {
+		req, err := Parse(tc.args, nil, nil)
+		if err != nil || !req.Sessions || req.JSON != tc.json || req.Help != tc.help {
+			t.Fatalf("%v: %#v %v", tc.args, req, err)
+		}
+	}
+	for _, bad := range [][]string{{"sessions", "extra"}, {"sessions", "--bogus"}} {
+		if _, err := Parse(bad, nil, nil); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+
+	// say --to and --as
+	req, err := Parse([]string{"say", "--to", "Native Rust client engine port", "--as", "codex-1", "hello", "--prompt-file", file}, nil, nil)
+	if err != nil || req.MessageCommand != "say" || req.MessageTo != "Native Rust client engine port" || req.MessageAs != "codex-1" || req.TaskText != "hello\n\nfrom file" {
+		t.Fatalf("say --to --as: %#v %v", req, err)
+	}
+	req, err = Parse([]string{"say", "--to", "orch-a", "peer question"}, nil, nil)
+	if err != nil || req.MessageTo != "orch-a" || req.MessageAs != "" || req.TaskText != "peer question" {
+		t.Fatalf("say --to: %#v %v", req, err)
+	}
+	for _, bad := range [][]string{
+		{"say", "--as", "codex-1", "missing target"},
+		{"say", "--to"},
+		{"say", "--to", ""},
+		{"say", "--to", "orch", "--as"},
+		{"say", "--to", "orch", "--as", "../escape", "hi"},
+		{"say", "--to", "orch", "--as", "has space", "hi"},
+	} {
+		if _, err := Parse(bad, nil, nil); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+
+	// tell --as, inbox --as, messages --as
+	req, err = Parse([]string{"tell", "--as", "codex-1", "answer", "--prompt-file", file}, nil, nil)
+	if err != nil || req.MessageCommand != "tell" || req.MessageAs != "codex-1" || req.MessageJobID != "" || req.TaskText != "answer\n\nfrom file" {
+		t.Fatalf("tell --as: %#v %v", req, err)
+	}
+	req, err = Parse([]string{"tell", "--as", "codex-1", "--", "--literal"}, nil, nil)
+	if err != nil || req.MessageAs != "codex-1" || req.TaskText != "--literal" {
+		t.Fatalf("tell --as --: %#v %v", req, err)
+	}
+	req, err = Parse([]string{"inbox", "--as", "codex-1"}, nil, nil)
+	if err != nil || req.MessageCommand != "inbox" || req.MessageAs != "codex-1" {
+		t.Fatalf("inbox --as: %#v %v", req, err)
+	}
+	req, err = Parse([]string{"messages", "--as", "codex-1", "--json"}, nil, nil)
+	if err != nil || req.MessageCommand != "messages" || req.MessageAs != "codex-1" || !req.JSON {
+		t.Fatalf("messages --as: %#v %v", req, err)
+	}
+	for _, bad := range [][]string{
+		{"tell", "--as", "codex-1"},
+		{"tell", "--as", "codex-1", "--cwd", root, "answer"},
+		{"tell", id, "--as", "codex-1", "answer"},
+		{"tell", "--as", "../bad", "answer"},
+		{"inbox", "--as"},
+		{"inbox", "--as", "codex-1", "extra"},
+		{"inbox", "--as", "../bad"},
+		{"messages", "--as", "codex-1", "--cwd", root},
+		{"messages", "--as", "codex-1", "extra"},
+	} {
+		if _, err := Parse(bad, nil, nil); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+}

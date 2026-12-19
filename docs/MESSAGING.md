@@ -155,6 +155,41 @@ The preamble and labels define the supported path, not an adversarial boundary.
 Jobs run as the same user and can read the private launcher file or contact local
 sockets directly. Private files protect against other users, not the account owner.
 
+## Cross-session orchestrator registry and `--as` mailboxes
+
+Whenever peeragent runs any user command inside a Claude Code session (excluding
+detached worker invocations), it records the session's display name,
+`CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET` and
+`CLAUDE_CODE_MESSAGING_TOKEN` under `<state>/sessions/` (directory mode `0700`,
+one JSON file per socket mode `0600`). The display name is read from Claude
+Code's own `<CLAUDE_CONFIG_DIR>/sessions/*.json` metadata (default
+`~/.claude/sessions/*.json`, preferring `<CLAUDE_PID>.json` when present and
+never opening `.key` files), then `CLAUDE_CODE_SESSION_NAME`/`CLAUDE_SESSION_NAME`,
+falling back to `CLAUDE_CODE_SESSION_ID`.
+
+When the registry is read (`peeragent sessions` or `peeragent say --to`), each
+entry's Unix socket is probed with a short connect-and-close; entries whose
+sockets no longer accept connections are removed from disk. `peeragent sessions`
+(text table or `--json` JSON Lines) prints each live session's name, session id
+and last-seen time and never prints tokens or socket paths.
+
+`peeragent say --to <name> ["<text>"] [--prompt-file <path>]` delivers to that
+registered Claude orchestrator using the same newline-delimited auth + user
+frame protocol as launcher delivery, from any shell:
+
+- Inside a peer job, it keeps the job's `⟦peer · ... · reply: peeragent tell <job-id> "…"⟧`
+  header, outbox, 2,000-character limit, 3-per-5-minute rate limit, and job inbox.
+- Outside a peer job (a standalone Codex, Antigravity or Pi session), the caller
+  passes `--as <name>` (1–64 chars `[A-Za-z0-9._-]`, starting with a letter or
+  digit). The message header is
+  `⟦agent · <name> · reply: peeragent tell --as <name> "…"⟧`, and the sender
+  gets a private per-name mailbox under `<state>/mailboxes/<sha256(name)>/`
+  (directory `0700`, files `0600`) with the same 2,000-character cap, 3-per-5-minute
+  rate limit, duplicate suppression, and queued-on-failure receipt.
+- Orchestrators reply with `peeragent tell --as <name> '<text>'` (or `--prompt-file`),
+  and the agent reads unread replies as JSONL with `peeragent inbox --as <name>`
+  (or inspects history without consuming unread replies via `peeragent messages --as <name>`).
+
 ## Visibility
 
 Single-job status metadata and multi-job status rows show `inbox_unread`,

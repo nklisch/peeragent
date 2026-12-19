@@ -39,7 +39,7 @@ func recordLauncher(job jobs.Job) error {
 			channel.PeerJob = &jobs.InboxSource{JobID: parent.ID, CWD: parent.CWD}
 		}
 	}
-	claude := parentID == "" && dir == "" && os.Getenv("CLAUDECODE") == "1" && os.Getenv("CODEX_THREAD_ID") == "" && os.Getenv("CODEX_SESSION_ID") == "" && os.Getenv("ANTIGRAVITY_AGENT") == ""
+	claude := isClaudeCodeEnv()
 	if claude {
 		channel.ClaudeSocket = os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET")
 		channel.ClaudeToken = os.Getenv("CLAUDE_CODE_MESSAGING_TOKEN")
@@ -160,6 +160,11 @@ func messageHeader(job jobs.Job) string {
 	return fmt.Sprintf("⟦peer · %s job %s · %s@%s · reply: peeragent tell %s \"…\"⟧ ", labelPart(job.Spec.Agent), job.ID, labelPart(filepath.Base(job.CWD)), labelPart(branch), job.ID)
 }
 
+func agentMessageHeader(name string) string {
+	clean := labelPart(name)
+	return fmt.Sprintf("⟦agent · %s · reply: peeragent tell --as %s \"…\"⟧ ", clean, clean)
+}
+
 func directionFormatting(r rune) bool {
 	return r == '\u200e' || r == '\u200f' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069')
 }
@@ -191,9 +196,52 @@ type SayReceipt struct {
 	Reason string
 }
 
+type AgentTellReceipt struct {
+	Name string
+	jobs.MessageStats
+}
+
+func evaluateOutbox(outbox []jobs.Message, now time.Time, rawText, sanitizedText, dest, scopeLabel string) (dup SayReceipt, refusal string) {
+	switch {
+	case strings.TrimSpace(rawText) == "":
+		return dup, "say requires message text"
+	case utf8.RuneCountInString(rawText) > 2000:
+		return dup, fmt.Sprintf("message exceeds 2,000 characters (got %d)", utf8.RuneCountInString(rawText))
+	}
+	var recent []time.Time
+	for _, prior := range outbox {
+		if !prior.Time.After(now.Add(-5 * time.Minute)) {
+			continue
+		}
+		// A pending or failed write might already have reached the recipient.
+		if prior.Text == sanitizedText && prior.To == dest && (prior.Status == "sent" || prior.Status == "pending" || prior.Status == "queued") {
+			dup = SayReceipt{Status: prior.Status, Reason: "duplicate suppressed, " + prior.Reason}
+			if prior.Status == "pending" {
+				dup.Reason = "delivery already pending, duplicate suppressed"
+			}
+			return dup, ""
+		}
+		if prior.DeliveryAttempted {
+			recent = append(recent, prior.Time)
+		}
+	}
+	if len(recent) >= 3 {
+		sort.Slice(recent, func(i, j int) bool { return recent[i].Before(recent[j]) })
+		next := recent[len(recent)-3].Add(5 * time.Minute)
+		return dup, fmt.Sprintf("rate limit: at most 3 messages per 5 minutes per %s; next send allowed at %s", scopeLabel, next.Format(time.RFC3339Nano))
+	}
+	return dup, ""
+}
+
 // Say records a pending reservation before writing to a native inbox outside the lock.
 // Pending counts against the bound too: a killed sender may have delivered.
-func (s *Service) Say(ctx context.Context, raw JobRequest, text string) (receipt SayReceipt, err error) {
+func (s *Service) Say(ctx context.Context, raw JobRequest, text string) (SayReceipt, error) {
+	return s.SayTo(ctx, raw, "", text)
+}
+
+// SayTo delivers a peer job's message to its recorded launcher (when target is
+// empty) or to a named Claude Code orchestrator from the private session registry.
+func (s *Service) SayTo(ctx context.Context, raw JobRequest, target, text string) (receipt SayReceipt, err error) {
 	req, err := s.normalizeJobRequest(ctx, raw)
 	if err != nil {
 		return receipt, err
@@ -201,7 +249,32 @@ func (s *Service) Say(ctx context.Context, raw JobRequest, text string) (receipt
 	store := jobs.NewStore(req.CWD)
 	var job jobs.Job
 	var channel LauncherChannel
-	entry := jobs.Message{Time: time.Now().UTC(), Text: messageBody(text), Status: "pending"}
+	var targetSession *registeredSession
+	target = strings.TrimSpace(target)
+	dest := target
+	targetQueued, targetRefusal := "", ""
+
+	if target != "" && strings.TrimSpace(text) != "" && utf8.RuneCountInString(text) <= 2000 {
+		resolved, lookupErr := lookupRegisteredSession(ctx, target)
+		switch {
+		case lookupErr == nil:
+			targetSession = &resolved
+			dest = resolved.Name
+			channel = LauncherChannel{
+				ClaudeSocket:  resolved.ClaudeSocket,
+				ClaudeToken:   resolved.ClaudeToken,
+				ClaudeSession: resolved.SessionID,
+			}
+		case errors.Is(lookupErr, errSessionNotFound):
+			targetQueued = lookupErr.Error()
+		case errors.Is(lookupErr, errSessionAmbiguous):
+			targetRefusal = lookupErr.Error()
+		default:
+			return receipt, fmt.Errorf("say: %w; use your handback instead", lookupErr)
+		}
+	}
+
+	entry := jobs.Message{Time: time.Now().UTC(), To: dest, Text: messageBody(text), Status: "pending"}
 	refusal, queued := "", ""
 	err = store.WithJobLock(req.JobID, func() error {
 		var err error
@@ -215,48 +288,27 @@ func (s *Service) Say(ctx context.Context, raw JobRequest, text string) (receipt
 			return err
 		}
 		entry.ID = fmt.Sprintf("%s-%d", job.ID, len(mailbox.Outbox)+1)
-		switch {
-		case strings.TrimSpace(text) == "":
-			refusal = "say requires message text"
-		case utf8.RuneCountInString(text) > 2000:
-			refusal = fmt.Sprintf("message exceeds 2,000 characters (got %d)", utf8.RuneCountInString(text))
-		default:
-			var recent []time.Time
-			for _, prior := range mailbox.Outbox {
-				if !prior.Time.After(entry.Time.Add(-5 * time.Minute)) {
-					continue
+		var dup SayReceipt
+		dup, refusal = evaluateOutbox(mailbox.Outbox, entry.Time, text, entry.Text, dest, "job")
+		if dup.Status != "" {
+			receipt = dup
+			return nil
+		}
+		if refusal == "" {
+			if target != "" {
+				refusal = targetRefusal
+				queued = targetQueued
+			} else {
+				data, err := os.ReadFile(filepath.Join(filepath.Dir(job.LogPath), "launcher.json"))
+				if os.IsNotExist(err) {
+					queued = "no recorded native launcher inbox"
+				} else if err != nil {
+					return fmt.Errorf("read launcher channel: %w", err)
+				} else if err := json.Unmarshal(data, &channel); err != nil {
+					return fmt.Errorf("decode launcher channel: %w", err)
+				} else if channel.PeerJob == nil && (channel.ClaudeSocket == "" || channel.ClaudeToken == "") {
+					queued = "launcher has no safe native inbox; terminal input delivery is disabled"
 				}
-				// A pending or failed write might already have reached the launcher.
-				if prior.Text == entry.Text && (prior.Status == "sent" || prior.Status == "pending" || prior.Status == "queued") {
-					receipt = SayReceipt{Status: prior.Status, Reason: "duplicate suppressed, " + prior.Reason}
-					if prior.Status == "pending" {
-						receipt.Reason = "delivery already pending, duplicate suppressed"
-					}
-					return nil
-				}
-				if prior.DeliveryAttempted {
-					recent = append(recent, prior.Time)
-				}
-			}
-			if len(recent) >= 3 {
-				sort.Slice(recent, func(i, j int) bool { return recent[i].Before(recent[j]) })
-				next := recent[len(recent)-3].Add(5 * time.Minute)
-				refusal = "rate limit: at most 3 messages per 5 minutes per job; next send allowed at " + next.Format(time.RFC3339Nano)
-				break
-			}
-			data, err := os.ReadFile(filepath.Join(filepath.Dir(job.LogPath), "launcher.json"))
-			if os.IsNotExist(err) {
-				queued = "no recorded native launcher inbox"
-				break
-			}
-			if err != nil {
-				return fmt.Errorf("read launcher channel: %w", err)
-			}
-			if err := json.Unmarshal(data, &channel); err != nil {
-				return fmt.Errorf("decode launcher channel: %w", err)
-			}
-			if channel.PeerJob == nil && (channel.ClaudeSocket == "" || channel.ClaudeToken == "") {
-				queued = "launcher has no safe native inbox; terminal input delivery is disabled"
 			}
 		}
 		if refusal != "" {
@@ -297,6 +349,12 @@ func (s *Service) Say(ctx context.Context, raw JobRequest, text string) (receipt
 	} else if err := deliverClaudeInbox(deliveryCtx, channel, messageHeader(job)+entry.Text); err != nil {
 		entry.Status = "queued"
 		entry.Reason = "native inbox delivery unconfirmed: " + err.Error()
+		if targetSession != nil {
+			dropSessionIfDead(ctx, *targetSession)
+		}
+	} else if targetSession != nil {
+		entry.Status = "sent"
+		entry.Reason = fmt.Sprintf("submitted to Claude Code session %q inbox; the protocol does not acknowledge acceptance", targetSession.Name)
 	} else {
 		entry.Status = "sent"
 		entry.Reason = "submitted to Claude Code's inbox; the protocol does not acknowledge acceptance"
@@ -306,6 +364,144 @@ func (s *Service) Say(ctx context.Context, raw JobRequest, text string) (receipt
 		return receipt, fmt.Errorf("record say outcome: %w; use your handback instead", err)
 	}
 	return SayReceipt{Status: entry.Status, Reason: entry.Reason}, nil
+}
+
+// SayAs delivers a message from a standalone agent (--as NAME) to a registered
+// Claude Code orchestrator (--to TARGET) with the same length, rate-limit,
+// duplicate-suppression, and queued-on-failure guarantees as job say.
+func (s *Service) SayAs(ctx context.Context, senderName, target, text string) (receipt SayReceipt, err error) {
+	if err := jobs.ValidateAgentName(senderName); err != nil {
+		return receipt, err
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return receipt, errors.New("say --as requires --to <session>")
+	}
+	var targetSession *registeredSession
+	var channel LauncherChannel
+	dest := target
+	targetQueued, targetRefusal := "", ""
+
+	if strings.TrimSpace(text) != "" && utf8.RuneCountInString(text) <= 2000 {
+		resolved, lookupErr := lookupRegisteredSession(ctx, target)
+		switch {
+		case lookupErr == nil:
+			targetSession = &resolved
+			dest = resolved.Name
+			channel = LauncherChannel{
+				ClaudeSocket:  resolved.ClaudeSocket,
+				ClaudeToken:   resolved.ClaudeToken,
+				ClaudeSession: resolved.SessionID,
+			}
+		case errors.Is(lookupErr, errSessionNotFound):
+			targetQueued = lookupErr.Error()
+		case errors.Is(lookupErr, errSessionAmbiguous):
+			targetRefusal = lookupErr.Error()
+		default:
+			return receipt, fmt.Errorf("say: %w", lookupErr)
+		}
+	}
+
+	entry := jobs.Message{Time: time.Now().UTC(), From: senderName, To: dest, Text: messageBody(text), Status: "pending"}
+	refusal, queued := "", ""
+	err = jobs.WithAgentMailboxLock(senderName, func() error {
+		mailbox, err := jobs.ReadAgentMailboxLocked(senderName)
+		if err != nil {
+			return err
+		}
+		entry.ID = fmt.Sprintf("%s-%d", senderName, len(mailbox.Outbox)+1)
+		var dup SayReceipt
+		dup, refusal = evaluateOutbox(mailbox.Outbox, entry.Time, text, entry.Text, dest, "sender")
+		if dup.Status != "" {
+			receipt = dup
+			return nil
+		}
+		if refusal == "" {
+			refusal = targetRefusal
+			queued = targetQueued
+		}
+		if refusal != "" {
+			entry.Status = "refused"
+			entry.Reason = refusal
+		} else if queued != "" {
+			entry.Status, entry.Reason = "queued", queued
+		} else {
+			entry.DeliveryAttempted = true
+		}
+		return jobs.AppendAgentMessageLocked(senderName, "outbox", entry)
+	})
+	if err != nil {
+		return receipt, fmt.Errorf("say: %w", err)
+	}
+	if receipt.Status != "" {
+		return receipt, nil
+	}
+	if refusal != "" {
+		return receipt, fmt.Errorf("say: %s", refusal)
+	}
+	if queued != "" {
+		return SayReceipt{Status: "queued", Reason: queued}, nil
+	}
+	deliveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := deliverClaudeInbox(deliveryCtx, channel, agentMessageHeader(senderName)+entry.Text); err != nil {
+		entry.Status = "queued"
+		entry.Reason = "native inbox delivery unconfirmed: " + err.Error()
+		if targetSession != nil {
+			dropSessionIfDead(ctx, *targetSession)
+		}
+	} else {
+		entry.Status = "sent"
+		entry.Reason = fmt.Sprintf("submitted to Claude Code session %q inbox; the protocol does not acknowledge acceptance", targetSession.Name)
+	}
+	err = jobs.WithAgentMailboxLock(senderName, func() error {
+		return jobs.AppendAgentMessageLocked(senderName, "outbox", entry)
+	})
+	if err != nil {
+		return receipt, fmt.Errorf("record say outcome: %w", err)
+	}
+	return SayReceipt{Status: entry.Status, Reason: entry.Reason}, nil
+}
+
+// TellAgentWithReceipt queues a reply in a standalone agent's per-name mailbox.
+func (s *Service) TellAgentWithReceipt(_ context.Context, name, from, text string) (receipt AgentTellReceipt, err error) {
+	if err := jobs.ValidateAgentName(name); err != nil {
+		return receipt, err
+	}
+	if strings.TrimSpace(text) == "" {
+		return receipt, errors.New("tell requires message text")
+	}
+	if strings.TrimSpace(from) == "" {
+		from = "launcher"
+	}
+	err = jobs.WithAgentMailboxLock(name, func() error {
+		mailbox, err := jobs.ReadAgentMailboxLocked(name)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if err := jobs.AppendAgentMessageLocked(name, "inbox", jobs.Message{Time: now, From: from, Text: text}); err != nil {
+			return err
+		}
+		stats := mailbox.StatsAt(now)
+		if stats.InboxUnread == 0 || (stats.OldestUnreadAt != nil && now.Before(*stats.OldestUnreadAt)) {
+			stats.OldestUnreadAt = &now
+			stats.OldestUnreadAge = "0s"
+		}
+		stats.InboxUnread++
+		if stats.LastMessageAt == nil || now.After(*stats.LastMessageAt) {
+			stats.LastMessageAt = &now
+		}
+		receipt = AgentTellReceipt{Name: name, MessageStats: stats}
+		return nil
+	})
+	return receipt, err
+}
+
+// AgentMessages returns inbox and outbox history for a standalone agent without
+// acknowledging unread replies.
+func (s *Service) AgentMessages(_ context.Context, name string) ([]jobs.Message, error) {
+	return jobs.AgentConversationHistory(name)
 }
 
 // TurnInbox reserves replies for one attempt so prompt delivery and an inbox

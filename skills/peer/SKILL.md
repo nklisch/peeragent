@@ -187,6 +187,12 @@ characters, 3 messages per 5 minutes. It uses a recorded Claude Code native
 inbox or parent peer job mailbox and never writes to terminal input; without a
 native channel it queues the question for `--result`.
 
+To message any live registered Claude Code orchestrator by name (from a peer job
+or a standalone agent), list live sessions with `peeragent sessions` (never prints
+tokens), send with `peeragent say --to <session> "<text>"` (adding `--as <name>`
+when outside a peer job), reply with `peeragent tell --as <name> '<text>'`, and
+read standalone replies with `peeragent inbox --as <name>`.
+
 See [references/lifecycle-and-options.md](./references/lifecycle-and-options.md)
 for reservation rules, `oldest_unread_age`, and legacy job inference details.
 
