@@ -208,7 +208,11 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   is created or spawned: any number of followers resume a turn once. A claim
   whose claimer is gone (by its recorded boot, PID and start identity) is taken
   over: a claimed job created but never started is started, and a claim whose
-  job was never created is cleared and claimed again. A Codex resume retries a
+  job was never created is cleared and claimed again. A canceled follower
+  or temporary launch failure releases the claim for the same recovery.
+  A permanent refusal stays visible in `list --parked` with its reason in
+  `resume.failed`. Following that turn reports the refusal without retrying.
+  A Codex resume retries a
   usage or capacity stop up to the suspended job's `--retry-capacity`, or 3.
   Exits `0` when the last turn finished, `1` when it failed, was canceled or
   was limited, and `4` when a resume could not start. Progress goes to stderr;
@@ -1090,7 +1094,7 @@ On a root serving the file protocol, the private per-user lookup index is stored
 `$PEERAGENT_STATE_DIR/index/...` when overridden. `session-jobs/<hash>/` holds one
 file a job of the session (its folder) and `complete` once it holds them all;
 `keys/` maps a caller key to its job; `parked/` lists suspended turns until
-their resume is claimed. Keys are hashed;
+their resume starts. Keys are hashed;
 session values are absolute working directories. Job values are compact JSON
 metadata; legacy path-only job entries are still accepted. Index directories use `0700` and
 files `0600` on Unix. Independent atomic entries support concurrent launches

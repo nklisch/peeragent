@@ -230,6 +230,75 @@ func TestAWaitSetWakesOnEveryRequiredMemberOrOnTheFirst(t *testing.T) {
 	}
 }
 
+func TestCancelledResumeCanBeFollowedAgain(t *testing.T) {
+	for _, created := range []bool{false, true} {
+		t.Run(fmt.Sprintf("created=%v", created), func(t *testing.T) {
+			fakeHeavy(t)
+			launcher := &finishingLauncher{}
+			service := NewService(Options{Launcher: launcher})
+			cwd := t.TempDir()
+			store := jobs.NewStore(cwd)
+			parked := suspendedTurn(t, service, cwd)
+			req := WaitRequest{JobID: parked.ID, CWD: cwd}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var err error
+			if created {
+				// Executable resolution runs after creation, just before spawn.
+				first := NewService(Options{Launcher: launcher, Executable: func() (string, error) {
+					cancel()
+					return "fake", nil
+				}})
+				_, _, err = first.Follow(ctx, req)
+			} else {
+				// Cancel between the follower's last context check and launch.
+				cancel()
+				_, err = service.resumeTurn(ctx, store, parked, parked.Session(), cwd, false, "resume")
+			}
+			if !errors.Is(err, context.Canceled) || launcher.count() != 0 {
+				t.Fatalf("cancel: %v, started %d", err, launcher.count())
+			}
+			open, err := service.OpenContinuations(t.Context())
+			if err != nil || len(open) != 1 || open[0].Metadata.JobID != parked.ID {
+				t.Fatalf("missing interrupted turn: %#v %v", open, err)
+			}
+			claim := open[0].Resume
+			if created != (claim != nil) || claim != nil && claim.Failed != "" {
+				t.Fatalf("resume claim after cancellation: %+v", claim)
+			}
+			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			res, code, err := service.Follow(ctx, req)
+			if err != nil || code != WaitExitFinished || launcher.count() != 1 || created && res.Metadata.JobID != claim.Job {
+				t.Fatalf("follow again: %v exit %d job %s, started %d", err, code, res.Metadata.JobID, launcher.count())
+			}
+			if open, err := service.OpenContinuations(ctx); err != nil || len(open) != 0 {
+				t.Fatalf("still parked after recovery: %#v %v", open, err)
+			}
+		})
+	}
+}
+
+func TestFailedResumeStaysListedAndIsNotRelaunched(t *testing.T) {
+	fakeHeavy(t)
+	cwd := t.TempDir()
+	calls := 0
+	service := NewService(Options{Launcher: mailboxLauncher{start: func(jobs.Job) error {
+		calls++
+		return os.ErrPermission
+	}}})
+	parked := suspendedTurn(t, service, cwd)
+	for range 2 {
+		if _, code, err := service.Follow(t.Context(), WaitRequest{JobID: parked.ID, CWD: cwd}); code != WaitExitRefused || err == nil || calls != 1 {
+			t.Fatalf("follow: %v exit %d, %d starts", err, code, calls)
+		}
+		open, err := service.OpenContinuations(t.Context())
+		if err != nil || len(open) != 1 || open[0].Metadata.JobID != parked.ID || open[0].Resume == nil || !strings.Contains(open[0].Resume.Failed, os.ErrPermission.Error()) {
+			t.Fatalf("missing failed claim: %#v %v", open, err)
+		}
+	}
+}
+
 func TestAResumeClaimLeftByADeadFollowerIsStartedOnce(t *testing.T) {
 	fakeHeavy(t)
 	followInterval, claimerPollEvery = 20*time.Millisecond, 20*time.Millisecond

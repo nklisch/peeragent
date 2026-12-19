@@ -196,6 +196,10 @@ func writeTurnResults(req input.Request, results []result.Result) error {
 			fmt.Fprintln(os.Stdout, string(encoded))
 			continue
 		}
+		if res.Resume != nil && res.Resume.Failed != "" {
+			fmt.Printf("%s resume failed (%s) in %s: %s\n", res.Metadata.JobID, res.Resume.Job, res.Metadata.CWD, res.Resume.Failed)
+			continue
+		}
 		fmt.Printf("%s suspended on %s (%s), in %s\n", res.Metadata.JobID, membersText(res.TurnEnd), res.TurnEnd.WaitSet.Mode, res.Metadata.CWD)
 	}
 	return nil
@@ -229,7 +233,9 @@ func printTurn(out *os.File, res result.Result) {
 	for _, live := range end.Unwatched {
 		fmt.Fprintf(out, "Left live outside its wait set: %s %s (%s)\n", live.Kind, live.Job, live.State)
 	}
-	if res.Resume != nil {
+	if res.Resume != nil && res.Resume.Failed != "" {
+		fmt.Fprintf(out, "Resume failed (job %s): %s\n", res.Resume.Job, res.Resume.Failed)
+	} else if res.Resume != nil {
 		fmt.Fprintf(out, "Resumed as: job %s\n", res.Resume.Job)
 	}
 	if end.Report != nil {

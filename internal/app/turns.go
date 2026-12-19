@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/agent"
@@ -450,10 +451,25 @@ func (s *Service) OpenContinuations(ctx context.Context) ([]result.Result, error
 			return nil, items[i].err
 		}
 		res := items[i].res
-		if res.TurnEnd == nil || res.TurnEnd.Kind != jobs.TurnSuspended || res.Resume != nil || res.ContinuedBy != nil {
+		if res.TurnEnd == nil || res.TurnEnd.Kind != jobs.TurnSuspended || res.ContinuedBy != nil {
 			// Resumed, continued by a later job of its session, or gone since it was listed: drop it from the list.
 			_ = jobs.CloseContinuation(ref.ID)
 			continue
+		}
+		if claim := res.Resume; claim != nil && claim.Failed == "" {
+			// A launch in progress may still fail. Leave its index entry for
+			// the launcher to close once the worker has started.
+			if claim.Claimer != nil && !claim.Claimer.Gone() {
+				continue
+			}
+			_, started, err := claimedJob(*claim)
+			if err != nil {
+				return nil, err
+			}
+			if started {
+				_ = jobs.CloseContinuation(ref.ID)
+				continue
+			}
 		}
 		out = append(out, res)
 	}
@@ -645,13 +661,31 @@ func (s *Service) resumeTurn(ctx context.Context, store jobs.Store, job jobs.Job
 	}); err != nil {
 		return "", err
 	}
-	_ = jobs.CloseContinuation(job.ID)
 	if err := s.launchResume(ctx, job, claim, prompt); err != nil {
-		claim.Failed = err.Error()
-		_ = store.WithJobLock(job.ID, func() error { return store.ReplaceResumeClaim(job.ID, claim) })
-		return "", fmt.Errorf("resume job %s: %w", job.ID, err)
+		settleErr := store.WithJobLockBlocking(job.ID, func() error {
+			return releaseResumeClaim(store, claim, err)
+		})
+		return "", fmt.Errorf("resume job %s: %w", job.ID, errors.Join(err, settleErr))
 	}
+	_ = jobs.CloseContinuation(job.ID)
 	return next, nil
+}
+
+var errResumeMismatch = errors.New("resume job ID mismatch")
+
+// Only a definite refusal closes the claim to retries. A stopped follower
+// relinquishes its identity even when the process itself is still alive.
+func releaseResumeClaim(store jobs.Store, claim jobs.ResumeClaim, cause error) error {
+	claim.Claimer = nil
+	if errors.Is(cause, fs.ErrPermission) || errors.Is(cause, fs.ErrInvalid) ||
+		errors.Is(cause, syscall.ENOEXEC) || errors.Is(cause, errResumeMismatch) {
+		claim.Failed = cause.Error()
+	} else if _, err := jobs.NewStore(claim.CWD).Load(claim.Job); errors.Is(err, fs.ErrNotExist) {
+		return store.ClearResumeClaim(claim.Turn, claim.Job)
+	} else if err != nil {
+		return fmt.Errorf("load claimed resume %s: %w", claim.Job, err)
+	}
+	return store.ReplaceResumeClaim(claim.Turn, claim)
 }
 
 func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.ResumeClaim, prompt string) error {
@@ -708,9 +742,30 @@ func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.Res
 		return err
 	}
 	if res.Metadata.JobID != claim.Job {
-		return fmt.Errorf("launched job %s, not the claimed job %s", res.Metadata.JobID, claim.Job)
+		return fmt.Errorf("%w: launched job %s, not the claimed job %s", errResumeMismatch, res.Metadata.JobID, claim.Job)
 	}
 	return nil
+}
+
+// claimedJob distinguishes a missing job from a created job still waiting
+// for a worker. Either a worker registration or a terminal result settles it.
+func claimedJob(claim jobs.ResumeClaim) (*jobs.Job, bool, error) {
+	store := jobs.NewStore(claim.CWD)
+	job, err := store.Load(claim.Job)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("load claimed resume %s: %w", claim.Job, err)
+	}
+	if job.Worker != nil || jobs.IsTerminalStatus(job.Status) {
+		return &job, true, nil
+	}
+	_, err = store.ReadPID(job.ID)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, false, fmt.Errorf("read worker PID for %s: %w", job.ID, err)
+	}
+	return &job, err == nil, nil
 }
 
 // followClaim follows a resume another follower claimed. A claim whose
@@ -723,21 +778,12 @@ func (s *Service) followClaim(ctx context.Context, store jobs.Store, job jobs.Jo
 	}
 	deadline := time.Now().Add(claimerPatience)
 	for {
-		claimed := jobs.NewStore(claim.CWD)
-		next, err := claimed.Load(claim.Job)
-		created := err == nil
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		next, started, err := claimedJob(claim)
+		if err != nil {
 			return "", err
 		}
-		started := false
-		if created {
-			if next.Worker != nil || jobs.IsTerminalStatus(next.Status) {
-				started = true
-			} else if _, pidErr := claimed.ReadPID(next.ID); pidErr == nil {
-				started = true
-			}
-		}
 		if started {
+			_ = jobs.CloseContinuation(job.ID)
 			return claim.Job, nil
 		}
 		claimerLive := claim.Claimer != nil && !claim.Claimer.Gone()
@@ -747,12 +793,16 @@ func (s *Service) followClaim(ctx context.Context, store jobs.Store, job jobs.Jo
 				return "", ctx.Err()
 			case <-time.After(claimerPollEvery):
 			}
+			current, err := store.ReadResumeClaim(job.ID)
+			if err != nil || current == nil || current.Job != claim.Job || current.Claimer == nil || current.Failed != "" {
+				return "", err // Follow rereads the released or replaced claim.
+			}
 			continue
 		}
 		if claimerLive {
 			return claim.Job, nil // still starting after the patience: follow it as recorded
 		}
-		if !created {
+		if next == nil {
 			say(fmt.Sprintf("peeragent wait: job %s's resume claim names job %s, which its claimer never created; claiming it again", job.ID, claim.Job))
 			return "", store.WithJobLock(job.ID, func() error { return store.ClearResumeClaim(job.ID, claim.Job) })
 		}
@@ -764,18 +814,19 @@ func (s *Service) followClaim(ctx context.Context, store jobs.Store, job jobs.Jo
 		// The suspended turn's lock makes one follower the starter: a second
 		// one finds the pid the first start wrote.
 		err = store.WithJobLock(job.ID, func() error {
-			if _, pidErr := claimed.ReadPID(next.ID); pidErr == nil {
-				return nil
-			}
-			current, err := claimed.Load(next.ID)
-			if err != nil || current.Worker != nil || jobs.IsTerminalStatus(current.Status) {
+			current, started, err := claimedJob(claim)
+			if err != nil || started {
 				return err
 			}
-			return s.launcher.Launch(executable, current)
+			if current == nil {
+				return fmt.Errorf("claimed job %s disappeared: %w", claim.Job, fs.ErrNotExist)
+			}
+			return s.launcher.Launch(executable, *current)
 		})
 		if err != nil {
 			return "", fmt.Errorf("start claimed resume job %s: %w", next.ID, err)
 		}
+		_ = jobs.CloseContinuation(job.ID)
 		return claim.Job, nil
 	}
 }
