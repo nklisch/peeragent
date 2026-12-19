@@ -18,56 +18,6 @@ import (
 	"github.com/nklisch/peeragent/internal/result"
 )
 
-// fakeHeavy reports queued jobs on a short check unless DIR/ended-N
-// exists. A follower sees the first job finish, or all of them with --all.
-func fakeHeavy(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	script := `#!/bin/sh
-dir="` + dir + `"
-[ "$1" = wait ] || exit 2
-shift
-slice=0; handles=""; all=0
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --all) all=1 ;;
-    --json) ;;
-    --longest) slice=$2; shift ;;
-    *) handles="$handles $1" ;;
-  esac
-  shift
-done
-if [ -f "$dir/unreachable" ]; then
-  rm "$dir/unreachable"
-  echo "heavy unavailable" >&2
-  exit 1
-fi
-if [ -f "$dir/cancelled" ]; then
-  echo '{"exit":0,"handles":[{"handle":"123","job":123,"state":"cancelled","verdict":"ended","exit":143}]}'
-  exit 0
-fi
-sep=""; out='{"handles": ['; code=0
-for h in $handles; do
-  case "$h" in *[!0-9]*) echo "heavy: $h is not a heavy job" >&2; exit 2 ;; esac
-  if [ -e "$dir/ended-$h" ] || { [ "$slice" != 1s ] && { [ "$all" = 1 ] || [ -z "$sep" ]; }; }; then
-    state=succeeded
-  else
-    state=queued
-    if [ "$slice" = 1s ]; then code=82; fi
-  fi
-  out="$out$sep{\"handle\": \"$h\", \"job\": $h, \"job_id\": \"id$h\", \"state\": \"$state\"}"; sep=", "
-done
-echo "$out]}"; exit $code
-`
-	if err := os.WriteFile(filepath.Join(dir, "heavy"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	// The end-of-turn listing of live heavy jobs reads nothing in a test.
-	t.Setenv("HEAVYD_DASHBOARD", "http://127.0.0.1:1/api/overview")
-	return dir
-}
-
 // finishingLauncher stands in for a worker whose turn hands back a report at
 // once, and counts the turns it started.
 type finishingLauncher struct {
@@ -330,7 +280,7 @@ func TestAResumeClaimLeftByADeadFollowerIsStartedOnce(t *testing.T) {
 	parked := suspendedTurn(t, service, cwd)
 
 	// A follower claimed the resume and created its job, then died before spawning it.
-	dead := exec.Command("true")
+	dead := exec.Command("heavy", "wait", "--json", "123")
 	if err := dead.Run(); err != nil {
 		t.Fatal(err)
 	}

@@ -2,8 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -14,19 +19,10 @@ import (
 
 func TestRefusedHeavySetLosesOnlyRefusedMembers(t *testing.T) {
 	dir := fakeHeavy(t)
-	// A batch refusal gives no individual answers. The process exit is
-	// deliberately the same for both causes.
-	script := `#!/bin/sh
-case " $* " in
-  *" 3 "*) code=wait_refused ;;
-  *" 2 "*) code=not_found ;;
-  *) echo '{"handles":[{"handle":"1","state":"succeeded","exit":0}]}' ; exit 0 ;;
-esac
-echo '{"type":"error","contract":{"kind":"Refused","cause":{"source":"heavy","code":"'$code'"}}}'
-exit 125
-`
-	if err := os.WriteFile(filepath.Join(dir, "heavy"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	for _, marker := range []string{"not_found-2", "wait_refused-3"} {
+		if err := os.WriteFile(filepath.Join(dir, marker), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -66,4 +62,82 @@ func TestHeavyOutageIsNeverAMemberEnd(t *testing.T) {
 			t.Fatalf("wanted one outage notice, got %q", notices)
 		}
 	})
+}
+
+// Install the test binary as heavy so the follower exercises the same
+// subprocess and JSON boundary on every platform.
+func fakeHeavy(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	name := "heavy"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	bin, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HEAVYD_DASHBOARD", "http://127.0.0.1:1/api/overview")
+	return dir
+}
+
+// Short checks report queued jobs unless ended-N exists. A follower sees
+// the first job finish, or all jobs with --all.
+func fakeHeavyMain() int {
+	if len(os.Args) < 2 || os.Args[1] != "wait" {
+		return 2
+	}
+	flags := flag.NewFlagSet("wait", flag.ContinueOnError)
+	all := flags.Bool("all", false, "")
+	longest := flags.Duration("longest", 0, "")
+	flags.Bool("json", false, "")
+	if err := flags.Parse(os.Args[2:]); err != nil {
+		return 2
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return 1
+	}
+	dir := filepath.Dir(path)
+	marked := func(name string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+		return err == nil
+	}
+	if os.Remove(filepath.Join(dir, "unreachable")) == nil {
+		fmt.Fprintln(os.Stderr, "heavy unavailable")
+		return 125
+	}
+	if marked("cancelled") {
+		fmt.Println(`{"exit":0,"handles":[{"handle":"123","job":123,"state":"cancelled","verdict":"ended","exit":143}]}`)
+		return 0
+	}
+	var answers []heavyAnswer
+	code := 0
+	for i, h := range flags.Args() {
+		for _, cause := range []string{"not_found", "wait_refused"} {
+			if marked(cause + "-" + h) {
+				fmt.Printf(`{"type":"error","contract":{"kind":"Refused","cause":{"source":"heavy","code":%q}}}`, cause)
+				return 125
+			}
+		}
+		n, err := strconv.Atoi(h)
+		if err != nil {
+			return 2
+		}
+		state := "queued"
+		if marked("ended-"+h) || *longest > time.Second && (*all || i == 0) {
+			state = "succeeded"
+		} else if *longest == time.Second {
+			code = 82
+		}
+		answers = append(answers, heavyAnswer{Handle: h, Job: &n, JobID: "id" + h, State: state})
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"handles": answers}); err != nil {
+		return 1
+	}
+	return code
 }
