@@ -37,6 +37,12 @@ func StartResumeWorker(id, cwd string, attempt ...string) error {
 	if err != nil {
 		return err
 	}
+	return startResumeWorker(id, cwd, delegated, func(job jobs.Job) error {
+		return (ProcessLauncher{}).launchDetached(executable, job)
+	})
+}
+
+func startResumeWorker(id, cwd, delegated string, spawn func(jobs.Job) error) error {
 	store := jobs.NewStore(cwd)
 	job, err := store.Load(id)
 	if err != nil {
@@ -76,8 +82,10 @@ func StartResumeWorker(id, cwd string, attempt ...string) error {
 			if err != nil {
 				return err
 			}
-			// The job lock is released here, before spawning.
-			return (ProcessLauncher{}).launchDetached(executable, reserved)
+			// A retry after a failed spawn owns this reservation. Another
+			// starter still needs its own delegation or proof we are gone.
+			delegated = reserved.Attempt
+			return spawn(reserved)
 		})
 		return err == nil, err
 	})
