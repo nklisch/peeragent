@@ -18,9 +18,8 @@ import (
 	"github.com/nklisch/peeragent/internal/result"
 )
 
-// fakeHeavy puts a heavy on PATH whose jobs end when the test touches
-// DIR/ended-N: `wait --longest` reports each handle's state as heavy's JSON
-// does, and a follower wait returns at once with each job's end.
+// fakeHeavy reports queued jobs on a short check unless DIR/ended-N
+// exists. A follower sees the first job finish, or all of them with --all.
 func fakeHeavy(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -28,10 +27,10 @@ func fakeHeavy(t *testing.T) string {
 dir="` + dir + `"
 [ "$1" = wait ] || exit 2
 shift
-slice=0; handles=""; all=""
+slice=0; handles=""; all=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --all) all=" --all" ;;
+    --all) all=1 ;;
     --json) ;;
     --longest) slice=$2; shift ;;
     *) handles="$handles $1" ;;
@@ -47,11 +46,15 @@ if [ -f "$dir/cancelled" ]; then
   echo '{"exit":0,"handles":[{"handle":"123","job":123,"state":"cancelled","verdict":"ended","exit":143}]}'
   exit 0
 fi
-if [ "$slice" != 1s ]; then echo "wait$all$handles" >> "$dir/waits"; fi
 sep=""; out='{"handles": ['; code=0
 for h in $handles; do
   case "$h" in *[!0-9]*) echo "heavy: $h is not a heavy job" >&2; exit 2 ;; esac
-  if [ "$slice" != 1s ] || [ -e "$dir/ended-$h" ]; then state=succeeded; else state=queued; code=82; fi
+  if [ -e "$dir/ended-$h" ] || { [ "$slice" != 1s ] && { [ "$all" = 1 ] || [ -z "$sep" ]; }; }; then
+    state=succeeded
+  else
+    state=queued
+    if [ "$slice" = 1s ]; then code=82; fi
+  fi
   out="$out$sep{\"handle\": \"$h\", \"job\": $h, \"job_id\": \"id$h\", \"state\": \"$state\"}"; sep=", "
 done
 echo "$out]}"; exit $code
@@ -211,22 +214,40 @@ func TestFollowerRetriesAfterHeavyOutageAndResumesOnCancellation(t *testing.T) {
 }
 
 func TestAWaitSetWakesOnEveryRequiredMemberOrOnTheFirst(t *testing.T) {
-	heavyDir := fakeHeavy(t)
-	cwd := t.TempDir()
-	both := []jobs.WaitMember{{Kind: RunnerHeavy, Handle: "1", Required: true}, {Kind: RunnerHeavy, Handle: "2", Required: true}}
-	WaitMembers(context.Background(), cwd, jobs.WaitSet{Mode: jobs.WaitAll, Members: both})
-	WaitMembers(context.Background(), cwd, jobs.WaitSet{Mode: jobs.WaitFirst, Members: both})
-	optional := []jobs.WaitMember{both[0], {Kind: RunnerHeavy, Handle: "3"}}
-	ends := WaitMembers(context.Background(), cwd, jobs.WaitSet{Mode: jobs.WaitAll, Members: optional})
-	waits, err := os.ReadFile(filepath.Join(heavyDir, "waits"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.TrimSpace(string(waits)); got != "wait --all 1 2\nwait 1 2\nwait --all 1" {
-		t.Fatalf("heavy waits:\n%s", got)
-	}
-	if len(ends) != 2 || !strings.Contains(strings.Join(ends, "\n"), "heavy 3 (optional)") {
-		t.Fatalf("optional member's state missing from the resume: %q", ends)
+	for _, tc := range []struct {
+		name     string
+		first    bool
+		optional []string
+		want     []string
+	}{
+		{"all", false, []string{"3"}, []string{"#123 ended: succeeded", "#2 ended: succeeded", "heavy 3 (optional) still going: queued"}},
+		{"first", true, nil, []string{"#123 ended: succeeded", "#2 still going: queued"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeHeavy(t)
+			cwd := t.TempDir()
+			store := jobs.NewStore(cwd)
+			service := NewService(Options{Launcher: &finishingLauncher{}})
+			parked := suspendedTurn(t, service, cwd)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if _, err := service.Park(ctx, ParkRequest{Store: store, JobID: parked.ID, Follower: true, Handles: []string{"2"}, Optional: tc.optional, First: tc.first}); err != nil {
+				t.Fatal(err)
+			}
+			res, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+			if err != nil || code != WaitExitFinished {
+				t.Fatalf("follow: %v exit %d", err, code)
+			}
+			prompt, err := store.ReadPrompt(res.Metadata.JobID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(prompt, want) {
+					t.Fatalf("missing %q in resume prompt %q", want, prompt)
+				}
+			}
+		})
 	}
 }
 
