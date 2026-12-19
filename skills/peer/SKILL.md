@@ -213,7 +213,8 @@ this command as `metadata.wait_command`):
 park HANDLE...` and ended its turn is resumed once, when those jobs end, with
 their results, and `wait` prints the result of the turn that finally hands back,
 with `turn_end` (`finished` with the report it declared through `--returns`, or
-`canceled`, `limited`, `failed`). It exits `0` finished, `1` stopped otherwise,
+`canceled`, `limited`, `failed`). A turn's processes end with the turn; to leave
+work running, submit it with `heavy --detach` and park on it. It exits `0` finished, `1` stopped otherwise,
 `4` when a resume could not start: a turn whose folder was removed continues as
 a fresh conversation with `wait <job-id> --fresh-in <replacement-folder>`. Any
 number of followers resume a turn once. When a turn's end lists live jobs it left

@@ -64,9 +64,11 @@ type Interactive struct {
 	exitErr    error
 	gone       chan struct{}
 
-	finishOnce sync.Once
-	exitCode   int
-	finishErr  error
+	finishOnce   sync.Once
+	exitCode     int
+	finishErr    error
+	scopeAttempt *attemptScope
+	scopeOutcome attemptResult
 }
 
 // StartInteractive starts the target with the job environment and the
@@ -78,13 +80,16 @@ func StartInteractive(ctx context.Context, opts InteractiveOptions) (*Interactiv
 	if err != nil {
 		return nil, fmt.Errorf("run %s: %w", opts.Name, err)
 	}
-	guardCommand(ctx, cmd)
+	attempt, err := beginAttemptScope(ctx, cmd)
+	if err != nil {
+		return nil, fmt.Errorf("prepare %s scope: %w", opts.Name, err)
+	}
 	cmd.Dir = opts.CWD
 	cmd.Env = append(withoutVariables(jobEnvironment(ctx, targetEnvironment(cmd.Environ(), opts.KeepTerminalEnv)), opts.EnvRemoved), opts.Env...)
 	prepareOwnedCommand(cmd)
 	// A descendant holding stderr cannot hold the reap past this.
 	cmd.WaitDelay = outputDrainGrace
-	p := &Interactive{cmd: cmd, inputDone: make(chan struct{}), outputDone: make(chan struct{}), exited: make(chan struct{}), gone: make(chan struct{})}
+	p := &Interactive{cmd: cmd, scopeAttempt: attempt, inputDone: make(chan struct{}), outputDone: make(chan struct{}), exited: make(chan struct{}), gone: make(chan struct{})}
 	p.inputWake = sync.NewCond(&p.inputMu)
 	cmd.Stderr = &p.stderr
 	stdin, err := cmd.StdinPipe()
@@ -96,12 +101,21 @@ func StartInteractive(ctx context.Context, opts InteractiveOptions) (*Interactiv
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		if attempt != nil {
+			_ = attempt.end()
+		}
 		return nil, fmt.Errorf("run %s: %w", opts.Name, err)
+	}
+	if attempt != nil {
+		attempt.startWatch()
 	}
 	owned, err := ownProcessTree(cmd)
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		if attempt != nil {
+			_ = attempt.end()
+		}
 		return nil, fmt.Errorf("own target process: %w", err)
 	}
 	p.stdin, p.stdout, p.owned = stdin, stdout, owned
@@ -319,6 +333,9 @@ func (p *Interactive) finish(ctx context.Context, grace time.Duration) (int, err
 	drain.Stop()
 	err := p.owned.reap()
 	p.owned.release()
+	if p.scopeAttempt != nil {
+		p.scopeOutcome = p.scopeAttempt.end()
+	}
 	code := 0
 	var exitErr *exec.ExitError
 	switch {
@@ -350,6 +367,29 @@ func (p *Interactive) Stdout() string {
 
 // Stderr is what the target has written to stderr so far.
 func (p *Interactive) Stderr() string { return p.stderr.String() }
+
+// ScopeUnit returns the systemd scope unit (or slice/unit for a non-default
+// slice) holding this interactive target, or "" when running without a scope.
+func (p *Interactive) ScopeUnit() string {
+	return p.scopeAttempt.scopeRef()
+}
+
+// ApplyScopeResult attaches this attempt's finalized memory stats, surviving
+// process list, and memory guard description onto r after Finish.
+func (p *Interactive) ApplyScopeResult(r *Result) {
+	if r == nil {
+		return
+	}
+	if p.scopeOutcome.memoryGuard != "" {
+		r.MemoryGuard = p.scopeOutcome.memoryGuard
+	}
+	if p.scopeOutcome.memory != nil {
+		r.Memory = p.scopeOutcome.memory
+	}
+	if len(p.scopeOutcome.leftRunning) > 0 {
+		r.LeftRunning = p.scopeOutcome.leftRunning
+	}
+}
 
 type lockedBuffer struct {
 	mu  sync.Mutex

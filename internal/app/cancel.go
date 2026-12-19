@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/heavy"
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/result"
@@ -132,22 +133,30 @@ func (s *Service) CancelJob(ctx context.Context, raw JobRequest) (result.Result,
 		return cancelResult, nil
 	}
 
+	var controllerErr error
 	pid, err = store.ReadPID(job.ID)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return cancelResult, nil
+		if !errors.Is(err, fs.ErrNotExist) {
+			if job.Scope != "" {
+				_ = executil.StopScope(job.Scope)
+			}
+			return cancelResult, fmt.Errorf("read async job %q pid: %w", job.ID, err)
 		}
-		return cancelResult, fmt.Errorf("read async job %q pid: %w", job.ID, err)
-	}
-	var controllerErr error
-	if pid > 0 && job.Worker != nil && job.Worker.PID == pid && job.Worker.StartTime != "" && !job.Worker.Gone() {
+	} else if pid > 0 && job.Worker != nil && job.Worker.PID == pid && job.Worker.StartTime != "" && !job.Worker.Gone() {
 		// This call intentionally does not receive ctx. Once cancellation is
 		// persisted, TERM/KILL cleanup must finish after caller interruption.
 		controllerErr = s.processController.TerminateAndWait(*job.Worker, cancelTermGrace, cancelKillGrace)
 	}
+	var scopeErr error
+	if job.Scope != "" {
+		scopeErr = executil.StopScope(job.Scope)
+	}
 	removeErr := store.RemovePID(job.ID)
 	if controllerErr != nil {
 		return cancelResult, controllerErr
+	}
+	if scopeErr != nil {
+		return cancelResult, scopeErr
 	}
 	if removeErr != nil {
 		return cancelResult, fmt.Errorf("remove async job %q pid: %w", job.ID, removeErr)

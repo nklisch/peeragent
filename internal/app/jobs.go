@@ -257,6 +257,7 @@ func jobStatusResult(req JobRequest, job jobs.Job) result.Result {
 		Verification: []result.Verification{},
 		Metadata: result.Metadata{
 			Version:          cmp.Or(job.Version, version.Version),
+			MemoryGuard:      job.MemoryGuard,
 			Model:            job.Spec.Model,
 			Effort:           job.Spec.Effort,
 			ResumeWarning:    job.ResumeWarning,
@@ -293,6 +294,7 @@ func runningJobResultForRequest(req JobRequest, job jobs.Job) result.Result {
 		Verification: []result.Verification{},
 		Metadata: result.Metadata{
 			Version:          cmp.Or(job.Version, version.Version),
+			MemoryGuard:      job.MemoryGuard,
 			Agent:            job.Spec.Agent,
 			IndexWarning:     job.IndexWarning,
 			StartedAt:        &job.CreatedAt,

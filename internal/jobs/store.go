@@ -85,6 +85,15 @@ type Job struct {
 	ResumeOf *JobRef `json:"resume_of,omitempty"`
 	// TurnEnd is the turn's sealed end, written by its worker with the result.
 	TurnEnd *TurnEnd `json:"turn_end,omitempty"`
+	// Scope is the systemd user scope unit holding the current attempt's target
+	// tree, written before the attempt starts so cancellation and dead-worker
+	// sealing can stop it by name.
+	Scope string `json:"scope,omitempty"`
+	// MemoryGuard describes the scope/memory containment active for this job.
+	MemoryGuard string `json:"memory_guard,omitempty"`
+	// WorkerScopeNote records why a worker stayed outside peerworkers.slice
+	// when launched from outside peeragent.slice.
+	WorkerScopeNote string `json:"worker_scope_note,omitempty"`
 }
 
 // A pointer distinguishes an absent legacy marker from an explicitly disabled

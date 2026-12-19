@@ -134,10 +134,69 @@ func fakeHeavyMain() int {
 		} else if *longest == time.Second {
 			code = 82
 		}
-		answers = append(answers, heavyAnswer{Handle: h, Job: &n, JobID: "id" + h, State: state})
+		answer := heavyAnswer{Handle: h, Job: &n, JobID: "id" + h, State: state}
+		if rawScope, err := os.ReadFile(filepath.Join(dir, "client-scope-"+h)); err == nil {
+			answer.ClientScope = strings.TrimSpace(string(rawScope))
+		}
+		answers = append(answers, answer)
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"handles": answers}); err != nil {
 		return 1
 	}
 	return code
+}
+
+func TestParkRefusesMemberInOwnScopeAndAllowsOthers(t *testing.T) {
+	dir := fakeHeavy(t)
+	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
+	cwd := t.TempDir()
+	store := jobs.NewStore(cwd)
+	job, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Model: "astra"}, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(Options{})
+	origScope := currentScopeUnit
+	currentScopeUnit = func() string { return "peeragent-" + job.ID + "-1.scope" }
+	t.Cleanup(func() { currentScopeUnit = origScope })
+
+	// Same scope (with slice prefix) is refused.
+	if err := os.WriteFile(filepath.Join(dir, "client-scope-10"), []byte("peeragent.slice/peeragent-"+job.ID+"-1.scope\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Park(t.Context(), ParkRequest{Store: store, JobID: job.ID, Handles: []string{"10"}})
+	if err == nil || !strings.Contains(err.Error(), "heavy --detach") || !strings.Contains(err.Error(), "directly") {
+		t.Fatalf("expected refusal naming heavy --detach and direct runs, got %v", err)
+	}
+
+	// Same scope (bare unit name, as heavy H1 emits) is refused even when park's
+	// own cgroup path has a non-unit child subcgroup under that scope.
+	currentScopeUnit = func() string {
+		return "/user.slice/user-1000.slice/user@1000.service/peeragent.slice/peeragent-" + job.ID + "-1.scope/sub"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client-scope-11"), []byte("peeragent-"+job.ID+"-1.scope\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Park(t.Context(), ParkRequest{Store: store, JobID: job.ID, Handles: []string{"11"}}); err == nil {
+		t.Fatal("expected refusal for bare matching unit name under nested subcgroup")
+	}
+
+	// A member moved to heavyclients.slice parks cleanly.
+	if err := os.WriteFile(filepath.Join(dir, "client-scope-12"), []byte("heavy-client-12.scope\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A member reporting no client_scope (empty or JSON null) parks cleanly.
+	receipt, err := service.Park(t.Context(), ParkRequest{Store: store, JobID: job.ID, Handles: []string{"12", "13"}})
+	if err != nil || len(receipt.Members) != 2 {
+		t.Fatalf("control park failed: receipt=%+v err=%v", receipt, err)
+	}
+
+	// Verify explicit JSON null client_scope unmarshals cleanly to empty string.
+	var parsed heavyWaitResult
+	if err := json.Unmarshal([]byte(`{"handles":[{"handle":"14","job":14,"state":"succeeded","client_scope":null}]}`), &parsed); err != nil {
+		t.Fatalf("unmarshal null client_scope: %v", err)
+	}
+	if len(parsed.Handles) != 1 || parsed.Handles[0].ClientScope != "" {
+		t.Fatalf("unexpected parsed null client_scope: %+v", parsed.Handles)
+	}
 }

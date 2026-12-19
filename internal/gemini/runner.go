@@ -86,18 +86,27 @@ var limits = struct {
 	// A turn has no time limit: a long command keeps agy quiet for as long as
 	// it runs. After turnQuiet with no word from agy, peeragent asks whether
 	// agy still answers; with no answer, and nothing else, within
-	// aliveWithin, the turn has stalled and agy is stopped.
+	// aliveWithin, the turn has stalled. If the attempt's own scope shows
+	// memory or CPU "full" pressure over the last minute at or above
+	// stallPressurePct, grant one stallExtension before failing as local_stall.
 	turnQuiet, aliveWithin time.Duration
+	stallExtension         time.Duration
+	stallPressurePct       float64
 }{
-	finish:      30 * time.Second,
-	cancel:      2 * time.Second,
-	cancelExit:  1500 * time.Millisecond,
-	setupQuiet:  2 * time.Minute,
-	turnQuiet:   5 * time.Minute,
-	aliveWithin: time.Minute,
+	finish:           30 * time.Second,
+	cancel:           2 * time.Second,
+	cancelExit:       1500 * time.Millisecond,
+	setupQuiet:       2 * time.Minute,
+	turnQuiet:        5 * time.Minute,
+	aliveWithin:      time.Minute,
+	stallExtension:   2 * time.Minute,
+	stallPressurePct: 25.0,
 }
 
-var lookPath = exec.LookPath
+var (
+	lookPath          = exec.LookPath
+	readScopePressure = executil.ScopePressure
+)
 
 // windowsOverride lets Gemini jobs run on Windows, accepting what
 // windowsRefusal names.
@@ -157,7 +166,7 @@ func RunAttempt(ctx context.Context, opts Options) (Attempt, Result, error) {
 	if opts.Watch != nil {
 		unwatch = opts.Watch(proc.Pid())
 	}
-	c := &conversation{ctx: ctx, conn: connect(proc, t.update, answerRequest), opts: opts, turn: t}
+	c := &conversation{ctx: ctx, conn: connect(proc, t.update, answerRequest), opts: opts, turn: t, scopeUnit: proc.ScopeUnit()}
 	evidence, direct, runErr := c.run()
 	if unwatch != nil {
 		unwatch(runErr == nil)
@@ -201,6 +210,7 @@ func RunAttempt(ctx context.Context, opts Options) (Attempt, Result, error) {
 	}
 
 	result := attempt.result(proc.Stdout(), stderr)
+	proc.ApplyScopeResult(&result)
 	if attempt.Outcome.Kind == KindFailed && exitCode > 0 {
 		result.ExitCode = exitCode
 	}
@@ -225,6 +235,7 @@ func (a Attempt) result(stdout, stderr string) Result {
 		AgentSession:   a.Session,
 		TurnStarted:    a.TurnStarted,
 		AgentLogPath:   a.LogPath,
+		Failure:        a.Outcome.Failure,
 		FailureMessage: a.Outcome.Message,
 	}
 	switch a.Outcome.Kind {
@@ -297,11 +308,12 @@ func claimLogPath(dir string) (path string, keep bool) {
 
 // conversation drives one attempt's requests.
 type conversation struct {
-	ctx     context.Context
-	conn    *acpConn
-	opts    Options
-	turn    *turn
-	session string
+	ctx       context.Context
+	conn      *acpConn
+	opts      Options
+	turn      *turn
+	session   string
+	scopeUnit string
 	// stalled says agy stopped answering; it gets no grace to shut down.
 	stalled bool
 }
@@ -589,9 +601,11 @@ func (c *conversation) prompt() (turnEvidence, *Outcome, error) {
 		aliveID    int64
 		aliveReply <-chan rpcMessage
 		aliveBy    <-chan time.Time
+		extended   bool
 	)
 	heard := func() {
 		quiet.Reset(limits.turnQuiet)
+		extended = false
 		if aliveReply != nil {
 			c.conn.forget(aliveID)
 			aliveReply, aliveBy = nil, nil
@@ -625,10 +639,30 @@ func (c *conversation) prompt() (turnEvidence, *Outcome, error) {
 			}
 			aliveBy = time.After(limits.aliveWithin)
 		case <-aliveBy:
+			memPct, cpuPct, ok := readScopePressure(c.scopeUnit)
+			localPressure := ok && (memPct >= limits.stallPressurePct || cpuPct >= limits.stallPressurePct)
+			if localPressure && !extended {
+				extended = true
+				c.conn.forget(aliveID)
+				aliveID, aliveReply, err = c.conn.start("peeragent/alive", map[string]any{})
+				if err != nil {
+					aliveReply = nil
+				}
+				aliveBy = time.After(limits.stallExtension)
+				continue
+			}
 			c.conn.forget(id)
 			c.conn.forget(aliveID)
 			_ = c.conn.notify("session/cancel", map[string]any{"sessionId": c.session})
 			c.stalled = true
+			if localPressure || extended {
+				silent := limits.turnQuiet + limits.aliveWithin + limits.stallExtension
+				return c.turn.evidence(turnEvidence{}), &Outcome{
+					Kind:    KindFailed,
+					Failure: executil.FailureLocalStall,
+					Message: fmt.Sprintf("Antigravity stalled under local memory/CPU pressure (memory %.1f%%, cpu %.1f%% full avg60) for %s; it was stopped", memPct, cpuPct, silent),
+				}, nil
+			}
 			silent := limits.turnQuiet + limits.aliveWithin
 			return c.turn.evidence(turnEvidence{}), &Outcome{Kind: KindFailed, Message: fmt.Sprintf("Antigravity stopped answering: nothing for %s during the turn, and no answer when asked; it was stopped", silent)}, nil
 		}

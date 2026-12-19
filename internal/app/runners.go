@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
@@ -89,14 +90,15 @@ type heavyWaitResult struct {
 }
 
 type heavyAnswer struct {
-	Handle  string   `json:"handle"`
-	Job     *int     `json:"job"`
-	JobID   string   `json:"job_id"`
-	State   string   `json:"state"`
-	Verdict string   `json:"verdict"`
-	Exit    *int     `json:"exit"`
-	Tail    []string `json:"tail"`
-	Detail  string   `json:"detail"`
+	Handle      string   `json:"handle"`
+	Job         *int     `json:"job"`
+	JobID       string   `json:"job_id"`
+	State       string   `json:"state"`
+	Verdict     string   `json:"verdict"`
+	Exit        *int     `json:"exit"`
+	Tail        []string `json:"tail"`
+	Detail      string   `json:"detail"`
+	ClientScope string   `json:"client_scope"`
 }
 
 func (a heavyAnswer) ended() bool {
@@ -138,10 +140,16 @@ func (a heavyAnswer) summary(optional bool) string {
 // heavyLiveStates are the states of a heavy job that has not ended.
 var heavyLiveStates = map[string]bool{"queued": true, "placing": true, "preparing": true, "running": true, "collecting": true, "awaiting_client": true}
 
+var currentScopeUnit = executil.CurrentScopeUnit
+
 // CheckHandles asks heavy, in one slice of `heavy wait`, whether it knows each
 // handle and whether the job has already ended. A refusal names heavy's own
 // words.
 func CheckHandles(ctx context.Context, dir string, handles []RunnerHandle) ([]jobs.WaitMember, error) {
+	return checkHandlesForScope(ctx, dir, handles, "")
+}
+
+func checkHandlesForScope(ctx context.Context, dir string, handles []RunnerHandle, selfScope string) ([]jobs.WaitMember, error) {
 	members := make([]jobs.WaitMember, len(handles))
 	args := []string{"wait", "--all", "--longest", "1s", "--json"}
 	for i, handle := range handles {
@@ -159,6 +167,7 @@ func CheckHandles(ctx context.Context, dir string, handles []RunnerHandle) ([]jo
 	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
 		return nil, fmt.Errorf("heavy wait gave no JSON answer (exit %d): %s", code, firstLine(errText+out))
 	}
+	selfUnit := executil.ScopeUnitName(selfScope)
 	for i, handle := range handles {
 		if i >= len(parsed.Handles) {
 			break
@@ -169,6 +178,9 @@ func CheckHandles(ctx context.Context, dir string, handles []RunnerHandle) ([]jo
 				answer = each
 				break
 			}
+		}
+		if selfUnit != "" && answer.ClientScope != "" && executil.ScopeUnitName(answer.ClientScope) == selfUnit {
+			return nil, fmt.Errorf("handle %s's heavy client sits in this turn's own scope (%s) and would die when this turn ends; submit it with `heavy --detach` so it leaves the turn's scope, or wait for it inside this turn if heavy runs it directly", handle.Given, selfUnit)
 		}
 		if answer.Job != nil {
 			members[i].Handle = fmt.Sprint(*answer.Job)

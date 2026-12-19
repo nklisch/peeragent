@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/gemini"
 	"github.com/nklisch/peeragent/internal/input"
+	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/prompt"
 	"github.com/nklisch/peeragent/internal/result"
 	"github.com/nklisch/peeragent/internal/zai"
@@ -20,7 +23,27 @@ import (
 type targetExecutor struct{}
 
 func (targetExecutor) Execute(ctx context.Context, delegation input.Delegation) (execution executil.Result, err error) {
-	ctx, finish := executil.WithMemoryGuard(ctx)
+	jobID := executil.JobID(ctx)
+	guardOpts := executil.MemoryGuardOptions{
+		JobID:        jobID,
+		OnScopeStart: jobScopeRecorder(jobID, delegation.CWD),
+		OnOOMKill:    jobOOMInboxNotifier(jobID, delegation.CWD),
+	}
+	ctx, finish, guardErr := executil.WithMemoryGuard(ctx, guardOpts)
+	if guardErr != nil {
+		if errors.Is(guardErr, executil.ErrScopeUnavailable) {
+			return executil.Result{
+				ExitCode:       1,
+				Failure:        executil.FailureScopeUnavailable,
+				FailureMessage: guardErr.Error(),
+				MemoryGuard:    "unavailable: " + guardErr.Error(),
+			}, guardErr
+		}
+		return executil.Result{
+			ExitCode:       2,
+			FailureMessage: guardErr.Error(),
+		}, guardErr
+	}
 	defer finish(&execution)
 	targetID := agent.ID(delegation.Agent)
 	if targetID == "" {
@@ -182,6 +205,8 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 		Details:       executionDetails(execResult.Stdout, execResult.Stderr),
 		Metadata: result.Metadata{
 			MemoryGuard:     execResult.MemoryGuard,
+			Memory:          execResult.Memory,
+			LeftRunning:     execResult.LeftRunning,
 			StopReason:      stopReason,
 			StopMessage:     stopMessage,
 			KeepTerminalEnv: delegation.KeepTerminalEnv,
@@ -258,4 +283,46 @@ func messageSummary(message string) string {
 		return string(text[:599]) + "…"
 	}
 	return string(text)
+}
+
+func jobScopeRecorder(jobID, cwd string) func(unit, guard string) error {
+	if jobID == "" || jobs.ValidateID(jobID) != nil {
+		return nil
+	}
+	store := jobs.NewStore(cwd)
+	return func(unit, guard string) error {
+		err := store.WithJobLockBlocking(jobID, func() error {
+			job, err := store.Load(jobID)
+			if err != nil || jobs.IsTerminalStatus(job.Status) {
+				return err
+			}
+			if unit != "" {
+				job.Scope = unit
+			}
+			if guard != "" {
+				job.MemoryGuard = guard
+			}
+			return store.Save(job)
+		})
+		if errors.Is(err, jobs.ErrRecordRemoved) || errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+}
+
+func jobOOMInboxNotifier(jobID, cwd string) func(unit string, count int) {
+	if jobID == "" || jobs.ValidateID(jobID) != nil {
+		return nil
+	}
+	store := jobs.NewStore(cwd)
+	return func(_ string, count int) {
+		_ = store.WithJobLock(jobID, func() error {
+			return store.AppendMessageLocked(jobID, "inbox", jobs.Message{
+				Time: time.Now().UTC(),
+				From: "peeragent",
+				Text: fmt.Sprintf("a process in this job was killed at the peer memory limit (oom_kills=%d); run builds and counts through heavy", count),
+			})
+		})
+	}
 }

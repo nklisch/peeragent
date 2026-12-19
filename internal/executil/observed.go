@@ -104,7 +104,7 @@ type ownedCommand struct {
 	release  func()
 }
 
-func (r OSRunner) runObserved(ctx context.Context, cmd *exec.Cmd, stdout *bytes.Buffer) (bool, error) {
+func (r OSRunner) runObserved(ctx context.Context, cmd *exec.Cmd, stdout *bytes.Buffer, attempt *attemptScope) (bool, error) {
 	prepareOwnedCommand(cmd)
 	// This loop owns cancellation and draining. In particular, launcher exit alone
 	// must not start an os/exec pipe deadline or reap the Unix group leader.
@@ -137,6 +137,9 @@ func (r OSRunner) runObserved(ctx context.Context, cmd *exec.Cmd, stdout *bytes.
 	defer errout.Close()
 	if err := cmd.Start(); err != nil {
 		return false, err
+	}
+	if attempt != nil {
+		attempt.startWatch()
 	}
 	owned, err := ownProcess(cmd)
 	if err != nil {

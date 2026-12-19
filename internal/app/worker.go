@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 
+	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/result"
 )
@@ -76,6 +77,9 @@ func (s *Service) WorkerExited(ctx context.Context, raw JobRequest, code int, wa
 	}
 	if err := FinishJob(store, job, res); err != nil {
 		return result.Result{}, err
+	}
+	if job.Scope != "" {
+		_ = executil.StopScope(job.Scope)
 	}
 	// Re-read the guarded winner: cancellation may have committed during exit.
 	return s.JobResult(ctx, req)

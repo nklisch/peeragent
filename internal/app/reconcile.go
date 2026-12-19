@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/result"
 )
@@ -22,6 +23,7 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 		return job, nil
 	}
 	var settledResult *result.Result
+	sealed := false
 	err = store.WithTerminalLock(job.ID, false, func() error {
 		current, err := store.Load(job.ID)
 		if err != nil {
@@ -74,9 +76,13 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 			return err
 		}
 		job = current
+		sealed = true
 		return store.RemovePID(job.ID)
 	})
 	if err == nil && job.Status != jobs.StatusRunning {
+		if sealed && job.Scope != "" {
+			_ = executil.StopScope(job.Scope)
+		}
 		publishSettled(job, settledResult)
 	}
 	return job, err

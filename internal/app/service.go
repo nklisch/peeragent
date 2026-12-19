@@ -404,6 +404,11 @@ func failedJobResult(delegation input.Delegation, job jobs.Job, err error) resul
 	res := failedDelegationResult(delegation, err)
 	res.Metadata.ResumeWarning = job.ResumeWarning
 	res.Metadata.JobID = job.ID
+	if errors.Is(err, executil.ErrScopeUnavailable) {
+		res.Failure = executil.FailureScopeUnavailable
+		res.Metadata.StopReason = executil.FailureScopeUnavailable
+		res.Metadata.StopMessage = err.Error()
+	}
 	return res
 }
 
@@ -430,6 +435,8 @@ type ProcessLauncher struct {
 	command        func(string, ...string) *exec.Cmd
 	writePID       func(jobs.Store, string, int) error
 	releaseProcess func(*os.Process) error
+	moveWorker     func(pid int, jobID string) (bool, error)
+	inPeerSlice    func() bool
 }
 
 // Launch detaches the handle for async callers; Start retains it for blocking
@@ -510,7 +517,34 @@ func (l ProcessLauncher) start(executable string, job jobs.Job) (*processWorker,
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	moveWorker := l.moveWorker
+	if moveWorker == nil {
+		moveWorker = executil.MovePIDToWorkerScope
+	}
+	inPeerSlice := l.inPeerSlice
+	if inPeerSlice == nil {
+		inPeerSlice = executil.InPeerSlice
+	}
+	var workerScopeNote string
+	if _, moveErr := moveWorker(cmd.Process.Pid, job.ID); moveErr != nil {
+		mode, _ := executil.ParseScopeMode(os.Getenv(executil.ScopeEnvVar))
+		if inPeerSlice() && mode == executil.ScopeRequired {
+			cleanupStartedProcess(cmd)
+			return nil, fmt.Errorf("%w: move worker for job %s into %s: %v", executil.ErrScopeUnavailable, job.ID, executil.WorkerSlice, moveErr)
+		}
+		workerScopeNote = "unmoved: " + moveErr.Error()
+	}
 	store := jobs.NewStore(job.CWD)
+	if workerScopeNote != "" {
+		_ = store.WithJobLock(job.ID, func() error {
+			current, err := store.Load(job.ID)
+			if err != nil || jobs.IsTerminalStatus(current.Status) {
+				return err
+			}
+			current.WorkerScopeNote = workerScopeNote
+			return store.Save(current)
+		})
+	}
 	if err := writePID(store, job.ID, cmd.Process.Pid); err != nil {
 		cleanupStartedProcess(cmd)
 		return nil, err
@@ -540,8 +574,14 @@ func settleFailedStart(store jobs.Store, job jobs.Job, cause error) error {
 	if jobs.IsTerminalStatus(current.Status) || store.StartOf(current) == jobs.StartRegistered {
 		return nil
 	}
-	res := result.Result{Status: result.StatusFailed, Summary: "the job's worker could not start: " + cause.Error(),
+	stopReason := "launch_failed"
+	failure := ""
+	if errors.Is(cause, executil.ErrScopeUnavailable) {
+		stopReason = executil.FailureScopeUnavailable
+		failure = executil.FailureScopeUnavailable
+	}
+	res := result.Result{Status: result.StatusFailed, Failure: failure, Summary: "the job's worker could not start: " + cause.Error(),
 		FailureReason: cause.Error(), ChangedFiles: []string{}, Verification: []result.Verification{},
-		Metadata: result.Metadata{JobID: current.ID, CWD: current.CWD, ExitCode: 1, StopReason: "launch_failed", StopMessage: cause.Error()}}
+		Metadata: result.Metadata{JobID: current.ID, CWD: current.CWD, ExitCode: 1, StopReason: stopReason, StopMessage: cause.Error()}}
 	return FinishJob(store, current, res)
 }

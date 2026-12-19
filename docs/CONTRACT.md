@@ -187,7 +187,12 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   prints it inside a peer turn), a job number, `#N`, job id, exit file or
   `pid:PID`; any other `kind:` prefix is refused. Each handle is checked with
   heavy before it is kept (`heavy wait --longest 1s --json`); a handle heavy does
-  not know is refused, and one that has already ended counts at once. Members are
+  not know is refused, and one that has already ended counts at once. On Linux,
+  `park` reads `client_scope` from heavy's answer and refuses any handle whose
+  live client sits in the parking turn's own scope (saying to submit with
+  `heavy --detach`, or to wait inside the turn if heavy runs the command
+  directly); handles with their own scope or no reported `client_scope` park as
+  usual. Members are
   required unless named with `--optional`; `--first` makes the whole set wake at
   its first member's end. Parking again adds to the set. The turn then ends; its
   worker seals the set into `turn_end` with the result.
@@ -510,6 +515,47 @@ top-level `inbox_unread` and `oldest_unread_age`, and its summary's first line
 reads `UNREAD: N messages to this job were never read (oldest AGE); its result
 may ignore them.` followed by the `peeragent --resume-unread <job-id>` command.
 `inbox_unread` is present on every job result (`0` when none are unread).
+
+### Job scopes, memory containment and failure causes
+
+On Linux with a systemd user service manager, each peer attempt runs in its own
+transient scope `peeragent-<job>-<n>.scope` under the shared `peeragent.slice`
+with `OOMPolicy=continue` and no per-job throttle or ceiling. Before starting
+the attempt, the worker records `scope` and `memory_guard` in `job.json` under
+the job lock. At every attempt end (finished, suspended, failed, limited, or
+interrupted), before an account pool starts a next attempt, on `--cancel` from
+another process (after signaling the worker's group), and when dead-worker
+reconciliation seals a job, the recorded scope is stopped (SIGTERM, then SIGKILL
+after its short grace) and awaited. Peeragent's own worker processes move into
+`peeragent-worker-<job>.scope` under sibling `peerworkers.slice` before launch
+returns; a failed move refuses the launch (`failure: "scope_unavailable"`) only
+when the launcher itself sits inside `peeragent.slice`.
+
+When `peeragent.slice` has no configured memory ceiling, the worker applies a
+runtime-only default for the current login (`min(14 GiB, 45% of RAM)` with swap
+`min(4 GiB, 15% of RAM)`); a ceiling already set on the slice is never changed.
+The worker watches the attempt scope's cgroup `oom_kill` counter: each rise
+writes one notice line to the turn's inbox and is counted in the final attempt's
+`metadata.memory` (`{total_gib, peak_gib, oom_kills}`). Processes still inside
+the scope when the attempt ended are listed in `metadata.left_running`, and the
+active containment mode is recorded in `metadata.memory_guard`.
+
+- `PEERAGENT_SCOPE`: `required` (default when Linux systemd tools and a user bus
+  are present), `best-effort` (fall back unbounded if the launch probe fails),
+  or `off` (run without scope containment). When no systemd user manager exists
+  (non-Linux, missing tools, or no user bus), jobs run unbounded and record why
+  in `metadata.memory_guard`.
+- `failure: "memory_limit"` (exit `137`): the final attempt exited non-zero
+  after one or more OOM kills in its own scope. A clean exit (`0`) preserves the
+  agent's own outcome while keeping `metadata.memory.oom_kills`.
+- `failure: "local_stall"`: an Antigravity turn's alive ping went unanswered
+  while its own scope reported `>= 25%` memory or CPU "full" pressure over the
+  last minute (`avg60`), and it remained unanswered after one stall extension;
+  the scope is stopped to free memory.
+- `failure: "scope_unavailable"`: a user service manager was present under
+  `PEERAGENT_SCOPE=required`, but either the launch probe failed for 30 seconds
+  before starting the agent or moving a child worker out of `peeragent.slice`
+  failed.
 
 `status` values:
 

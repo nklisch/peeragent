@@ -72,6 +72,9 @@ const (
 type Outcome struct {
 	Kind  Kind
 	Cause StartupCause
+	// Failure is a typed failure cause carried to result.Failure (for example
+	// local_stall); empty for ordinary provider failures.
+	Failure string
 	// Message says what stopped the attempt, safe to show and to keep in a
 	// result: the stop's own first line, or a plain statement, with any
 	// account address, credential and link query taken out.

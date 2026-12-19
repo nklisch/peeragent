@@ -12,6 +12,8 @@ import (
 
 type Result struct {
 	MemoryGuard       string
+	Memory            *MemoryStats
+	LeftRunning       []string
 	AuthRequired      bool
 	Interrupted       bool
 	Failure           string
@@ -85,7 +87,10 @@ func (r OSRunner) Run(ctx context.Context, name string, args []string, cwd strin
 	if err != nil {
 		return Result{ExitCode: 1}, fmt.Errorf("run %s: %w", name, err)
 	}
-	guardCommand(ctx, cmd)
+	attempt, err := beginAttemptScope(ctx, cmd)
+	if err != nil {
+		return Result{ExitCode: 1}, fmt.Errorf("prepare %s scope: %w", name, err)
+	}
 	cmd.Dir = cwd
 	cmd.Env = applyEnvOverrides(jobEnvironment(ctx, targetEnvironment(cmd.Environ(), r.KeepTerminalEnv)), r.Env, r.EnvRemoved)
 	if stdin != "" {
@@ -98,14 +103,28 @@ func (r OSRunner) Run(ctx context.Context, name string, args []string, cwd strin
 	cmd.Stderr = &stderr
 	var completionStopped bool
 	if r.ObserveStdout == nil {
-		err = cmd.Run()
+		if attempt != nil {
+			if err = cmd.Start(); err == nil {
+				attempt.startWatch()
+				err = cmd.Wait()
+			}
+		} else {
+			err = cmd.Run()
+		}
 	} else {
-		completionStopped, err = r.runObserved(ctx, cmd, &stdout)
+		completionStopped, err = r.runObserved(ctx, cmd, &stdout, attempt)
+	}
+	var scopeOutcome attemptResult
+	if attempt != nil {
+		scopeOutcome = attempt.end()
 	}
 
 	stdoutText := stdout.String()
 	stderrText := stderr.String()
 	result := Result{
+		MemoryGuard:       scopeOutcome.memoryGuard,
+		Memory:            scopeOutcome.memory,
+		LeftRunning:       scopeOutcome.leftRunning,
 		ExitCode:          0,
 		Stdout:            stdoutText,
 		Stderr:            stderrText,

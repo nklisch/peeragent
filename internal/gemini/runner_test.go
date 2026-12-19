@@ -162,13 +162,65 @@ func TestASilentAgyIsStoppedBeforeThePrompt(t *testing.T) {
 
 func TestAStalledTurnIsStopped(t *testing.T) {
 	shorten(t, func() { limits.turnQuiet, limits.aliveWithin = 200*time.Millisecond, 300*time.Millisecond })
+	origPressure := readScopePressure
+	readScopePressure = func(string) (float64, float64, bool) { return 0, 0, true }
+	t.Cleanup(func() { readScopePressure = origPressure })
 	dir, record := fakeAgy(t, fakeagy.Script{HoldPrompt: true, DeafAfter: "session/prompt", Updates: []map[string]any{fakeagy.Text("Working.")}})
-	attempt, _, err, took := attemptIn(t, context.Background(), dir, Options{})
-	if err != nil || attempt.Outcome.Kind != KindFailed || !strings.Contains(attempt.Outcome.Message, "stopped answering") || attempt.BeforeWork || took > 3*time.Second {
-		t.Fatalf("outcome %+v before work %v in %s; %v", attempt.Outcome, attempt.BeforeWork, took, err)
+	attempt, res, err, took := attemptIn(t, context.Background(), dir, Options{})
+	if err != nil || attempt.Outcome.Kind != KindFailed || attempt.Outcome.Failure != "" || res.Failure != "" || !strings.Contains(attempt.Outcome.Message, "stopped answering") || attempt.BeforeWork || took > 3*time.Second {
+		t.Fatalf("outcome %+v res.Failure=%q before work %v in %s; %v", attempt.Outcome, res.Failure, attempt.BeforeWork, took, err)
 	}
 	pid, _ := started(t, record)
 	assertGone(t, pid)
+}
+
+func TestStallUnderLocalPressureExtendsOnceThenFailsLocalStall(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mem, cpu float64
+		ok       bool
+		wantFail string
+		wantPing int
+	}{
+		{name: "high memory pressure extends once then local_stall", mem: 50, cpu: 0, ok: true, wantFail: executil.FailureLocalStall, wantPing: 2},
+		{name: "high cpu pressure extends once then local_stall", mem: 0, cpu: 30, ok: true, wantFail: executil.FailureLocalStall, wantPing: 2},
+		{name: "zero pressure fails immediately as provider failure", mem: 0, cpu: 0, ok: true, wantFail: "", wantPing: 1},
+		{name: "no scope pressure fails immediately as provider failure", mem: 0, cpu: 0, ok: false, wantFail: "", wantPing: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shorten(t, func() {
+				limits.turnQuiet = 120 * time.Millisecond
+				limits.aliveWithin = 150 * time.Millisecond
+				limits.stallExtension = 250 * time.Millisecond
+			})
+			origPressure := readScopePressure
+			readScopePressure = func(string) (float64, float64, bool) { return tc.mem, tc.cpu, tc.ok }
+			t.Cleanup(func() { readScopePressure = origPressure })
+
+			dir, record := fakeAgy(t, fakeagy.Script{HoldPrompt: true, DeafAfter: "session/prompt", Updates: []map[string]any{fakeagy.Text("Working.")}})
+			attempt, res, err, took := attemptIn(t, context.Background(), dir, Options{})
+			if err != nil || attempt.Outcome.Kind != KindFailed {
+				t.Fatalf("outcome=%+v err=%v", attempt.Outcome, err)
+			}
+			if res.Failure != tc.wantFail || attempt.Outcome.Failure != tc.wantFail {
+				t.Fatalf("failure = %q / %q, want %q (msg=%q)", res.Failure, attempt.Outcome.Failure, tc.wantFail, attempt.Outcome.Message)
+			}
+			pings := 0
+			for _, m := range methodsSent(t, record) {
+				if m == "peeragent/alive" {
+					pings++
+				}
+			}
+			if pings != tc.wantPing {
+				t.Fatalf("peeragent/alive pings = %d, want %d (methods=%v)", pings, tc.wantPing, methodsSent(t, record))
+			}
+			if tc.wantFail == executil.FailureLocalStall && took < limits.turnQuiet+limits.aliveWithin+limits.stallExtension {
+				t.Fatalf("local_stall did not wait for extension: took %s", took)
+			}
+			pid, _ := started(t, record)
+			assertGone(t, pid)
+		})
+	}
 }
 
 // A turn that keeps agy quiet, as a long command does, runs on while agy

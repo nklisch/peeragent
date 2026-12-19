@@ -98,7 +98,11 @@ func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error
 		}
 		handles = append(handles, handle)
 	}
-	members, err := CheckHandles(ctx, job.CWD, handles)
+	selfScope := ""
+	if !req.Follower {
+		selfScope = currentScopeUnit()
+	}
+	members, err := checkHandlesForScope(ctx, job.CWD, handles, selfScope)
 	if err != nil {
 		return ParkReceipt{}, err
 	}
