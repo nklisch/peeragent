@@ -631,7 +631,18 @@ func (s *Service) resumeTurn(ctx context.Context, store jobs.Store, job jobs.Job
 	}
 	self := jobs.IdentifyProcess(os.Getpid())
 	claim := jobs.ResumeClaim{Session: session, Turn: job.ID, Job: next, CWD: workdir, Fresh: fresh, Claimer: &self, ClaimedAt: time.Now().UTC()}
-	if err := store.WithJobLock(job.ID, func() error { return store.ClaimResume(job.ID, claim) }); err != nil {
+	if err := store.WithJobLock(job.ID, func() error {
+		// A manual resume during the wait leaves no claim. Have Follow
+		// reread the turn just as it would for another follower's claim.
+		later, err := continuedBy(job)
+		if err != nil {
+			return err
+		}
+		if later != nil {
+			return jobs.ErrClaimed
+		}
+		return store.ClaimResume(job.ID, claim)
+	}); err != nil {
 		return "", err
 	}
 	_ = jobs.CloseContinuation(job.ID)

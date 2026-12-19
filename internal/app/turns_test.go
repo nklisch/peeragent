@@ -453,6 +453,35 @@ func TestATurnWhoseSessionWentOnByHandIsNeitherListedNorResumedAgain(t *testing.
 	}
 }
 
+func TestFollowerFollowsManualResumeDuringWait(t *testing.T) {
+	dir := fakeHeavy(t)
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher})
+	cwd := t.TempDir()
+	parked := suspendedTurn(t, service, cwd)
+	// The follower has read the unclaimed turn and is about to wait. Finish
+	// a manual resume before letting the parked member end.
+	var manual string
+	res, code, err := service.Follow(t.Context(), WaitRequest{JobID: parked.ID, CWD: cwd, Say: func(string) {
+		if manual != "" {
+			return
+		}
+		byHand, err := service.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
+			Agent: "codex", Model: "astra", CWD: cwd, TaskText: "carry on", Resume: parked.Session(),
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		manual = byHand.Metadata.JobID
+		if err := os.WriteFile(filepath.Join(dir, "ended-123"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	if err != nil || code != WaitExitFinished || manual == "" || res.Metadata.JobID != manual || launcher.count() != 1 {
+		t.Fatalf("follow: %v exit %d job %s, want manual job %s only, started %d", err, code, res.Metadata.JobID, manual, launcher.count())
+	}
+}
+
 type busyPoolExecutor struct{ calls int }
 
 func (e *busyPoolExecutor) Execute(_ context.Context, d input.Delegation) (executil.Result, error) {
