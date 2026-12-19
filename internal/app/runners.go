@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,7 +75,17 @@ func runCommand(ctx context.Context, dir string, name string, args ...string) (i
 
 // heavyWaitResult is the part of `heavy wait --json` a check reads.
 type heavyWaitResult struct {
-	Handles []heavyAnswer `json:"handles"`
+	Handles  []heavyAnswer `json:"handles"`
+	Contract struct {
+		Kind  string `json:"kind"`
+		Cause struct {
+			Source string `json:"source"`
+			Code   string `json:"code"`
+			Facts  struct {
+				Message string `json:"message"`
+			} `json:"facts"`
+		} `json:"cause"`
+	} `json:"contract"`
 }
 
 type heavyAnswer struct {
@@ -180,9 +191,16 @@ func firstLine(text string) string {
 	return text
 }
 
+type heavyWaiter struct {
+	dir    string
+	run    func(context.Context, string, string, ...string) (int, string, string)
+	say    func(string)
+	warned bool
+}
+
 // A fresh wait re-reads heavy's records after a scheduler restart. Bound the
 // client separately because an unreachable scheduler can outlast --longest.
-func waitSlice(ctx context.Context, dir string, members []jobs.WaitMember, first bool, longest time.Duration) map[string]heavyAnswer {
+func (w *heavyWaiter) slice(ctx context.Context, members []jobs.WaitMember, first bool, longest time.Duration) map[string]heavyAnswer {
 	args := []string{"wait", "--json", "--longest", longest.String()}
 	if !first {
 		args = append(args, "--all")
@@ -190,14 +208,44 @@ func waitSlice(ctx context.Context, dir string, members []jobs.WaitMember, first
 	for _, m := range members {
 		args = append(args, m.Handle)
 	}
-	ctx, cancel := context.WithTimeout(ctx, longest+15*time.Second)
-	defer cancel()
-	_, out, _ := runCommand(ctx, dir, "heavy", args...)
-	var result heavyWaitResult
-	if json.Unmarshal([]byte(out), &result) != nil {
+	client, cancel := context.WithTimeout(ctx, longest+15*time.Second)
+	_, out, stderr := w.run(client, w.dir, "heavy", args...)
+	cancel()
+	if ctx.Err() != nil {
 		return nil
 	}
+	var result heavyWaitResult
+	err := json.Unmarshal([]byte(out), &result)
 	answers := make(map[string]heavyAnswer)
+	cause := result.Contract.Cause
+	if err == nil && result.Contract.Kind == "Refused" && cause.Source == RunnerHeavy &&
+		(cause.Code == "not_found" || cause.Code == "wait_refused") {
+		// A refusal can cover a whole batch. Never infer which member
+		// was refused from the process exit or from the error text.
+		if len(members) == 1 {
+			handle := members[0].Handle
+			answers[handle] = heavyAnswer{Handle: handle, Verdict: "lost", State: cause.Code, Detail: cause.Facts.Message}
+		} else {
+			for i, m := range members {
+				if ctx.Err() != nil {
+					break
+				}
+				if a, ok := w.slice(ctx, members[i:i+1], false, time.Second)[m.Handle]; ok {
+					answers[m.Handle] = a
+				}
+			}
+		}
+		return answers
+	}
+	if err != nil || len(result.Handles) == 0 {
+		if !w.warned && w.say != nil {
+			detail := firstLine(cmp.Or(cause.Facts.Message, stderr, cause.Code))
+			w.say(strings.TrimSpace("peeragent wait: heavy scheduler unavailable or gave no answer, still waiting. " + detail))
+			w.warned = true
+		}
+		return nil
+	}
+	w.warned = false
 	for _, a := range result.Handles {
 		answers[a.Handle] = a
 	}
@@ -207,6 +255,11 @@ func waitSlice(ctx context.Context, dir string, members []jobs.WaitMember, first
 // WaitMembers keeps each result once heavy reports it. The wait command's
 // own exit says nothing about an individual job's exit.
 func WaitMembers(ctx context.Context, dir string, set jobs.WaitSet) []string {
+	w := heavyWaiter{dir: dir, run: runCommand}
+	return w.waitMembers(ctx, set)
+}
+
+func (w *heavyWaiter) waitMembers(ctx context.Context, set jobs.WaitSet) []string {
 	first := set.Mode == jobs.WaitFirst
 	var waited, optional []jobs.WaitMember
 	for _, member := range set.Members {
@@ -219,7 +272,7 @@ func WaitMembers(ctx context.Context, dir string, set jobs.WaitSet) []string {
 	if len(waited) == 0 {
 		waited, optional = set.Members, nil
 	}
-	results := waitForEnds(ctx, dir, waited, first)
+	results := w.waitForEnds(ctx, waited, first)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -230,7 +283,7 @@ func WaitMembers(ctx context.Context, dir string, set jobs.WaitSet) []string {
 		}
 	}
 	if len(optional) > 0 {
-		answers := waitSlice(ctx, dir, optional, false, time.Second)
+		answers := w.slice(ctx, optional, false, time.Second)
 		for _, m := range optional {
 			if a, ok := answers[m.Handle]; ok {
 				lines = append(lines, a.summary(true))
@@ -240,10 +293,10 @@ func WaitMembers(ctx context.Context, dir string, set jobs.WaitSet) []string {
 	return lines
 }
 
-func waitForEnds(ctx context.Context, dir string, pending []jobs.WaitMember, first bool) map[string]heavyAnswer {
+func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember, first bool) map[string]heavyAnswer {
 	results := make(map[string]heavyAnswer)
 	for len(pending) > 0 {
-		answers := waitSlice(ctx, dir, pending, first, 30*time.Second)
+		answers := w.slice(ctx, pending, first, 30*time.Second)
 		var remaining []jobs.WaitMember
 
 		for _, m := range pending {

@@ -548,7 +548,8 @@ func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, i
 			workdir, fresh = req.FreshIn, true
 		}
 		say(fmt.Sprintf("peeragent wait: job %s suspended on %s (%s); waiting on them", id, describeMembers(*end.WaitSet), end.WaitSet.Mode))
-		ends := WaitMembers(ctx, workdir, *end.WaitSet)
+		waiter := heavyWaiter{dir: workdir, run: runCommand, say: say}
+		ends := waiter.waitMembers(ctx, *end.WaitSet)
 		if ctx.Err() != nil {
 			return res, WaitExitRefused, ctx.Err()
 		}

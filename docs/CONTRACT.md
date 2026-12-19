@@ -200,8 +200,11 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   (`report` when it declared none), and drops any wait set: a turn either parks
   or finishes. The report stays readable after its file and folder are removed.
 - `wait <job-id>` follows a job to its hand-off. When a turn ends suspended, it
-  waits on the set with one `heavy wait` (`--all` over the required members, or
-  at the first end with `--first`), then resumes the session once with a prompt
+  waits on the set with `heavy wait` (`--all` over the required members, or
+  at the first end with `--first`). If heavy refuses the set, the follower
+  checks each handle separately. Only a handle refused with `not_found` or
+  `wait_refused` counts as lost. A scheduler outage leaves the wait active.
+  When the set ends, the follower resumes the session once with a prompt
   holding heavy's answer, each optional member's state and a
   line to read its inbox first, and follows the new job. The resume is claimed
   in `resume.json` with the new job's id, created exclusively, before that job
