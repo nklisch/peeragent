@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.34.0
+
+- The Antigravity account pool reads each account's usage through agy's supported interface: the `/usage` command in an ACP session, which makes no model call. Idle-account probes, the accounts page's Refresh and `agy-pool test` send it on the short-lived agy's own session; a running job's agy is read on a second session of its own, opened at the first read and kept, so the read answers while the job's turn runs and never enters the job's reply. Since agy 1.6.0 the old reader, a call to agy's private language-server endpoint found through `/proc`, recorded no readings; it and its port scan and loopback client are removed. Quota is now readable on every host.
+- Readings are whole percents with resets to the minute, as `/usage` prints them; `/usage` names no banked resets, so none are shown. A reply that no longer reads is recorded once per agy version as a `usage_unreadable` event, and the pool learns limits from its jobs' quota stops until peeragent reads it again.
+
 ## v0.28.0
 
 - A suspended turn whose session went on without its resume claim (a later job of the session, resumed by hand) counts as resumed by that job: `continued_by` names it, `peeragent wait` follows it instead of resuming the turn a second time, `list --session` rows name it in `resumed_by`, and `list --parked` lists only registered turns nobody has resumed.
