@@ -513,10 +513,11 @@ For a credit with a known expiry, check **Use before expiry** and choose
 **Confirm reset**. This also marks it for use at the account’s limit. If
 the credit remains unused, peeragent claims it 15 minutes before
 expiry, or immediately if already inside that margin. You can choose a
-custom local time instead. Either `claude-pool serve` (the Claude
-gateway) or `agy-pool serve` (the combined pool page) checks every two
-seconds, even with the browser closed or the account disabled. Keep at
-least one service running. Clear **Use before expiry** to keep only the limit
+custom local time instead. Keep either `claude-pool serve` (the Claude
+gateway) or `agy-pool serve` (the combined pool page) running. One service
+handles scheduled resets even with the browser closed or the account disabled.
+It checks for edits every two seconds and wakes at each deadline. If it
+stops, the other running service takes over. Clear **Use before expiry** to keep only the limit
 trigger. Clear **Use at the account’s limit** to cancel both.
 
 Peeragent retries failed scheduled claims every 30 seconds, more

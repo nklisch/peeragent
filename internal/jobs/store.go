@@ -535,6 +535,12 @@ func (s Store) RecordRemoved(id string) bool {
 // WithFileLock runs fn holding the lock at lockPath, as job locks are held.
 func WithFileLock(lockPath string, fn func() error) error { return withFileLock(lockPath, fn) }
 
+// TryWithFileLock returns ErrLockBusy immediately while another caller
+// holds the lock. A background service can stand by without blocking shutdown.
+func TryWithFileLock(lockPath string, fn func() error) error {
+	return withFileLockWait(lockPath, 0, fn)
+}
+
 // emptyLockStale is how long a lock file may stay empty, while this process
 // holds the guard, before it counts as left by a holder that died.
 const emptyLockStale = time.Second
@@ -562,8 +568,8 @@ func withFileLockWait(lockPath string, wait time.Duration, fn func() error) erro
 		if acquired {
 			break
 		}
-		if time.Now().After(deadline) {
-			if ownedHere(lockPath) {
+		if wait == 0 || time.Now().After(deadline) {
+			if wait > 0 && ownedHere(lockPath) {
 				// Waiting longer could wait on this process itself.
 				return fmt.Errorf("acquire job lock %s: timed out after %s; this process holds it", lockPath, jobLockTimeout)
 			}

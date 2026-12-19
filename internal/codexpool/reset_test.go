@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
@@ -452,4 +453,80 @@ func TestManualResetClearsOnlyScheduleCodexUsed(t *testing.T) {
 	if len(a.ScheduledResets) != 1 || a.ScheduledResets["rc_2"].At.IsZero() || a.PlannedResets["rc_1"] {
 		t.Fatal("schedule did not follow the manual claim")
 	}
+}
+
+func TestScheduledResetKeepsProviderOutcome(t *testing.T) {
+	for outcome, want := range map[string]string{
+		"noCredit":       "No reset credit available",
+		"nothingToReset": "No eligible window to reset",
+	} {
+		t.Run(outcome, func(t *testing.T) {
+			s := resetPool(t)
+			t.Setenv("FAKE_CODEX_RESET_OUTCOME", outcome)
+			now := s.now()
+			if err := s.ScheduleReset("primary", "rc_2", true, now.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Update(now, func(cfg *Config, _ *State) ([]Event, error) {
+				plans := cfg.Accounts[0].ScheduledResets
+				p := plans["rc_2"]
+				p.At = now
+				plans["rc_2"] = p
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RunDueResets(t.Context(), now); err != nil {
+				t.Fatal(err)
+			}
+			status, err := s.Snapshot(now)
+			if err != nil || len(status.ResetEvents) != 1 || !strings.Contains(status.ResetEvents[0].Text, want) ||
+				!strings.Contains(status.Accounts[0].ScheduledResets["rc_2"].Failure, want) {
+				t.Fatalf("missing %s outcome: %+v, %v", outcome, status.ResetEvents, err)
+			}
+		})
+	}
+}
+
+func TestResetScheduleHasOneOwnerAndWakesAtDeadline(t *testing.T) {
+	s := resetPool(t)
+	synctest.Test(t, func(t *testing.T) {
+		// A pool lock acquisition changes its revision even on a read.
+		revision := func() string {
+			data, err := os.ReadFile(filepath.Join(s.Root, "pool.lock.guard"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(data)
+		}
+		stop := s.StartResetSchedule(t.Context(), t.Errorf)
+		synctest.Wait()
+		idle := revision()
+		defer s.StartResetSchedule(t.Context(), t.Errorf)()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		stop()
+		if revision() != idle {
+			t.Fatal("services kept locking an unchanged pool")
+		}
+		// The other service must pick up edits after the owner stops.
+		// An expiring retry wakes at expiry, between configuration checks.
+		now := s.now()
+		expiry := now.Add(5 * time.Second)
+		if err := s.Update(now, func(cfg *Config, _ *State) ([]Event, error) {
+			cfg.Accounts[0].PlannedResets = map[string]bool{"rc_2": true}
+			cfg.Accounts[0].ScheduledResets = map[string]accountpool.ResetSchedule{
+				"rc_2": {At: now, RetryAt: now.Add(time.Minute), ExpiresAt: expiry},
+			}
+			return nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(expiry.Sub(now))
+		synctest.Wait()
+		events, err := s.Events()
+		if err != nil || len(events) == 0 || !strings.Contains(events[len(events)-1].Text, "expired") {
+			t.Fatalf("expiry missed after takeover: %+v %v", events, err)
+		}
+	})
 }

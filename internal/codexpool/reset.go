@@ -51,7 +51,11 @@ func (s Store) PlanReset(name, id string, planned bool) error {
 	})
 }
 
-var errRedeemed = errors.New("reset already redeemed")
+var (
+	errRedeemed       = errors.New("reset already redeemed")
+	errNothingToReset = errors.New("No eligible window to reset (no credit spent)")
+	errNoCredit       = errors.New("No reset credit available")
+)
 
 // ClaimReset is the explicit page action. An empty ID lets Codex select a credit.
 func (s Store) ClaimReset(ctx context.Context, name, id string) (string, error) {
@@ -87,13 +91,14 @@ func (s Store) consume(ctx context.Context, name, id string, reason claimReason)
 		return "", fmt.Errorf("claim reset on %s: Codex did not confirm the reset", name)
 	}
 	line := fmt.Sprintf("Claimed a usage reset credit on %s", name)
+	var outcome error
 	switch res.Outcome {
 	case "nothingToReset":
-		line = "No eligible window to reset (no credit spent)"
+		line, outcome = errNothingToReset.Error(), errNothingToReset
 	case "noCredit":
-		line = "No reset credit available"
+		line, outcome = errNoCredit.Error(), errNoCredit
 	case "alreadyRedeemed":
-		line = "Reset already redeemed"
+		line, outcome = "Reset already redeemed", errRedeemed
 	case "reset":
 		now := s.now()
 		err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
@@ -137,8 +142,12 @@ func (s Store) consume(ctx context.Context, name, id string, reason claimReason)
 		return "", errors.New("unexpected Codex reset result")
 	}
 	// Even an already-redeemed credit means the cached offer may have changed.
-	if err := s.refreshOnly(ctx, name); err != nil {
-		return "", fmt.Errorf("%s. %w", line, err)
+	refreshErr := s.refreshOnly(ctx, name)
+	if reason.scheduled && outcome != nil {
+		return "", errors.Join(outcome, refreshErr)
+	}
+	if refreshErr != nil {
+		return "", fmt.Errorf("%s. %w", line, refreshErr)
 	}
 	if res.Outcome == "reset" && id == "" {
 		// The manual button lets Codex choose. Only the fresh offer list
@@ -168,11 +177,8 @@ func (s Store) consume(ctx context.Context, name, id string, reason claimReason)
 			return line, err
 		}
 	}
-	if res.Outcome == "alreadyRedeemed" && reason.scheduled {
-		return "", errRedeemed
-	}
-	if res.Outcome == "noCredit" || reason.scheduled && res.Outcome != "reset" {
-		return "", errors.New(line)
+	if res.Outcome == "noCredit" {
+		return "", errNoCredit
 	}
 	return line, nil
 }

@@ -241,6 +241,10 @@ func appServer() {
 				_ = enc.Encode(map[string]any{"id": *req.ID, "error": map[string]any{"code": -1, "message": "temporarily unavailable"}})
 				continue
 			}
+			if outcome := os.Getenv("FAKE_CODEX_RESET_OUTCOME"); outcome != "" {
+				_ = enc.Encode(map[string]any{"id": *req.ID, "result": map[string]any{"outcome": outcome}})
+				continue
+			}
 			id, _ := req.Params["creditId"].(string)
 			if id == "" {
 				id = "rc_1"
