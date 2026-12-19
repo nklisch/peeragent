@@ -225,10 +225,17 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   session began with, the commit and branch its work began at, each member's
   answer, and the session's unread mail as pending messages (`origin` names the
   job it continues).
-- A suspended turn whose session went on without the claim (a later job of its
-  session, resumed by hand) counts as resumed by that job: `continued_by` names
-  it, `wait` follows it instead of resuming the turn again, the turn's row
-  names it in `resumed_by`, and `list --parked` leaves the turn out.
+- Resuming a suspended turn's session by hand (foreground or `--async`) writes
+  the turn's resume claim (`resume.json`, marked `"manual": true`) under the
+  session launch lock before its job folder exists, so `wait` follows the hand
+  resume and `list --parked` drops the turn once the job starts. If a launch
+  fails before its job folder exists, the claim is cleared and the turn stays
+  parked; once the folder exists, the claim keeps naming it. A manual resume
+  replaces a failed claim and refuses when another claim already names a
+  different job (naming that job to follow; `--allow-concurrent-session`
+  launches without modifying that claim). Older suspended turns whose session
+  went on without a claim still resolve through `continued_by` until no
+  pre-claim parked turn remains.
 - `wait --parked` follows every suspended turn no follower has resumed yet.
 - `job <job-id>` reads one job by id: its result (the final message once it
   ended) with `turn_end`, the live `wait_set` and `report` while it runs,

@@ -116,11 +116,31 @@ type ResumeClaim struct {
 	Job       string           `json:"job"`
 	CWD       string           `json:"cwd"`
 	Fresh     bool             `json:"fresh,omitempty"`
+	Manual    bool             `json:"manual,omitempty"`
 	Claimer   *ProcessIdentity `json:"claimer,omitempty"`
 	ClaimedAt time.Time        `json:"claimed_at"`
 	// Failed says why the claimed resume could not start; the turn is not
 	// resumed again.
 	Failed string `json:"failed,omitempty"`
+}
+
+// Continuation names how a suspended turn went on: its resume claim when one
+// exists, or the earliest later job of its session for older turns resumed
+// before manual resumes wrote a claim.
+type Continuation struct {
+	Claim       *ResumeClaim
+	ContinuedBy *JobRef
+}
+
+// JobID returns the continuing job's ID, or "" when the turn has not gone on.
+func (c Continuation) JobID() string {
+	if c.Claim != nil {
+		return c.Claim.Job
+	}
+	if c.ContinuedBy != nil {
+		return c.ContinuedBy.ID
+	}
+	return ""
 }
 
 var reportKind = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -293,6 +313,85 @@ func (s Store) ClearResumeClaim(id, job string) error {
 		return err
 	}
 	return os.Remove(path)
+}
+
+// FindContinuation returns how a suspended turn went on: the resume claim
+// first, falling back to session order only when there is no claim.
+// sessionRefs lists the session's jobs when no claim exists; pass nil to read
+// SessionIndex read-only.
+func (s Store) FindContinuation(job Job, sessionRefs func(session string) ([]JobRef, error)) (Continuation, error) {
+	claim, err := s.ReadResumeClaim(job.ID)
+	if err != nil {
+		return Continuation{}, err
+	}
+	return FindContinuationWithClaim(job, claim, sessionRefs)
+}
+
+// FindContinuationWithClaim applies the same rule when the caller already read
+// the claim (for example, a lock-free observation).
+func FindContinuationWithClaim(job Job, claim *ResumeClaim, sessionRefs func(session string) ([]JobRef, error)) (Continuation, error) {
+	if claim != nil {
+		return Continuation{Claim: claim}, nil
+	}
+	later, err := inferContinuationBySessionOrder(job, sessionRefs)
+	if err != nil {
+		return Continuation{}, err
+	}
+	return Continuation{ContinuedBy: later}, nil
+}
+
+// inferContinuationBySessionOrder finds the earliest later job of a suspended,
+// unclaimed turn's session for turns resumed before manual resumes wrote a
+// claim.
+//
+// End condition: delete this inference once `peeragent list --parked` shows no
+// suspended turn older than the release that writes manual resume claims.
+func inferContinuationBySessionOrder(job Job, sessionRefs func(session string) ([]JobRef, error)) (*JobRef, error) {
+	session := job.Session()
+	if session == "" {
+		return nil, nil
+	}
+	var (
+		refs []JobRef
+		err  error
+	)
+	if sessionRefs != nil {
+		refs, err = sessionRefs(session)
+	} else {
+		refs, _, err = SessionIndex(session)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var next *JobRef
+	var nextAt time.Time
+	jobSecond, _, _ := strings.Cut(job.ID, "-")
+	for i, ref := range refs {
+		if ref.ID == job.ID {
+			continue
+		}
+		// A job id begins with its UTC launch second: an earlier second is an
+		// earlier launch, and within one second the records' times decide.
+		refSecond, _, _ := strings.Cut(ref.ID, "-")
+		if refSecond < jobSecond {
+			continue
+		}
+		later, err := NewStore(ref.CWD).Load(ref.ID)
+		if err != nil {
+			if refSecond == jobSecond {
+				continue
+			}
+			later.CreatedAt = job.CreatedAt.Add(time.Second)
+		}
+		if !later.CreatedAt.After(job.CreatedAt) {
+			continue
+		}
+		if next == nil || later.CreatedAt.Before(nextAt) {
+			refCopy := refs[i]
+			next, nextAt = &refCopy, later.CreatedAt
+		}
+	}
+	return next, nil
 }
 
 // DeriveTurnEnd is a terminal job's turn end: the sealed one when its worker

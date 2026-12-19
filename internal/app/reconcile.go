@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/jobs"
+	"github.com/nklisch/peeragent/internal/result"
 )
 
 // Reconcile only after positive evidence of death. The second read under the
@@ -20,6 +21,7 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 	if !gone {
 		return job, nil
 	}
+	var settledResult *result.Result
 	err = store.WithTerminalLock(job.ID, false, func() error {
 		current, err := store.Load(job.ID)
 		if err != nil {
@@ -39,6 +41,7 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 		}
 		if exists && isTerminalResultStatus(prior.Status) {
 			current.Status = JobStatusFromResult(prior.Status)
+			settledResult = &prior
 		} else {
 			current.Status = jobs.StatusInterrupted
 			current.UpdatedAt = time.Now().UTC()
@@ -65,6 +68,7 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 			if err := WriteJobResult(current.ResultPath, res); err != nil {
 				return err
 			}
+			settledResult = &res
 		}
 		if err := store.Save(current); err != nil {
 			return err
@@ -73,16 +77,27 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 		return store.RemovePID(job.ID)
 	})
 	if err == nil && job.Status != jobs.StatusRunning {
-		publishSettled(job)
+		publishSettled(job, settledResult)
 	}
 	return job, err
 }
 
-// publishSettled drops a settled job's running candidate from the catalog.
-// The file protocol keeps its own behavior: the terminal result's writer
-// publishes there.
-func publishSettled(job jobs.Job) {
-	if sel, err := jobs.CurrentSelection(); err == nil && sel.Catalogued() {
-		_, _ = jobs.WriteIndexedJob(jobs.JobIndexEntry(job))
+// publishSettled updates the job index and removes the running marker on every
+// protocol once a job settles, so settled jobs leave index/running and stop
+// appearing as running in index/jobs.
+func publishSettled(job jobs.Job, res *result.Result) {
+	if res == nil {
+		if prior, exists, err := readStoredResult(job.ResultPath); err == nil && exists && isTerminalResultStatus(prior.Status) {
+			res = &prior
+		}
 	}
+	var entry jobs.IndexedJob
+	if res != nil {
+		entry = indexedEntryFromResult(*res)
+		entry.Worker = job.Worker
+		entry.Status = job.Status
+	} else {
+		entry = jobs.JobIndexEntry(job)
+	}
+	_, _ = jobs.WriteIndexedJob(entry)
 }

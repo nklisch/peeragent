@@ -289,3 +289,183 @@ func TestLaunchPassSettlesLostWorker(t *testing.T) {
 		t.Fatalf("live worker lost from the active snapshot: %+v", r)
 	}
 }
+
+// Settling 45 of 50 jobs through the dead-worker path drops them from
+// index/running on the file protocol too, so list --live --active opens only
+// the 5 live job folders.
+func TestRunningIndexSettleDeadWorkersAndLiveActiveInspection(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(root, "state")
+	cwd := filepath.Join(root, "repo")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PEERAGENT_STATE_DIR", state)
+
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	self := jobs.IdentifyProcess(os.Getpid())
+	gone := jobs.ProcessIdentity{PID: dead.Process.Pid, BootID: self.BootID, StartTime: "1"}
+
+	store := jobs.NewStore(cwd)
+	liveIDs := map[string]bool{}
+	var deadJobs []jobs.Job
+	for i := 0; i < 50; i++ {
+		job, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Model: "luna"}, "task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < 5 {
+			w := self
+			job.Worker = &w
+			liveIDs[job.ID] = true
+		} else {
+			w := gone
+			job.Worker = &w
+			deadJobs = append(deadJobs, job)
+		}
+		if err := store.Save(job); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := jobs.WriteIndexedJob(jobs.JobIndexEntry(job)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Settle all 45 dead-worker jobs through reconcileWorker.
+	for _, job := range deadJobs {
+		settled, err := reconcileWorker(store, job)
+		if err != nil || settled.Status != jobs.StatusInterrupted {
+			t.Fatalf("reconcile %s: status=%s err=%v", job.ID, settled.Status, err)
+		}
+	}
+
+	running, err := jobs.RunningIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(running) != 5 {
+		t.Fatalf("index/running holds %d entries, want 5", len(running))
+	}
+	for _, e := range running {
+		if !liveIDs[e.ID] {
+			t.Fatalf("settled job %s still in index/running", e.ID)
+		}
+	}
+
+	env, err := NewService(Options{}).QueryJobs(JobQuery{Checkouts: []string{cwd}, Live: true, Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := env.Coverage.Counts["inspected"]; got != 5 {
+		t.Fatalf("list --live --active opened %d folders, want 5 (counts=%v)", got, env.Coverage.Counts)
+	}
+	if got := env.Coverage.Counts["settled_unopened"]; got != 45 {
+		t.Fatalf("settled_unopened=%d, want 45", got)
+	}
+	if len(env.Rows) != 5 {
+		t.Fatalf("active rows=%d, want 5", len(env.Rows))
+	}
+}
+
+// A stale running row whose folder says complete (or whose folder is gone with
+// a dead worker) leaves index/running after one live listing; a live worker
+// stays.
+func TestLiveListingWritesBackStaleRunningCandidates(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(root, "state")
+	cwd := filepath.Join(root, "repo")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PEERAGENT_STATE_DIR", state)
+
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	self := jobs.IdentifyProcess(os.Getpid())
+	gone := jobs.ProcessIdentity{PID: dead.Process.Pid, BootID: self.BootID, StartTime: "1"}
+	store := jobs.NewStore(cwd)
+
+	live, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Model: "luna"}, "live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.Worker = &self
+	if err := store.Save(live); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jobs.WriteIndexedJob(jobs.JobIndexEntry(live)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a stale running index row whose folder is already complete.
+	stale, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Model: "luna"}, "stale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.Worker = &gone
+	if err := store.Save(stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jobs.WriteIndexedJob(jobs.JobIndexEntry(stale)); err != nil {
+		t.Fatal(err)
+	}
+	stale.Status = jobs.StatusComplete
+	if err := store.Save(stale); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a stale running index row whose folder disappeared after worker death.
+	vanished, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Model: "luna"}, "gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vanished.Worker = &gone
+	if err := store.Save(vanished); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jobs.WriteIndexedJob(jobs.JobIndexEntry(vanished)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(vanished.LogPath)); err != nil {
+		t.Fatal(err)
+	}
+
+	env, err := NewService(Options{}).QueryJobs(JobQuery{Checkouts: []string{cwd}, Live: true, Active: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := rowsByID(env)
+	if _, ok := rows[live.ID]; !ok {
+		t.Fatalf("live job missing from active listing: %+v", env.Rows)
+	}
+	if _, ok := rows[stale.ID]; ok {
+		t.Fatalf("completed stale job appeared in active listing")
+	}
+
+	running, err := jobs.RunningIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(running) != 1 || running[0].ID != live.ID {
+		t.Fatalf("index/running after one live listing = %+v, want only %s", running, live.ID)
+	}
+	entry, found, err := jobs.ReadIndexedJob(stale.ID)
+	if err != nil || !found || entry.Status != jobs.StatusComplete {
+		t.Fatalf("stale index/jobs entry = %+v found=%t err=%v, want complete", entry, found, err)
+	}
+	goneEntry, found, err := jobs.ReadIndexedJob(vanished.ID)
+	if err != nil || !found || goneEntry.Status != jobs.StatusInterrupted {
+		t.Fatalf("gone index/jobs entry = %+v found=%t err=%v, want interrupted", goneEntry, found, err)
+	}
+}

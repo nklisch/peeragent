@@ -256,20 +256,11 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 		record.TurnEnd = end.Kind
 	}
 	if record.TurnEnd == jobs.TurnSuspended {
-		if claim, err := jobStore.ReadResumeClaim(job.ID); err != nil {
-			return stop("resume claim", err)
-		} else if claim != nil {
-			record.ResumedBy = claim.Job
-		} else {
-			// A session that went on without the claim resumed the turn by hand.
-			next, err := continuedBy(job)
-			if err != nil {
-				return stop("session", err)
-			}
-			if next != nil {
-				record.ResumedBy = next.ID
-			}
+		cont, err := jobStore.FindContinuation(job, sessionRefs)
+		if err != nil {
+			return stop("continuation", err)
 		}
+		record.ResumedBy = cont.JobID()
 	}
 	mailbox, err := jobs.MailboxSnapshot(ctx, jobStore, job.ID)
 	if err != nil {

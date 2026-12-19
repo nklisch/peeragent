@@ -390,16 +390,63 @@ func RunningIndex() ([]IndexedJob, error) {
 		return nil, err
 	}
 	var out []IndexedJob
+	jobsDir := filepath.Join(filepath.Dir(dir), "jobs")
 	for _, f := range files {
 		if !indexFileName(f.Name()) {
 			continue
 		}
-		entry, err := readJobIndexFile(filepath.Join(filepath.Dir(dir), "jobs", f.Name()))
+		entry, err := readJobIndexFile(filepath.Join(jobsDir, f.Name()))
 		if err != nil {
 			return nil, err
 		}
 		if entry.Status == StatusRunning {
 			out = append(out, entry)
+		} else if IsTerminalStatus(entry.Status) {
+			_ = os.Remove(filepath.Join(dir, f.Name()))
+		}
+	}
+	return out, nil
+}
+
+// FileRunningCandidates reads index/running on the file protocol without
+// seeding or creating index/running/ready. Stale markers whose index/jobs
+// snapshot is already terminal (or whose snapshot expired/vanished long ago)
+// are dropped so live listings stop revisiting them.
+func FileRunningCandidates() (map[string]IndexedJob, error) {
+	path, err := indexPath("running", "")
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(path)
+	files, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return map[string]IndexedJob{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]IndexedJob, len(files))
+	jobsDir := filepath.Join(filepath.Dir(dir), "jobs")
+	for _, f := range files {
+		if !indexFileName(f.Name()) {
+			continue
+		}
+		entry, err := readJobIndexFile(filepath.Join(jobsDir, f.Name()))
+		if err != nil {
+			return nil, err
+		}
+		if entry.Status == StatusRunning && entry.ID != "" {
+			out[entry.ID] = entry
+			continue
+		}
+		if IsTerminalStatus(entry.Status) {
+			_ = os.Remove(filepath.Join(dir, f.Name()))
+			continue
+		}
+		if entry.ID == "" {
+			if info, err := f.Info(); err == nil && time.Since(info.ModTime()) > time.Minute {
+				_ = os.Remove(filepath.Join(dir, f.Name()))
+			}
 		}
 	}
 	return out, nil

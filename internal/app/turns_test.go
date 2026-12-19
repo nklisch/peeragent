@@ -557,3 +557,270 @@ func TestFollowerKeepsOneResumeThroughBusyPool(t *testing.T) {
 		t.Fatalf("worker version lost: %s (%v)", encoded, err)
 	}
 }
+
+type blockingFinishingLauncher struct {
+	finishingLauncher
+}
+
+type noopWorker struct{}
+
+func (noopWorker) Wait() (int, error) { return 0, nil }
+
+func (l *blockingFinishingLauncher) Start(executable string, job jobs.Job) (JobWorker, error) {
+	if err := l.Launch(executable, job); err != nil {
+		return nil, err
+	}
+	return noopWorker{}, nil
+}
+
+// P2 proof 1 (async and foreground): resuming a parked turn's session by hand
+// writes a manual resume claim naming the hand job, the follower follows it
+// once the member ends, and no other job of the session is created.
+func TestManualResumeWritesManualClaimAsyncAndForeground(t *testing.T) {
+	for _, mode := range []string{"async", "foreground"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := fakeHeavy(t)
+			launcher := &blockingFinishingLauncher{}
+			service := NewService(Options{
+				Launcher:         launcher,
+				BlockingLauncher: launcher,
+				Executable:       func() (string, error) { return "fake", nil },
+			})
+			cwd := t.TempDir()
+			parked := suspendedTurn(t, service, cwd)
+			store := jobs.NewStore(cwd)
+
+			delegation := normalizedDelegation(t, input.Delegation{
+				Agent: "codex", Model: "astra", CWD: cwd, TaskText: "carry on", Resume: parked.Session(),
+			})
+			var handID string
+			if mode == "async" {
+				byHand, err := service.Launch(t.Context(), delegation)
+				if err != nil {
+					t.Fatal(err)
+				}
+				handID = byHand.Metadata.JobID
+			} else {
+				byHand, worker, err := service.LaunchBlocking(t.Context(), delegation)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := worker.Wait(); err != nil {
+					t.Fatal(err)
+				}
+				handID = byHand.Metadata.JobID
+			}
+
+			claim, err := store.ReadResumeClaim(parked.ID)
+			if err != nil || claim == nil {
+				t.Fatalf("claim missing: %+v err=%v", claim, err)
+			}
+			if claim.Job != handID || !claim.Manual || claim.Failed != "" {
+				t.Fatalf("claim = %+v, want Job=%s Manual=true Failed=''", claim, handID)
+			}
+
+			// End the parked member and let a follower run: it follows the hand job
+			// and creates no second job of the session.
+			if err := os.WriteFile(filepath.Join(dir, "ended-123"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			res, code, err := service.Follow(t.Context(), WaitRequest{JobID: parked.ID, CWD: cwd})
+			if err != nil || code != WaitExitFinished || res.Metadata.JobID != handID || launcher.count() != 1 {
+				t.Fatalf("follow: %v exit %d job %s, want %s only, launches=%d", err, code, res.Metadata.JobID, handID, launcher.count())
+			}
+			rows, err := service.SessionJobs(t.Context(), parked.Session())
+			if err != nil || len(rows) != 2 || rows[0].ResumedBy != handID {
+				t.Fatalf("session jobs = %+v err=%v", rows, err)
+			}
+		})
+	}
+}
+
+// P2 proof 2: a suspended turn followed by a finished job is no longer the
+// session's latest job, so a later manual resume writes no new claim on it and
+// is not refused.
+func TestLaterResumeDoesNotClaimEarlierSuspendedTurn(t *testing.T) {
+	fakeHeavy(t)
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	cwd := t.TempDir()
+	parked := suspendedTurn(t, service, cwd)
+	store := jobs.NewStore(cwd)
+
+	// Simulate an older session where a finished job followed the suspended turn
+	// (leaving the suspended turn's claim empty or naming that first resume).
+	first, err := service.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
+		Agent: "codex", Model: "astra", CWD: cwd, TaskText: "first resume", Resume: parked.Session(),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstClaim, err := store.ReadResumeClaim(parked.ID)
+	if err != nil || firstClaim == nil || firstClaim.Job != first.Metadata.JobID {
+		t.Fatalf("first claim = %+v err=%v", firstClaim, err)
+	}
+
+	// A second resume after the finished job must not be refused and must not
+	// overwrite the earlier suspended turn's claim.
+	second, err := service.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
+		Agent: "codex", Model: "astra", CWD: cwd, TaskText: "second resume", Resume: parked.Session(),
+	}))
+	if err != nil || second.Status != result.StatusRunning {
+		t.Fatalf("second resume refused: %+v err=%v", second, err)
+	}
+	afterClaim, err := store.ReadResumeClaim(parked.ID)
+	if err != nil || afterClaim == nil || afterClaim.Job != first.Metadata.JobID {
+		t.Fatalf("earlier turn claim changed to %+v, want %s", afterClaim, first.Metadata.JobID)
+	}
+
+	// Also verify when the earlier suspended turn had no claim at all (pre-claim
+	// session history): a later resume after the finished job leaves it unclaimed.
+	if err := store.WithJobLock(parked.ID, func() error { return store.ClearResumeClaim(parked.ID, first.Metadata.JobID) }); err != nil {
+		t.Fatal(err)
+	}
+	third, err := service.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
+		Agent: "codex", Model: "astra", CWD: cwd, TaskText: "third resume", Resume: parked.Session(),
+	}))
+	if err != nil || third.Status != result.StatusRunning {
+		t.Fatalf("third resume refused: %+v err=%v", third, err)
+	}
+	stillNone, err := store.ReadResumeClaim(parked.ID)
+	if err != nil || stillNone != nil {
+		t.Fatalf("earlier unclaimed suspended turn got claim %+v, want nil", stillNone)
+	}
+}
+
+// P2 proof 3: a manual resume refused before its job folder exists (bad option
+// or missing account) leaves the turn parked and unclaimed; one whose job
+// folder was created before failure keeps the claim naming that job.
+func TestManualResumeFailureReleaseBeforeAndAfterJobCreation(t *testing.T) {
+	fakeHeavy(t)
+	t.Run("refused before job exists leaves turn parked and unclaimed", func(t *testing.T) {
+		t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
+		service := NewService(Options{Launcher: &finishingLauncher{}, Executable: func() (string, error) { return "fake", nil }})
+		cwd := t.TempDir()
+		parked := suspendedTurn(t, service, cwd)
+		store := jobs.NewStore(cwd)
+
+		// Bad effort option triggers failure in resumeOptions before store.CreateWithID.
+		badOpt := input.Delegation{
+			Agent: "codex", Model: "astra", Effort: "bogus", InheritModel: true,
+			CWD: cwd, TaskText: "carry on", Resume: parked.Session(),
+		}
+		if _, err := service.Launch(t.Context(), badOpt); err == nil {
+			t.Fatal("expected bad option refusal")
+		}
+		if claim, err := store.ReadResumeClaim(parked.ID); err != nil || claim != nil {
+			t.Fatalf("bad option left claim %+v err=%v, want nil", claim, err)
+		}
+		open, err := service.OpenContinuations(t.Context())
+		if err != nil || len(open) != 1 || open[0].Metadata.JobID != parked.ID {
+			t.Fatalf("turn left parked list after pre-creation refusal: %+v err=%v", open, err)
+		}
+
+		// Missing account triggers failure in checkAccount before store.CreateWithID.
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		missingAcct := normalizedDelegation(t, input.Delegation{
+			Agent: "codex", Model: "astra", Account: "no-such-account",
+			CWD: cwd, TaskText: "carry on", Resume: parked.Session(),
+		})
+		if _, err := service.Launch(t.Context(), missingAcct); err == nil {
+			t.Fatal("expected missing account refusal")
+		}
+		if claim, err := store.ReadResumeClaim(parked.ID); err != nil || claim != nil {
+			t.Fatalf("missing account left claim %+v err=%v, want nil", claim, err)
+		}
+		open, err = service.OpenContinuations(t.Context())
+		if err != nil || len(open) != 1 || open[0].Metadata.JobID != parked.ID {
+			t.Fatalf("turn left parked list after missing-account refusal: %+v err=%v", open, err)
+		}
+	})
+
+	t.Run("failure after job folder exists keeps claim naming it", func(t *testing.T) {
+		var createdID string
+		failStart := mailboxLauncher{start: func(job jobs.Job) error {
+			createdID = job.ID
+			return errors.New("spawn failed")
+		}}
+		service := NewService(Options{Launcher: failStart, Executable: func() (string, error) { return "fake", nil }})
+		cwd := t.TempDir()
+		parked := suspendedTurn(t, service, cwd)
+		store := jobs.NewStore(cwd)
+
+		res, err := service.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
+			Agent: "codex", Model: "astra", CWD: cwd, TaskText: "carry on", Resume: parked.Session(),
+		}))
+		if err == nil || createdID == "" || res.Metadata.JobID != createdID {
+			t.Fatalf("expected post-creation failure for %s, got res=%+v err=%v", createdID, res, err)
+		}
+		claim, err := store.ReadResumeClaim(parked.ID)
+		if err != nil || claim == nil || claim.Job != createdID || !claim.Manual || claim.Claimer != nil {
+			t.Fatalf("post-creation failure claim = %+v err=%v, want Job=%s Manual=true Claimer=nil", claim, err, createdID)
+		}
+	})
+}
+
+// P2 proof 4: a manual resume while a follower's claim names another job is
+// refused naming that job; with --allow-concurrent-session it launches and
+// leaves the follower's claim untouched. A failed claim is replaced by a
+// manual resume.
+func TestManualResumeRespectsExistingClaimAndConcurrentOverride(t *testing.T) {
+	fakeHeavy(t)
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	cwd := t.TempDir()
+	parked := suspendedTurn(t, service, cwd)
+	store := jobs.NewStore(cwd)
+
+	followerJob := "20261219T000000Z-f0110000"
+	self := jobs.IdentifyProcess(os.Getpid())
+	existing := jobs.ResumeClaim{
+		Session: parked.Session(), Turn: parked.ID, Job: followerJob, CWD: cwd,
+		Claimer: &self, ClaimedAt: time.Now().UTC(),
+	}
+	if err := store.WithJobLock(parked.ID, func() error { return store.ClaimResume(parked.ID, existing) }); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refused without override, naming the follower's job.
+	res, err := service.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
+		Agent: "codex", Model: "astra", CWD: cwd, TaskText: "carry on", Resume: parked.Session(),
+	}))
+	if err == nil || res.Metadata.ExitCode != 2 || !strings.Contains(err.Error(), followerJob) || launcher.count() != 0 {
+		t.Fatalf("expected refusal naming %s, got res=%+v err=%v launches=%d", followerJob, res, err, launcher.count())
+	}
+
+	// With --allow-concurrent-session, launches and leaves follower's claim intact.
+	overridden, err := service.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
+		Agent: "codex", Model: "astra", CWD: cwd, TaskText: "carry on", Resume: parked.Session(),
+		AllowConcurrentSession: true,
+	}))
+	if err != nil || overridden.Status != result.StatusRunning || launcher.count() != 1 {
+		t.Fatalf("concurrent override launch: res=%+v err=%v launches=%d", overridden, err, launcher.count())
+	}
+	after, err := store.ReadResumeClaim(parked.ID)
+	if err != nil || after == nil || after.Job != followerJob || after.Manual {
+		t.Fatalf("follower claim modified by concurrent override: %+v err=%v", after, err)
+	}
+
+	// Replacing a failed claim with a manual resume succeeds and takes over.
+	parked2 := suspendedTurn(t, service, t.TempDir())
+	store2 := jobs.NewStore(parked2.CWD)
+	failedClaim := jobs.ResumeClaim{
+		Session: parked2.Session(), Turn: parked2.ID, Job: "20261219T000000Z-bad00000", CWD: parked2.CWD,
+		Failed: "permission denied", ClaimedAt: time.Now().UTC(),
+	}
+	if err := store2.WithJobLock(parked2.ID, func() error { return store2.ClaimResume(parked2.ID, failedClaim) }); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := service.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
+		Agent: "codex", Model: "astra", CWD: parked2.CWD, TaskText: "recover", Resume: parked2.Session(),
+	}))
+	if err != nil || recovered.Status != result.StatusRunning {
+		t.Fatalf("failed claim recovery launch: res=%+v err=%v", recovered, err)
+	}
+	replaced, err := store2.ReadResumeClaim(parked2.ID)
+	if err != nil || replaced == nil || replaced.Job != recovered.Metadata.JobID || !replaced.Manual || replaced.Failed != "" {
+		t.Fatalf("failed claim not replaced: %+v err=%v", replaced, err)
+	}
+}

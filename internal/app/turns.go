@@ -266,58 +266,17 @@ func TurnRecord(res *result.Result, store jobs.Store, job jobs.Job) error {
 			return err
 		}
 	}
-	if res.Resume, err = store.ReadResumeClaim(job.ID); err != nil {
-		return err
-	}
 	res.ResumeOf = job.ResumeOf
-	if end != nil && end.Kind == jobs.TurnSuspended && res.Resume == nil {
-		if res.ContinuedBy, err = continuedBy(job); err != nil {
+	if end != nil && end.Kind == jobs.TurnSuspended {
+		cont, err := store.FindContinuation(job, sessionRefs)
+		if err != nil {
 			return err
 		}
+		res.Resume, res.ContinuedBy = cont.Claim, cont.ContinuedBy
+	} else if res.Resume, err = store.ReadResumeClaim(job.ID); err != nil {
+		return err
 	}
 	return nil
-}
-
-// continuedBy is the next job of a suspended, unclaimed turn's session: a
-// resume started without the claim (by hand, or by a follower from before the
-// claim existed). The session went on there, so the turn counts as resumed.
-func continuedBy(job jobs.Job) (*jobs.JobRef, error) {
-	session := job.Session()
-	if session == "" {
-		return nil, nil
-	}
-	refs, err := sessionRefs(session)
-	if err != nil {
-		return nil, err
-	}
-	var next *jobs.JobRef
-	var nextAt time.Time
-	for i, ref := range refs {
-		if ref.ID == job.ID {
-			continue
-		}
-		// A job id begins with its UTC launch second: an earlier second is an
-		// earlier launch, and within one second the records' times decide.
-		refSecond, _, _ := strings.Cut(ref.ID, "-")
-		jobSecond, _, _ := strings.Cut(job.ID, "-")
-		if refSecond < jobSecond {
-			continue
-		}
-		later, err := jobs.NewStore(ref.CWD).Load(ref.ID)
-		if err != nil {
-			if refSecond == jobSecond {
-				continue
-			}
-			later.CreatedAt = job.CreatedAt.Add(time.Second)
-		}
-		if !later.CreatedAt.After(job.CreatedAt) {
-			continue
-		}
-		if next == nil || later.CreatedAt.Before(nextAt) {
-			next, nextAt = &refs[i], later.CreatedAt
-		}
-	}
-	return next, nil
 }
 
 // JobRecord is one job's whole record by id: its result (the final message
@@ -649,13 +608,14 @@ func (s *Service) resumeTurn(ctx context.Context, store jobs.Store, job jobs.Job
 	self := jobs.IdentifyProcess(os.Getpid())
 	claim := jobs.ResumeClaim{Session: session, Turn: job.ID, Job: next, CWD: workdir, Fresh: fresh, Claimer: &self, ClaimedAt: time.Now().UTC()}
 	if err := store.WithJobLock(job.ID, func() error {
-		// A manual resume during the wait leaves no claim. Have Follow
-		// reread the turn just as it would for another follower's claim.
-		later, err := continuedBy(job)
+		// Recheck under the turn's lock: either a resume claim (from another
+		// follower or a manual resume) or a pre-claim later job means this
+		// turn already went on.
+		cont, err := store.FindContinuation(job, sessionRefs)
 		if err != nil {
 			return err
 		}
-		if later != nil {
+		if cont.Claim != nil || cont.ContinuedBy != nil {
 			return jobs.ErrClaimed
 		}
 		return store.ClaimResume(job.ID, claim)

@@ -111,10 +111,13 @@ type QueryEnvelope struct {
 }
 
 type queryRun struct {
-	q        JobQuery
-	env      *QueryEnvelope
-	mu       sync.Mutex
-	sessions map[string][]jobs.JobRef
+	q                 JobQuery
+	env               *QueryEnvelope
+	mu                sync.Mutex
+	sessions          map[string][]jobs.JobRef
+	runningCandidates map[string]jobs.IndexedJob
+	parkedCandidates  map[string]bool
+	fileIndexReady    bool
 }
 
 func (r *queryRun) count(name string, n int) {
@@ -201,6 +204,25 @@ func (s *Service) QueryJobs(q JobQuery) (QueryEnvelope, error) {
 	}
 	env.Coverage.IndexComplete = indexOK
 
+	if !sel.Catalogued() && q.Live {
+		if running, err := jobs.FileRunningCandidates(); err != nil {
+			run.fail("index_unreadable", "", "", err.Error())
+		} else {
+			run.runningCandidates = running
+			if q.Active {
+				if parked, err := jobs.OpenContinuations(); err != nil {
+					run.fail("index_unreadable", "", "", err.Error())
+				} else {
+					run.parkedCandidates = make(map[string]bool, len(parked))
+					for _, ref := range parked {
+						run.parkedCandidates[ref.ID] = true
+					}
+					run.fileIndexReady = true
+				}
+			}
+		}
+	}
+
 	rows := map[string]QueryRow{}
 	physicalOK := true
 	switch {
@@ -217,14 +239,16 @@ func (s *Service) QueryJobs(q JobQuery) (QueryEnvelope, error) {
 		physicalOK = run.physical(checkouts, q.RecordRoots, nil, nil, rows)
 	case q.Live && q.Active:
 		var members map[string]bool
+		var catalogIndex map[string]jobs.CatalogRow
 		if indexOK {
+			catalogIndex = indexed
 			if members, err = jobs.CatalogMembership(sel, checkouts, repoKey); err != nil {
 				run.fail("index_unreadable", "", "", err.Error())
 				members = nil
 			}
 		}
-		physicalOK = run.physical(checkouts, q.RecordRoots, indexed, members, rows)
-		if !indexOK {
+		physicalOK = run.physical(checkouts, q.RecordRoots, catalogIndex, members, rows)
+		if !indexOK && !run.fileIndexReady {
 			env.Coverage.Limitations = append(env.Coverage.Limitations, "no catalog: every job folder in scope was opened to find active ones")
 		}
 	default:
@@ -463,6 +487,14 @@ func (r *queryRun) physical(checkouts, recordRoots []string, index map[string]jo
 				r.count("settled_unopened", 1)
 				continue
 			}
+			if members == nil && r.q.Live && r.q.Active && r.fileIndexReady {
+				if _, isRunning := r.runningCandidates[id]; !isRunning && !r.parkedCandidates[id] {
+					if entry, found, err := jobs.ReadIndexedJob(id); err == nil && found && jobs.IsTerminalStatus(entry.Status) {
+						r.count("settled_unopened", 1)
+						continue
+					}
+				}
+			}
 			targets = append(targets, target{dir: filepath.Join(root, id), cwd: cwd, root: root})
 		}
 	}
@@ -524,8 +556,61 @@ func (r *queryRun) physical(checkouts, recordRoots []string, index map[string]jo
 			}
 			rows[id] = row
 		}
+	} else if r.q.Live && len(r.runningCandidates) > 0 && len(checkouts) > 0 {
+		for id, entry := range r.runningCandidates {
+			if _, ok := rows[id]; ok {
+				continue
+			}
+			if !entryInCheckouts(entry.CWD, checkouts) {
+				continue
+			}
+			if r.q.Session != "" && entry.AgentSession != r.q.Session {
+				continue
+			}
+			if _, err := jobs.NewStore(entry.CWD).Load(id); errors.Is(err, fs.ErrNotExist) {
+				writeBackGoneRunning(entry)
+			}
+		}
 	}
 	return complete
+}
+
+func entryInCheckouts(cwd string, checkouts []string) bool {
+	for _, ck := range checkouts {
+		if sameJobDirectory(cwd, ck) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeBackSettled(job jobs.Job, rawResult []byte) {
+	var entry jobs.IndexedJob
+	if len(rawResult) > 0 {
+		var res result.Result
+		if json.Unmarshal(rawResult, &res) == nil && isTerminalResultStatus(res.Status) {
+			entry = indexedEntryFromResult(res)
+			entry.Worker = job.Worker
+			entry.Status = job.Status
+			_, _ = jobs.WriteIndexedJob(entry)
+			return
+		}
+	}
+	_, _ = jobs.WriteIndexedJob(jobs.JobIndexEntry(job))
+}
+
+func writeBackGoneRunning(entry jobs.IndexedJob) {
+	if data, err := jobs.ReadArchivedResult(entry.ID); err == nil && len(data) > 0 {
+		var res result.Result
+		if json.Unmarshal(data, &res) == nil && res.Metadata.JobID == entry.ID && isTerminalResultStatus(res.Status) {
+			_, _ = jobs.WriteIndexedJob(indexedEntryFromResult(res))
+			return
+		}
+	}
+	reconciled := reconcileIndexedWorker(entry, true)
+	if jobs.IsTerminalStatus(reconciled.Status) {
+		_, _ = jobs.WriteIndexedJob(reconciled)
+	}
 }
 
 func catalogActive(c jobs.CatalogRow) bool {
@@ -573,11 +658,9 @@ func (r *queryRun) observe(dir string) (QueryRow, bool) {
 	if obs.TurnEnd != nil {
 		row.TurnEnd = obs.TurnEnd.Kind
 	}
-	if obs.Claim != nil {
-		row.ResumedBy = obs.Claim.Job
-	} else if row.TurnEnd == jobs.TurnSuspended {
-		// A session that went on without the claim continued the turn.
-		row.ResumedBy = r.continuedBy(job)
+	if obs.Claim != nil || row.TurnEnd == jobs.TurnSuspended {
+		cont, _ := jobs.FindContinuationWithClaim(job, obs.Claim, r.sessionIndex)
+		row.ResumedBy = cont.JobID()
 	}
 	if obs.Messages != nil {
 		row.MessageStats = *obs.Messages
@@ -607,16 +690,16 @@ func (r *queryRun) observe(dir string) (QueryRow, bool) {
 	if len(obs.Partial) > 0 {
 		row.ReadError = strings.Join(obs.Partial, "; ")
 	}
+	if r.q.Live && !obs.Busy && !obs.StaleOwner && jobs.IsTerminalStatus(job.Status) {
+		if _, wasRunning := r.runningCandidates[job.ID]; wasRunning {
+			writeBackSettled(job, obs.Result)
+		}
+	}
 	return row, true
 }
 
-// continuedBy is turns.go's continuedBy read-only: the earliest later job
-// of the session, from the session index, never completing that index.
-func (r *queryRun) continuedBy(job jobs.Job) string {
-	session := job.Session()
-	if session == "" {
-		return ""
-	}
+// sessionIndex caches read-only SessionIndex reads across rows in one query.
+func (r *queryRun) sessionIndex(session string) ([]jobs.JobRef, error) {
 	r.mu.Lock()
 	if r.sessions == nil {
 		r.sessions = map[string][]jobs.JobRef{}
@@ -629,28 +712,7 @@ func (r *queryRun) continuedBy(job jobs.Job) string {
 		r.sessions[session] = refs
 		r.mu.Unlock()
 	}
-	jobSecond, _, _ := strings.Cut(job.ID, "-")
-	next, nextAt := "", time.Time{}
-	for _, ref := range refs {
-		refSecond, _, _ := strings.Cut(ref.ID, "-")
-		if ref.ID == job.ID || refSecond < jobSecond {
-			continue
-		}
-		later, err := jobs.NewStore(ref.CWD).Load(ref.ID)
-		if err != nil {
-			if refSecond == jobSecond {
-				continue
-			}
-			later.CreatedAt = job.CreatedAt.Add(time.Second)
-		}
-		if !later.CreatedAt.After(job.CreatedAt) {
-			continue
-		}
-		if next == "" || later.CreatedAt.Before(nextAt) {
-			next, nextAt = ref.ID, later.CreatedAt
-		}
-	}
-	return next
+	return refs, nil
 }
 
 var checkoutCache sync.Map

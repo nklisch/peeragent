@@ -207,7 +207,9 @@ func (s *Service) launchJob(ctx context.Context, delegation input.Delegation, st
 	// of this launch is released.
 	defer commandMaintenance(true)
 	launch := func() (result.Result, error) {
-		return protectSession(delegation, func(previous []jobs.Job) (result.Result, error) { return s.launch(delegation, start, previous) })
+		return protectSession(delegation, func(delegation input.Delegation, previous []jobs.Job) (result.Result, error) {
+			return s.launch(delegation, start, previous)
+		})
 	}
 	if delegation.Key == "" {
 		return launch()

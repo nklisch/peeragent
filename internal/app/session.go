@@ -3,11 +3,26 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/input"
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/result"
 )
+
+func latestSessionJob(previous []jobs.Job) (jobs.Job, bool) {
+	if len(previous) == 0 {
+		return jobs.Job{}, false
+	}
+	latest := previous[0]
+	for _, job := range previous[1:] {
+		if job.CreatedAt.After(latest.CreatedAt) || job.CreatedAt.Equal(latest.CreatedAt) && job.ID > latest.ID {
+			latest = job
+		}
+	}
+	return latest, true
+}
 
 // resumeOptions reuses session discovery from the launch guard. Creation time
 // orders turns; progress updates on an older turn must not make it the latest.
@@ -17,7 +32,8 @@ func resumeOptions(delegation input.Delegation, previous []jobs.Job) (input.Dele
 	if delegation.Resume == "" || !delegation.InheritEffort && !delegation.InheritModel && !delegation.InheritAccess {
 		return delegation, "", nil
 	}
-	if len(previous) == 0 {
+	latest, ok := latestSessionJob(previous)
+	if !ok {
 		// With no earlier job, an access mode left unnamed is a new job's default.
 		delegation.InheritAccess = false
 		if !delegation.InheritEffort && !delegation.InheritModel {
@@ -28,12 +44,6 @@ func resumeOptions(delegation input.Delegation, previous []jobs.Job) (input.Dele
 			return delegation, "", errors.New(input.ResumeSessionNotFound + delegation.Resume + "; name the model to resume it with, with --model")
 		}
 		return delegation, "previous session job not found; omitted --effort uses the current default", nil
-	}
-	latest := previous[0]
-	for _, job := range previous[1:] {
-		if job.CreatedAt.After(latest.CreatedAt) || job.CreatedAt.Equal(latest.CreatedAt) && job.ID > latest.ID {
-			latest = job
-		}
 	}
 	if delegation.InheritEffort {
 		delegation.Effort = latest.Spec.Effort
@@ -60,56 +70,138 @@ func resumeOptions(delegation input.Delegation, previous []jobs.Job) (input.Dele
 // one), and that folder is often a removed worktree; the note says where the
 // conversation now works.
 func movedFolderNote(delegation input.Delegation, previous []jobs.Job) string {
-	if delegation.Resume == "" || len(previous) == 0 {
+	if delegation.Resume == "" {
 		return ""
 	}
-	latest := previous[0]
-	for _, job := range previous[1:] {
-		if job.CreatedAt.After(latest.CreatedAt) || job.CreatedAt.Equal(latest.CreatedAt) && job.ID > latest.ID {
-			latest = job
-		}
-	}
-	if latest.CWD == "" || sameJobDirectory(latest.CWD, delegation.CWD) {
+	latest, ok := latestSessionJob(previous)
+	if !ok || latest.CWD == "" || sameJobDirectory(latest.CWD, delegation.CWD) {
 		return ""
 	}
 	return fmt.Sprintf("Your working folder is now %s. This conversation last worked in %s, which may no longer exist: run every tool and shell command in %s, changing into it first.\n\n",
 		delegation.CWD, latest.CWD, delegation.CWD)
 }
 
-// protectSession prevents lost/interleaved work from two agents writing the
-// same session. A terminal job or a recorded process that has exited is harmless.
-// --allow-concurrent-session is the explicit escape hatch.
-func protectSession(delegation input.Delegation, launch func([]jobs.Job) (result.Result, error)) (result.Result, error) {
-	if delegation.Resume == "" {
-		return launch(nil)
+// claimSuspendedTurn records a manual resume claim on the session's latest job
+// when that turn ended suspended, before the new job folder exists. Lock order:
+// the caller already holds the session launch lock (unless overridden), and
+// this function takes only the suspended turn's job lock.
+func claimSuspendedTurn(delegation *input.Delegation, previous []jobs.Job) (*jobs.ResumeClaim, jobs.Store, bool, error) {
+	latest, ok := latestSessionJob(previous)
+	if !ok || latest.IndexedOnly {
+		return nil, jobs.Store{}, false, nil
 	}
-	if delegation.AllowConcurrentSession {
-		matches, err := previousSessionJobs(delegation.Agent, delegation.Resume, delegation.CWD)
-		if err != nil {
-			return failedDelegationResult(delegation, err), err
-		}
-		return launch(matches)
+	turnStore := jobs.NewStore(latest.CWD)
+	end, err := turnStore.DeriveTurnEnd(latest)
+	if err != nil || end == nil || end.Kind != jobs.TurnSuspended {
+		return nil, turnStore, false, err
 	}
-	var res result.Result
-	conflict := false
-	err := jobs.WithSessionLaunchLock(delegation.Agent, delegation.Resume, func() error {
-		matches, err := previousSessionJobs(delegation.Agent, delegation.Resume, delegation.CWD)
+	var (
+		claimed  *jobs.ResumeClaim
+		conflict bool
+	)
+	err = turnStore.WithJobLock(latest.ID, func() error {
+		existing, err := turnStore.ReadResumeClaim(latest.ID)
 		if err != nil {
 			return err
 		}
-		job, found, err := jobs.LiveSessionJob(matches)
-		if err != nil {
-			return err
-		}
-		if found {
+		if existing != nil && existing.Failed == "" {
+			if delegation.JobID != "" && existing.Job == delegation.JobID {
+				return nil // This launch is the follower's own claimed resume.
+			}
+			if delegation.AllowConcurrentSession {
+				return nil // Explicit concurrent override leaves the existing claim alone.
+			}
 			conflict = true
-			return fmt.Errorf("session %s already has running job %s in %q; wait with --wait %s --cwd %q or cancel with --cancel %s --cwd %q; override with --allow-concurrent-session", delegation.Resume, job.ID, job.CWD, job.ID, job.CWD, job.ID, job.CWD)
+			return fmt.Errorf("session %s suspended turn %s already has resume job %s in %q; follow it with `peeragent wait %s` or override with --allow-concurrent-session",
+				delegation.Resume, latest.ID, existing.Job, existing.CWD, existing.Job)
 		}
-		res, err = launch(matches)
-		return err
+		if delegation.JobID == "" {
+			id, err := jobs.NewJobID()
+			if err != nil {
+				return err
+			}
+			delegation.JobID = id
+		}
+		self := jobs.IdentifyProcess(os.Getpid())
+		claim := jobs.ResumeClaim{
+			Session:   delegation.Resume,
+			Turn:      latest.ID,
+			Job:       delegation.JobID,
+			CWD:       delegation.CWD,
+			Manual:    true,
+			Claimer:   &self,
+			ClaimedAt: time.Now().UTC(),
+		}
+		if existing != nil {
+			// A resume by hand recovers a failed claim by replacing it.
+			if err := turnStore.ReplaceResumeClaim(latest.ID, claim); err != nil {
+				return err
+			}
+		} else {
+			if err := turnStore.ClaimResume(latest.ID, claim); err != nil {
+				return err
+			}
+		}
+		claimed = &claim
+		return nil
 	})
+	return claimed, turnStore, conflict, err
+}
+
+// protectSession prevents lost/interleaved work from two agents writing the
+// same session and gives a manual resume of a suspended turn its claim before
+// the new job folder exists. --allow-concurrent-session bypasses the session
+// lock and leaves any existing claim naming another job alone.
+func protectSession(delegation input.Delegation, launch func(input.Delegation, []jobs.Job) (result.Result, error)) (result.Result, error) {
+	if delegation.Resume == "" {
+		return launch(delegation, nil)
+	}
+	var (
+		res      result.Result
+		conflict bool
+	)
+	run := func() error {
+		matches, err := previousSessionJobs(delegation.Agent, delegation.Resume, delegation.CWD)
+		if err != nil {
+			return err
+		}
+		if !delegation.AllowConcurrentSession {
+			job, found, err := jobs.LiveSessionJob(matches)
+			if err != nil {
+				return err
+			}
+			if found {
+				conflict = true
+				return fmt.Errorf("session %s already has running job %s in %q; wait with --wait %s --cwd %q or cancel with --cancel %s --cwd %q; override with --allow-concurrent-session", delegation.Resume, job.ID, job.CWD, job.ID, job.CWD, job.ID, job.CWD)
+			}
+		}
+		claimed, turnStore, claimConflict, err := claimSuspendedTurn(&delegation, matches)
+		if err != nil {
+			conflict = claimConflict
+			return err
+		}
+		res, err = launch(delegation, matches)
+		if claimed != nil {
+			if err != nil {
+				releaseErr := turnStore.WithJobLockBlocking(claimed.Turn, func() error {
+					return releaseResumeClaim(turnStore, *claimed, err)
+				})
+				return errors.Join(err, releaseErr)
+			}
+			_ = jobs.CloseContinuation(claimed.Turn)
+		}
+		return err
+	}
+	var err error
+	if delegation.AllowConcurrentSession {
+		err = run()
+	} else {
+		err = jobs.WithSessionLaunchLock(delegation.Agent, delegation.Resume, run)
+	}
 	if err != nil && res.Status == "" {
-		err = fmt.Errorf("protect resumed session (override with --allow-concurrent-session): %w", err)
+		if !delegation.AllowConcurrentSession {
+			err = fmt.Errorf("protect resumed session (override with --allow-concurrent-session): %w", err)
+		}
 		res = failedDelegationResult(delegation, err)
 		if conflict {
 			res.Metadata.ExitCode = 2
