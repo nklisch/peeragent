@@ -124,7 +124,6 @@ func TestProcessLauncherExportsHeavyLineage(t *testing.T) {
 // cannot run) still hands the worker, and so the target, its lineage. The async
 // path, a resume and a blocking launch all start the worker the same way.
 func TestServiceLaunchPathsCarryClaudeLineage(t *testing.T) {
-	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HEAVY_SESSION", "")
 	t.Setenv("CODEX_THREAD_ID", "")
@@ -144,6 +143,9 @@ func TestServiceLaunchPathsCarryClaudeLineage(t *testing.T) {
 		{"control: no session", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Each case keeps its own jobs: a resume of the same session in an
+			// earlier case can still read as running.
+			t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
 			t.Setenv("CLAUDE_CODE_SESSION_ID", tc.session)
 			t.Setenv("HEAVY_PARENT_SESSIONS", tc.inherited)
 			var cmds []*exec.Cmd
