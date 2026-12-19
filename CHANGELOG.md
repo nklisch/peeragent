@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.0
+
+- Added a private per-user Claude Code session registry (`<state>/sessions/`, directory mode `0700`, files mode `0600`). Whenever peeragent runs a user command inside a Claude Code session, it records the session's display name (read from `$CLAUDE_CONFIG_DIR/sessions/*.json`, default `~/.claude/sessions/*.json`, never reading `.key` files, falling back to `CLAUDE_CODE_SESSION_NAME`/`CLAUDE_SESSION_NAME` and then `CLAUDE_CODE_SESSION_ID`), socket, token and session id. Entries whose sockets no longer accept a connection are dropped when read.
+- Added `peeragent sessions [--json | --text]` to list live registered Claude orchestrators by name, session id and last-seen time without ever printing tokens or socket paths.
+- Extended `peeragent say` with `--to <session>` (and `--prompt-file`) so any peer job or standalone agent (Codex, Antigravity or Pi) can deliver to any live registered Claude orchestrator's inbox using the existing auth + user frame format, limits (2,000 characters, 3 messages per 5 minutes per sender, duplicate suppression), and queued-on-failure receipt (never terminal input). Peer jobs keep their job header and job inbox; agents outside peeragent pass `--as <name>` for an `⟦agent · <name> · reply: peeragent tell --as <name> "…"⟧` header and a private per-name mailbox (`peeragent tell --as <name>`, `peeragent inbox --as <name>`, `peeragent messages --as <name>`).
+
 ## v0.34.0
 
 - The Antigravity account pool reads each account's usage through agy's supported interface: the `/usage` command in an ACP session, which makes no model call. Idle-account probes, the accounts page's Refresh and `agy-pool test` send it on the short-lived agy's own session; a running job's agy is read on a second session of its own, opened at the first read and kept, so the read answers while the job's turn runs and never enters the job's reply. Since agy 1.6.0 the old reader, a call to agy's private language-server endpoint found through `/proc`, recorded no readings; it and its port scan and loopback client are removed. Quota is now readable on every host.
