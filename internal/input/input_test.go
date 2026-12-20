@@ -241,18 +241,13 @@ func TestParseResumeNeedsNoAgentOrModel(t *testing.T) {
 	}
 }
 
-// A resume whose earlier job is not found, naming no agent, is refused: no
-// agent is guessed for it. One that names its agent and model runs as asked.
-func TestParseResumeOfAnUnknownSessionNamesItsAgent(t *testing.T) {
-	for _, args := range [][]string{{"--resume", "unknown-session", "continue"}, {"--resume", "unknown-session", "--model", "neon", "continue"}} {
-		_, err := Parse(args, nil, fixedCWD)
-		if err == nil || !strings.HasPrefix(err.Error(), ResumeSessionNotFound+"unknown-session") || !strings.Contains(err.Error(), "--agent gemini --model") {
-			t.Fatalf("%q: %v", args, err)
+func TestParseResumeRequiresKnownSession(t *testing.T) {
+	indexSession(t, "codex", "known")
+	for _, id := range []string{"unknown-session", "known", "20261220T132628Z-29fed545"} {
+		_, err := Parse([]string{"--resume", id, "--agent", "gemini", "--model", "neon", "continue"}, nil, fixedCWD)
+		if err == nil || !strings.Contains(err.Error(), "peeragent job ID") || !strings.Contains(err.Error(), "agent session ID") {
+			t.Fatalf("%s: %v", id, err)
 		}
-	}
-	req, err := Parse([]string{"--resume", "unknown-session", "--agent", "gemini", "--model", "neon", "continue"}, nil, fixedCWD)
-	if err != nil || req.Agent != "gemini" || req.InheritModel {
-		t.Fatalf("named agent and model: %#v %v", req, err)
 	}
 	indexSession(t, "codex", "shared-session")
 	indexSession(t, "gemini", "shared-session")

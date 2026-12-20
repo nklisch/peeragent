@@ -242,7 +242,7 @@ bin/peeragent --text --agent gemini "Fix the failing parser test."
 Continue a prior target-agent session:
 
 ```sh
-bin/peeragent --agent claude --resume <agent-session> "Check whether the revision addressed your prior concerns."
+bin/peeragent --resume <job-id> "Check whether the revision addressed your prior concerns."
 ```
 
 Every launch has a `metadata.job_id`, including blocking and resumed calls.
@@ -272,13 +272,17 @@ remain available.
 
 ## Models, Effort, Profiles, And Access
 
-`--resume <agent-session>` keeps the agent, model, effort and access mode from that
-session's most recent peeragent job. `--model`, `--effort`, and `--full-access` or
-`--sandbox` each override only their own value.
-The session's indexed directory is reused unless `--cwd` overrides it. If the
-previous job record is unavailable, a resume that does not name both `--agent`
-and `--model` is refused with exit 2 and no job started; one that names both
-runs, and an omitted effort uses today's default with `metadata.resume_warning`. Launch and result metadata show
+`--resume <job-id|agent-session>` accepts a peeragent job ID or an agent session ID
+known to peeragent. A job ID selects that job's recorded session, agent, model,
+account and directory. Conflicting `--agent` or `--model` values are refused.
+A session ID uses the latest job's model unless you supply `--model`. Use
+`--agent` to distinguish sessions shared by multiple agents. Unknown IDs and
+jobs without a usable session exit 2 before launch, even with both flags.
+
+Both forms inherit the session's latest effort and access mode. Override these
+with `--effort` and `--full-access` or `--sandbox`. Use `--cwd` to change the
+working directory, for example when the original worktree was removed.
+Launch and result metadata show
 the resolved options. A new job must name `--agent` and `--model`; only a resume may omit them.
 
 Codex, Gemini, Claude, and Z.AI GLM 5.2 support `--effort`. Codex defaults to

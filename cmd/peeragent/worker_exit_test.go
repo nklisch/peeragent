@@ -14,6 +14,7 @@ import (
 
 func TestBlockingCLIWorkerExitReturnsFailureAndAllowsResume(t *testing.T) {
 	cwd, _ := fakeCodexEnvironment(t)
+	registerResumeSession(t, "codex", "dead-session", cwd)
 	t.Setenv("PEERAGENT_FAKE_WORKER_EXIT", "1")
 	// A safety bound catches a regression in the test; production observes exit,
 	// with no deadline. The fake worker immediately exits with no result file.

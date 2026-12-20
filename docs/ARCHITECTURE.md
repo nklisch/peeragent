@@ -163,11 +163,11 @@ preserves which model, effort and access mode were omitted. Under the session
 launch lock, the newest job by creation time supplies those options (job ID breaks ties);
 progress on older jobs does not change precedence. The resolved options are
 validated and saved in the new execution spec before the worker starts, so
-retries retain it. An omitted agent is read from the session's earlier jobs
-at parse time. With no earlier job, a resume that omits its agent or model is
-refused before any job is created; with both named, an omitted effort keeps
-the input default and records `resume_warning` on the job and in result
-metadata. The concurrency override
+retries retain it. At parse time, a job ID resolves to the recorded agent session,
+agent, model and session account using the job file or its indexed snapshot.
+A session ID must match a known session for the requested or inferred agent.
+This keeps unknown IDs out of session locks, job records and agent commands.
+The concurrency override
 also bypasses the lock for this lookup. The job persists mailbox references,
 and the worker reserves unread replies for each attempt. Reserved entries are excluded from
 inbox output and unread counts; sparse read state lets later arrivals be read

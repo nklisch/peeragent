@@ -319,9 +319,9 @@ Do not claim success unless the wrapper reports `success`.
   (`fable|sonnet|opus|haiku`), Gemini (`neon|carbon|opus`, i.e.
   `gemini-4-neon|gemini-4-carbon|claude-opus-5-5` only), Z.AI (`glm-5.2`).
 - `--effort <low|medium|high|xhigh>` — target reasoning effort.
-- `--resume <agent-session>` — continue a prior session (inherits last job's
-  model, effort, access mode and directory unless overridden; use `--allow-concurrent-session`
-  only for intentional overlap).
+- `--resume <job-id|agent-session>` — continue a peeragent job or known agent session.
+  A job ID selects the recorded agent, model and account. Conflicting agent or model
+  flags and unknown IDs are refused. Use `--cwd` to change directories.
 - `--async`, `--retry-capacity <N>`, `--capacity-backoff <duration>` — async
   execution and Codex capacity recovery.
 - `--account <name>` — Gemini or Codex: run on that pool account and no other.

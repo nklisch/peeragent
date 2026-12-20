@@ -266,7 +266,7 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 		res.Metadata.ExitCode = 2
 		return res, err
 	}
-	if delegation.Resume != "" && (delegation.Agent == string(agent.GeminiID) || delegation.Agent == string(agent.CodexID)) {
+	if delegation.Resume != "" && delegation.ResumeAccount == "" && (delegation.Agent == string(agent.GeminiID) || delegation.Agent == string(agent.CodexID)) {
 		delegation.ResumeAccount = sessionAccount(previous)
 	}
 	delegation.TaskText = movedFolderNote(delegation, previous) + delegation.TaskText

@@ -96,13 +96,15 @@ ZAI provider and retry.
   whose worktree is gone while its recorded worker is alive; one that ended
   with no result kept exits `6` from `--wait` and `--result`, its summary
   opening `ended: its worktree was removed; its result was not kept`.
-- Resume retains the saved agent, model, effort and access mode (`--full-access`
-  or the sandboxed default) from the most recent peeragent job for that
-  session, each unless overridden; supply `--cwd <replacement-worktree>` when
-  the original directory was removed. The resumed prompt then opens by naming
-  the new working folder and the old one. If no prior job record is found, a
-  resume that does not name both `--agent` and `--model` is refused with exit
-  2 and no job; one that names both runs, and an omitted effort falls back to
-  the current default with `metadata.resume_warning`.
+- `--resume <job-id|agent-session>` accepts a peeragent job ID or an agent session ID
+  known to peeragent. A job ID selects that job's recorded session, agent, model,
+  account and directory. Conflicting `--agent` or `--model` values are refused.
+  A session ID uses the latest job's model unless you supply `--model`. Use
+  `--agent` to distinguish sessions shared by multiple agents. Unknown IDs and
+  jobs without a usable session exit 2 before launch, even with both flags.
+
+  Both forms inherit the session's latest effort and access mode. Override these
+  with `--effort` and `--full-access` or `--sandbox`. Use `--cwd` to change the
+  working directory, for example when the original worktree was removed.
 - Full terminal result JSON keeps its separate 30-day archive and takes
   precedence over the compact fallback.

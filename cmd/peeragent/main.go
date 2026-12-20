@@ -155,7 +155,11 @@ Flags:
   --profile <name>                Codex profile override.
   --account <name>                Gemini or Codex: run on this account of the
                                   account pool and no other.
-  --resume <agent-session>        Resume with the last job's model, effort and access
+  --resume <job-id|agent-session> Continue a peeragent job or known agent session.
+                                  A job ID selects its recorded agent, model and account.
+                                  Conflicting --agent or --model values are refused.
+                                  A session ID uses the latest model unless overridden.
+                                  Both keep the latest effort and access
                                   (--full-access or --sandbox) unless overridden;
                                   use its recorded directory unless --cwd is set.
                                   Delivers unread session messages after the prompt.

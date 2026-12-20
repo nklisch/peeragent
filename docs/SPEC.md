@@ -106,14 +106,17 @@ or listing row, even when the job was started by an older binary.
 
 ### Resume
 
-`--resume <agent-session>` continues a target session in its indexed directory
-unless `--cwd` overrides it. Each omitted model, effort or access mode
-(`--full-access`, `--sandbox`) inherits from the session's most recent peeragent
-job; an explicit flag overrides that option.
-An omitted `--agent` is the session's earlier jobs' agent. If the previous job
-record is unavailable, a resume that omits `--agent` or `--model` is refused with
-exit 2 and no job; with both named, an omitted effort keeps the current default
-and launch/result metadata carries `resume_warning`. Resolved model and effort
+`--resume <job-id|agent-session>` accepts a peeragent job ID or an agent session ID
+known to peeragent. A job ID selects that job's recorded session, agent, model,
+account and directory. Conflicting `--agent` or `--model` values are refused.
+A session ID uses the latest job's model unless you supply `--model`. Use
+`--agent` to distinguish sessions shared by multiple agents. Unknown IDs and
+jobs without a usable session exit 2 before launch, even with both flags.
+
+Both forms inherit the session's latest effort and access mode. Override these
+with `--effort` and `--full-access` or `--sandbox`. Use `--cwd` to change the
+working directory, for example when the original worktree was removed.
+Resolved model and effort
 are saved with the job and exposed in launch/result metadata. A new job names
 both `--agent` and `--model`; there is no default agent or model.
 

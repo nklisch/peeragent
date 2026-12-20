@@ -37,9 +37,9 @@ func TestWindowsCLIWithNpmShim(t *testing.T) {
 			for _, fullAccess := range []bool{false, true} {
 				t.Run(fmt.Sprintf("size=%d/resume=%s/fullAccess=%t", size, resume, fullAccess), func(t *testing.T) {
 					capture := filepath.Join(t.TempDir(), "args.json")
-					// A resume of a session with no earlier job names both its agent and its model.
 					args := []string{"--agent", "codex", "--model", "terra", "--cwd", dir}
 					if resume != "" {
+						registerResumeSession(t, "codex", resume, dir)
 						args = append(args, "--resume", resume)
 					}
 					if fullAccess {

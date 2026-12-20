@@ -109,6 +109,7 @@ func TestEveryLaunchPrintsJobID(t *testing.T) {
 				}
 				args := []string{"--text"}
 				if resume {
+					registerResumeSession(t, "codex", "previous-session", cwd)
 					args = append(args, "--resume", "previous-session", "--agent", "codex", "--model", "terra")
 				} else {
 					args = append(args, "--agent", "codex", "--model", "terra")

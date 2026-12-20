@@ -235,6 +235,7 @@ func TestGeminiResumeUsesSessionResumeThenLoad(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd, record := fakeAgyEnvironment(t, tc.script)
+			registerResumeSession(t, "gemini", "print-session", cwd)
 			res := geminiJob(t, cwd, "--resume", "print-session", "continue")
 			// A loaded session's replayed history is not this turn's reply.
 			if res.Status != result.StatusSuccess || finalMessage(res) != "continued" || res.Metadata.AgentSession != "print-session" {

@@ -136,21 +136,16 @@ Options:
   id, wait/cancel commands and override in the error. Terminal jobs and exited
   recorded processes do not block. The short check/start lock covers concurrent
   resumed launches; the override also bypasses an interrupted launcher's lock.
-- `--resume <agent-session>`: Resume a prior target-agent session when the
-  target supports it. Use this for continuity inside one review loop; omit it
-  for an independent second opinion. Omitted `--model`, `--effort` and access
-  mode (`--full-access` or `--sandbox`) inherit independently from the session's
-  most recent peeragent job, from its record or, once its worktree is removed,
-  from the per-user index; explicit flags win. With no earlier job, an omitted
-  access mode is a new job's default.
-  An omitted `--agent` is the session's earlier jobs' agent. When no earlier
-  job is found for the session, a resume that omits `--agent` or `--model` is
-  refused at launch with exit 2 and no job, saying the session was not found
-  and that `--agent` and `--model` name the agent to resume it with; one that
-  names both runs, an omitted effort keeping the current default with
-  `metadata.resume_warning`. Launch and result
-  metadata contain the resolved model and effort. An absent model for Codex or
-  Claude means its native CLI default, including when inherited.
+- `--resume <job-id|agent-session>` accepts a peeragent job ID or an agent session ID
+  known to peeragent. A job ID selects that job's recorded session, agent, model,
+  account and directory. Conflicting `--agent` or `--model` values are refused.
+  A session ID uses the latest job's model unless you supply `--model`. Use
+  `--agent` to distinguish sessions shared by multiple agents. Unknown IDs and
+  jobs without a usable session exit 2 before launch, even with both flags.
+
+  Both forms inherit the session's latest effort and access mode. Override these
+  with `--effort` and `--full-access` or `--sandbox`. Use `--cwd` to change the
+  working directory, for example when the original worktree was removed.
 - `--cwd <path>`: Set the repository root, overriding the indexed job or session
   directory. Paths resolve to absolute paths before target invocation. If a job
   read finds no local job there, an indexed job location is used and

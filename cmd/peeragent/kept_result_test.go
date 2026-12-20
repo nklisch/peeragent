@@ -73,6 +73,7 @@ func TestEveryRunnerKeepsItsResultWhenItsWorktreeIsRemoved(t *testing.T) {
 					}
 					args := append([]string{"--async", "--json", "--cwd", worktree}, runner.args...)
 					if resumed {
+						registerResumeSession(t, runner.args[1], "earlier-session", worktree)
 						args = append(args, "--resume", "earlier-session")
 					}
 					launched, code := controlExit(t, caller, append(args, "finish the task")...)
