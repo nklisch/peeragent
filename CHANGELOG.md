@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.37.0
+
+- `--resume` accepts a peeragent job ID as well as a known agent session ID. A job ID selects the recorded session, agent, model and account, including when `--cwd` points to a replacement worktree.
+- Unknown IDs, jobs without a usable session and conflicting agent or model choices for a job ID exit 2 before launch.
+
 ## v0.36.0
 
 - Added optional machine-level launcher configuration at `<user config dir>/peeragent/config.json` (`~/.config/peeragent/config.json` on Linux; `PEERAGENT_CONFIG` overrides the path and `PEERAGENT_CONFIG=off` disables it). Absent by default, so other users are untouched.
