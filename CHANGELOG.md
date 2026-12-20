@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.36.0
+
+- Added optional machine-level launcher configuration at `<user config dir>/peeragent/config.json` (`~/.config/peeragent/config.json` on Linux; `PEERAGENT_CONFIG` overrides the path and `PEERAGENT_CONFIG=off` disables it). Absent by default, so other users are untouched.
+- Supported `"path_prepend": [...]` of absolute directories, prepended to `PATH` (and exported in `PEERAGENT_PATH_PREPEND`) for every launched target process (Codex, Claude, Gemini and Z.AI, including resumes and retries). When active, Codex receives `-c allow_login_shell=false` and Claude on Unix receives a private `CLAUDE_ENV_FILE` so login-shell profiles cannot move tool directories back ahead of configured shims.
+
 ## v0.35.0
 
 - Added a private per-user Claude Code session registry (`<state>/sessions/`, directory mode `0700`, files mode `0600`). Whenever peeragent runs a user command inside a Claude Code session, it records the session's display name (read from `$CLAUDE_CONFIG_DIR/sessions/*.json`, default `~/.claude/sessions/*.json`, never reading `.key` files, falling back to `CLAUDE_CODE_SESSION_NAME`/`CLAUDE_SESSION_NAME` and then `CLAUDE_CODE_SESSION_ID`), socket, token and session id. Entries whose sockets no longer accept a connection are dropped when read.
