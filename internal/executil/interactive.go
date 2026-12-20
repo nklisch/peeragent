@@ -85,7 +85,8 @@ func StartInteractive(ctx context.Context, opts InteractiveOptions) (*Interactiv
 		return nil, fmt.Errorf("prepare %s scope: %w", opts.Name, err)
 	}
 	cmd.Dir = opts.CWD
-	cmd.Env = append(withoutVariables(jobEnvironment(ctx, targetEnvironment(cmd.Environ(), opts.KeepTerminalEnv)), opts.EnvRemoved), opts.Env...)
+	baseEnv := prependPathEnvironment(ctx, jobEnvironment(ctx, targetEnvironment(cmd.Environ(), opts.KeepTerminalEnv)))
+	cmd.Env = append(withoutVariables(baseEnv, opts.EnvRemoved), opts.Env...)
 	prepareOwnedCommand(cmd)
 	// A descendant holding stderr cannot hold the reap past this.
 	cmd.WaitDelay = outputDrainGrace

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nklisch/peeragent/internal/executil"
@@ -249,5 +250,25 @@ func TestGatewayUsageScope(t *testing.T) {
 		if r.UsageScope != tc.scope || r.UsageGroup != tc.group || r.UsageLimited != (tc.scope != "") {
 			t.Fatal(r)
 		}
+	}
+}
+
+func TestWriteClaudeEnvFilePrependsPathAndChainsPrior(t *testing.T) {
+	prior := filepath.Join(t.TempDir(), "prior.sh")
+	path, err := writeClaudeEnvFile([]string{"/opt/heavy/shims", "/opt/more's"}, prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(data)
+	if !strings.Contains(body, ". '"+prior+"'") {
+		t.Fatalf("missing prior CLAUDE_ENV_FILE sourcing in %q", body)
+	}
+	if !strings.Contains(body, `export PATH='/opt/heavy/shims:/opt/more'\''s':"$PATH"`) {
+		t.Fatalf("missing escaped PATH prepend in %q", body)
 	}
 }

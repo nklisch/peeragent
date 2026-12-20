@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/nklisch/peeragent/internal/executil"
@@ -30,7 +31,53 @@ type Options struct {
 var lookPath = exec.LookPath
 
 func Exec(ctx context.Context, opts Options) (Result, error) {
-	return ExecWithRunner(ctx, executil.OSRunner{KeepTerminalEnv: opts.KeepTerminalEnv}, opts)
+	runner := executil.OSRunner{KeepTerminalEnv: opts.KeepTerminalEnv}
+	if dirs := executil.PathPrepend(ctx); len(dirs) > 0 && runtime.GOOS != "windows" {
+		envFile, err := writeClaudeEnvFile(dirs, os.Getenv("CLAUDE_ENV_FILE"))
+		if err != nil {
+			return Result{ExitCode: 1}, err
+		}
+		defer os.Remove(envFile)
+		runner.Env = []string{"CLAUDE_ENV_FILE=" + envFile}
+	}
+	return ExecWithRunner(ctx, runner, opts)
+}
+
+// writeClaudeEnvFile writes a private shell snippet sourced by Claude Code's
+// Bash tool after its login-shell snapshot, keeping configured shim directories
+// ahead of PATH entries added by ~/.bashrc.
+func writeClaudeEnvFile(dirs []string, prior string) (string, error) {
+	file, err := os.CreateTemp("", "peeragent-claude-env-*.sh")
+	if err != nil {
+		return "", fmt.Errorf("create Claude env file: %w", err)
+	}
+	path := file.Name()
+	var body strings.Builder
+	if strings.TrimSpace(prior) != "" {
+		quotedPrior := shellSingleQuote(prior)
+		body.WriteString("if [ -r " + quotedPrior + " ]; then . " + quotedPrior + "; fi\n")
+	}
+	joined := strings.Join(dirs, string(os.PathListSeparator))
+	body.WriteString("export PATH=" + shellSingleQuote(joined) + ":\"$PATH\"\n")
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("chmod Claude env file: %w", err)
+	}
+	if _, err := file.WriteString(body.String()); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("write Claude env file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("close Claude env file: %w", err)
+	}
+	return path, nil
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func ExecWithRunner(ctx context.Context, run executil.Runner, opts Options) (Result, error) {

@@ -23,6 +23,14 @@ import (
 type targetExecutor struct{}
 
 func (targetExecutor) Execute(ctx context.Context, delegation input.Delegation) (execution executil.Result, err error) {
+	machineCfg, cfgErr := executil.LoadMachineConfig()
+	if cfgErr != nil {
+		return executil.Result{
+			ExitCode:       2,
+			FailureMessage: cfgErr.Error(),
+		}, cfgErr
+	}
+	ctx = executil.WithPathPrepend(ctx, machineCfg.PathPrepend)
 	jobID := executil.JobID(ctx)
 	guardOpts := executil.MemoryGuardOptions{
 		JobID:        jobID,

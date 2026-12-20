@@ -527,3 +527,33 @@ func TestExecWithRunnerBuildsFullAccessResumeArgvOutsideAGitCheckout(t *testing.
 		t.Fatalf("args = %#v, want %#v", run.Args, wantArgs)
 	}
 }
+
+func TestExecWithRunnerDisablesLoginShellWhenPathPrependActive(t *testing.T) {
+	stubLookPath(t)
+	ctx := executil.WithPathPrepend(context.Background(), []string{"/opt/shims"})
+	for _, tc := range []struct {
+		name string
+		opts Options
+	}{
+		{"fresh-sandbox", Options{CWD: "/repo", Prompt: "do work"}},
+		{"fresh-full-access", Options{CWD: "/repo", Prompt: "do work", FullAccess: true}},
+		{"resume", Options{CWD: "/repo", Prompt: "continue", Resume: "session-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := &testsupport.RecordingRunner{Result: Result{ExitCode: 0}}
+			if _, err := ExecWithRunner(ctx, run, tc.opts); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for i := 0; i+1 < len(run.Args); i++ {
+				if run.Args[i] == "-c" && run.Args[i+1] == "allow_login_shell=false" {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("missing -c allow_login_shell=false in %#v", run.Args)
+			}
+		})
+	}
+}

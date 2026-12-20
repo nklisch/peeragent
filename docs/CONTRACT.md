@@ -123,6 +123,14 @@ Options:
   need. The default strips them from every target process, including resumes and
   capacity retries. The override is recorded in job/result metadata. See
   [the terminal environment policy](TERMINAL_ENV.md) for the complete variable list.
+- Machine `path_prepend` (`<user config dir>/peeragent/config.json`, optional,
+  off when absent; `PEERAGENT_CONFIG` overrides the path and `PEERAGENT_CONFIG=off`
+  disables it): when `path_prepend` names one or more absolute directories,
+  peeragent prepends them to `PATH` (and sets `PEERAGENT_PATH_PREPEND`) for every
+  target execution, passes `-c allow_login_shell=false` to Codex, and sets
+  `CLAUDE_ENV_FILE` for Claude on Unix so login-shell profiles do not shadow the
+  configured shims. Malformed config or non-absolute entries fail before launch
+  with exit `2`.
 - `--allow-concurrent-session`: Permit concurrent jobs in one agent session.
   Without it, a resume with a live running job is usage exit `2`, with the job
   id, wait/cancel commands and override in the error. Terminal jobs and exited

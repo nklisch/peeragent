@@ -49,6 +49,10 @@ func RunWithPrivateState(run func() int) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	if err := os.Setenv("PEERAGENT_CONFIG", filepath.Join(root, "config.json")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	if err := os.Setenv("PEERAGENT_TEST_PRIVATE_STATE", "1"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

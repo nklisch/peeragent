@@ -624,6 +624,26 @@ bin/peeragent --agent codex --model luna -- --review-this-task
 bin/peeragent --agent codex --model luna -- "review 20261027T161759Z-654b65f7"
 ```
 
+## Machine configuration (`config.json`)
+
+An optional machine-level file at `<user config dir>/peeragent/config.json`
+(`~/.config/peeragent/config.json` on Linux; `PEERAGENT_CONFIG` overrides the
+path, or `PEERAGENT_CONFIG=off` disables it) is off when absent so other users
+are untouched:
+
+```json
+{
+  "path_prepend": ["/path/to/shims"]
+}
+```
+
+When `path_prepend` lists one or more absolute directories, peeragent prepends
+them to `PATH` (and exports `PEERAGENT_PATH_PREPEND`) for every launched target
+process (Codex, Claude, Gemini and Z.AI, including resumes and retries). For
+Codex it passes `-c allow_login_shell=false`, and for Claude on Unix it sets
+`CLAUDE_ENV_FILE`, so login-shell profile scripts cannot reorder tool
+directories back ahead of the configured shims.
+
 ## Job messages
 
 The launcher can reply to a running job — or queue a message on a finished job

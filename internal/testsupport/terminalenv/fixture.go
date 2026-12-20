@@ -17,7 +17,7 @@ func TerminalEnvNames() []string {
 
 func TerminalEnvSnapshot() map[string]string {
 	snapshot := map[string]string{}
-	for _, name := range append(TerminalEnvNames(), "PEERAGENT_ENV_SENTINEL", "PEERAGENT_JOB_ID", "PEERAGENT_JOB_DIR") {
+	for _, name := range append(TerminalEnvNames(), "PEERAGENT_ENV_SENTINEL", "PEERAGENT_JOB_ID", "PEERAGENT_JOB_DIR", "PATH", "PEERAGENT_PATH_PREPEND", "CLAUDE_ENV_FILE") {
 		if value, exists := os.LookupEnv(name); exists {
 			snapshot[name] = value
 		}

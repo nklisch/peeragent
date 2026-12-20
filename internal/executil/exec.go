@@ -92,7 +92,8 @@ func (r OSRunner) Run(ctx context.Context, name string, args []string, cwd strin
 		return Result{ExitCode: 1}, fmt.Errorf("prepare %s scope: %w", name, err)
 	}
 	cmd.Dir = cwd
-	cmd.Env = applyEnvOverrides(jobEnvironment(ctx, targetEnvironment(cmd.Environ(), r.KeepTerminalEnv)), r.Env, r.EnvRemoved)
+	baseEnv := prependPathEnvironment(ctx, jobEnvironment(ctx, targetEnvironment(cmd.Environ(), r.KeepTerminalEnv)))
+	cmd.Env = applyEnvOverrides(baseEnv, r.Env, r.EnvRemoved)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

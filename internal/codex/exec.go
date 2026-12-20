@@ -61,7 +61,7 @@ func execWithRunner(ctx context.Context, run executil.Runner, opts Options, stat
 	}
 	// Codex reads the '-' prompt from stdin, avoiding command-line size limits
 	// and shell quoting even when PATH resolves to a Windows npm shim.
-	result, err := run.Run(ctx, path, buildArgs(opts, executil.JobDir(ctx)), opts.CWD, opts.Prompt)
+	result, err := run.Run(ctx, path, buildArgsFor(opts, executil.JobDir(ctx), len(executil.PathPrepend(ctx)) > 0), opts.CWD, opts.Prompt)
 	if state == nil {
 		normalizeJSONResult(&result)
 	} else {
@@ -71,9 +71,13 @@ func execWithRunner(ctx context.Context, run executil.Runner, opts Options, stat
 }
 
 func buildArgs(opts Options, jobDir string) []string {
+	return buildArgsFor(opts, jobDir, false)
+}
+
+func buildArgsFor(opts Options, jobDir string, disableLoginShell bool) []string {
 	jobArgs := workspaceJobArgs(opts, jobDir)
 	if opts.Resume != "" {
-		return buildResumeArgs(opts, jobArgs)
+		return buildResumeArgs(opts, jobArgs, disableLoginShell)
 	}
 
 	profileArgs := profileArgs(opts.Profile)
@@ -90,6 +94,7 @@ func buildArgs(opts Options, jobDir string) []string {
 		args = append(args, profileArgs...)
 		args = append(args, modelArgs(opts.Model)...)
 		args = append(args, effortArgs(opts.Effort)...)
+		args = append(args, loginShellArgs(disableLoginShell)...)
 		return append(args, "-")
 	}
 	args := []string{
@@ -106,10 +111,11 @@ func buildArgs(opts Options, jobDir string) []string {
 	args = append(args, approvalArgs()...)
 	args = append(args, modelArgs(opts.Model)...)
 	args = append(args, effortArgs(opts.Effort)...)
+	args = append(args, loginShellArgs(disableLoginShell)...)
 	return append(args, "-")
 }
 
-func buildResumeArgs(opts Options, jobArgs []string) []string {
+func buildResumeArgs(opts Options, jobArgs []string, disableLoginShell bool) []string {
 	args := append([]string{"exec"}, profileArgs(opts.Profile)...)
 	args = append(args, jobArgs...)
 	args = append(args, "resume", "--json")
@@ -121,7 +127,17 @@ func buildResumeArgs(opts Options, jobArgs []string) []string {
 	}
 	args = append(args, modelArgs(opts.Model)...)
 	args = append(args, effortArgs(opts.Effort)...)
+	args = append(args, loginShellArgs(disableLoginShell)...)
 	return append(args, opts.Resume, "-")
+}
+
+// loginShellArgs keeps Codex on non-login shells when path_prepend is active
+// so a user's login profile cannot move tool directories back ahead of shims.
+func loginShellArgs(disable bool) []string {
+	if !disable {
+		return nil
+	}
+	return []string{"-c", "allow_login_shell=false"}
 }
 
 func workspaceJobArgs(opts Options, jobDir string) []string {
