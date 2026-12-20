@@ -29,9 +29,10 @@ func TestGeminiCancelReachesSessionCancel(t *testing.T) {
 	// The session and the running tool reach --status while the turn runs.
 	observed := waitForObservation(t, cwd, id, "--status", func(res result.Result) bool {
 		progress, _ := jobs.ReadProgress(job.LogPath)
-		return res.Metadata.AgentSession == "acp-session-1" && progress.Event == "tool:Run tests"
+		// The progress file can advance after the status snapshot was read.
+		return res.Metadata.AgentSession == "acp-session-1" && res.Metadata.LastMessage == "Starting." && progress.Event == "tool:Run tests"
 	})
-	if observed.Status != result.StatusRunning || observed.Metadata.LastMessage != "Starting." {
+	if observed.Status != result.StatusRunning {
 		t.Fatalf("status while running: %#v", observed)
 	}
 	cliResultTell(t, cwd, id, "a reply for the running job")
