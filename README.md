@@ -50,7 +50,7 @@ agy plugin install https://github.com/nklisch/peeragent/tree/main/plugin
 Pi:
 
 ```sh
-pi install git:github.com/nklisch/peeragent@v0.37.0
+pi install git:github.com/nklisch/peeragent@v0.38.0
 ```
 
 The Pi package loads the `peer` skill from `plugin/skills`, so its wrapper
@@ -156,7 +156,7 @@ Most callers can jump directly from Luna to Sol rather than routing through
 Terra. Every new job names both `--agent` and `--model`: there is no default
 agent or model, and a launch that leaves either out is refused with the list of
 choices (a `--resume` keeps the earlier job's). Gemini through Antigravity takes
-`neon` (Gemini 4 Neon), `carbon` (Gemini 4 Carbon) or `opus` (Claude Opus 5.5). Peeragent sets the
+`neon` (Gemini 4 Neon), `carbon` (Gemini 4 Carbon) or `opus-5.5` (Claude Opus 5.5; plain `opus` means the current Opus and runs through `--agent claude`). Peeragent sets the
 model and thinking level in agy's ACP session (agy 1.5.15 or later). Z.AI through Pi is fixed to `glm-5.2`;
 `--model glm-5.2` is accepted for explicit metadata, and no other Z.AI models
 are surfaced by peeragent.
@@ -303,7 +303,7 @@ bin/peeragent --agent claude --model fable --effort xhigh "Untangle the hardest 
 bin/peeragent --agent claude --model opus --effort xhigh "Run an Opus pass."
 bin/peeragent --agent gemini --model neon --effort high "Run a Gemini 4 Neon pass."
 bin/peeragent --agent gemini --model carbon --effort high "Run a Gemini 4 Carbon pass."
-bin/peeragent --agent gemini --model opus --effort high "Run Opus 5.5 through Antigravity."
+bin/peeragent --agent gemini --model opus-5.5 --effort high "Run Opus 5.5 through Antigravity."
 bin/peeragent --agent zai --model glm-5.2 --effort xhigh "Review the cross-module migration for hidden regressions."
 ```
 
@@ -315,7 +315,7 @@ supports `--model
 fable`, `--model sonnet`, `--model opus`, and `--model haiku`. Gemini accepts
 only `neon` (`gemini-4-neon`,
 `low|medium|high|xhigh`), `carbon` (`gemini-4-carbon`, `low|medium|high`) and
-`opus` (`claude-opus-5-5`, Claude Opus 5.5 served by the Antigravity
+`opus-5.5` (`claude-opus-5-5`, Claude Opus 5.5 served by the Antigravity
 subscription, `low|medium|high`). Peeragent passes the normalized model and
 effort to `agy`; other Gemini models are rejected. When Antigravity answers with
 its quota stop ("Individual quota reached ... Resets in 131h5m8s"), the job ends
@@ -1106,23 +1106,23 @@ published as downloadable archives for manual install.
 Build release archives locally:
 
 ```sh
-make release VERSION=0.37.0
+make release VERSION=0.38.0
 ```
 
 That writes:
 
 ```text
-dist/release/peeragent_0.37.0_linux_amd64.tar.gz
-dist/release/peeragent_0.37.0_linux_arm64.tar.gz
-dist/release/peeragent_0.37.0_darwin_amd64.tar.gz
-dist/release/peeragent_0.37.0_darwin_arm64.tar.gz
+dist/release/peeragent_0.38.0_linux_amd64.tar.gz
+dist/release/peeragent_0.38.0_linux_arm64.tar.gz
+dist/release/peeragent_0.38.0_darwin_amd64.tar.gz
+dist/release/peeragent_0.38.0_darwin_arm64.tar.gz
 dist/release/checksums.txt
 ```
 
 Publish a GitHub release from a machine with `gh` authenticated:
 
 ```sh
-make publish-release VERSION=0.37.0
+make publish-release VERSION=0.38.0
 ```
 
 The GitHub Actions workflow in `.github/workflows/release.yml` also publishes

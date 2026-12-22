@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.38.0
+
+- Plain `opus` always means the current Opus, through `--agent claude`. Antigravity serves the older Opus 5.5, so `--agent gemini --model opus` is now refused with both alternatives named; use `--agent gemini --model opus-5.5` (or `claude-opus-5-5`) for that one. Resumed jobs keep their recorded model.
+
 ## v0.37.0
 
 - `--resume` accepts a peeragent job ID as well as a known agent session ID. A job ID selects the recorded session, agent, model and account, including when `--cwd` points to a replacement worktree.

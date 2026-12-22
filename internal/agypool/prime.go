@@ -39,7 +39,7 @@ func currentPrimeLimits() accountpool.PrimeLimits {
 // PrimeModel is the model alias peeragent uses to prime a quota group.
 func PrimeModel(group string) string {
 	if group == gemini.QuotaGroupNonGoogle {
-		return "opus"
+		return "opus-5.5"
 	}
 	return "neon"
 }

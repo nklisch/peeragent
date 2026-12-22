@@ -76,7 +76,7 @@ The right peer is the agent you are not, unless the user named one.
   or when extra model diversity is useful.
 - **If you are Antigravity (`agy` / Gemini)** → default to
   `--agent codex --model luna --effort high` or `--agent claude --model opus`. Use
-  `--agent gemini --model <neon|carbon|opus>` when the user asks for another Gemini model/session or when
+  `--agent gemini --model <neon|carbon|opus-5.5>` when the user asks for another Gemini model/session or when
   Codex and Claude aren't available.
 - **If the user named the target** ("ask Codex…", "have Gemini look at…",
   "ask Claude…", "ask GLM…", "use Z.AI…"), use that one.
@@ -118,8 +118,9 @@ Gemini accepts only three models, each named with `--model`:
 
 - `neon` (`gemini-4-neon`): `low|medium|high|xhigh` (default `high`)
 - `carbon` (`gemini-4-carbon`): `low|medium|high` (default `high`)
-- `opus` (`claude-opus-5-5`, Claude Opus 5.5 on the Antigravity subscription):
-  `low|medium|high` (default `high`)
+- `opus-5.5` (`claude-opus-5-5`, Claude Opus 5.5 on the Antigravity subscription):
+  `low|medium|high` (default `high`). Plain `opus` means the current Opus and runs
+  only through `--agent claude`; Gemini refuses it.
 
 An Antigravity quota stop ("Individual quota reached ... Resets in 131h5m8s",
 or for Opus "Third-party quota reached ...") ends the job as `usage_limited`,
@@ -316,7 +317,7 @@ Do not claim success unless the wrapper reports `success`.
 
 - `--agent <codex|claude|gemini|zai>` — target CLI; required for a new job.
 - `--model <name>` — required for a new job; Codex (`astra|luna|terra|sol` or explicit IDs), Claude
-  (`fable|sonnet|opus|haiku`), Gemini (`neon|carbon|opus`, i.e.
+  (`fable|sonnet|opus|haiku`), Gemini (`neon|carbon|opus-5.5`, i.e.
   `gemini-4-neon|gemini-4-carbon|claude-opus-5-5` only), Z.AI (`glm-5.2`).
 - `--effort <low|medium|high|xhigh>` — target reasoning effort.
 - `--resume <job-id|agent-session>` — continue a peeragent job or known agent session.

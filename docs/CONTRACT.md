@@ -100,7 +100,7 @@ Options:
 - `--effort <low|medium|high|xhigh>`: Set target reasoning effort. Codex
   defaults to `high` (or `xhigh` for Luna/Terra) and accepts all four levels.
   Gemini defaults to `high`; `neon` (`gemini-4-neon`) accepts
-  `low|medium|high|xhigh`, while `carbon` (`gemini-4-carbon`) and `opus` (`claude-opus-5-5`)
+  `low|medium|high|xhigh`, while `carbon` (`gemini-4-carbon`) and `opus-5.5` (`claude-opus-5-5`)
   accept `low|medium|high`. Z.AI defaults to `high` and accepts `medium`, `high`, or
   `xhigh`; Claude defaults to `xhigh` and accepts `high` or `xhigh`. Gemini
   sets agy's thinking level to the effort; Z.AI maps it to Pi `--thinking`.
@@ -110,8 +110,8 @@ Options:
   `gpt-6.3-astra`, `gpt-6.2-<astra|sol>`, `gpt-6.1-<sol|terra>`, `gpt-6-<astra|luna|sol>`, and
   `gpt-5.6-<luna|terra|sol>` IDs.
   Required for a new job. Gemini accepts only `neon` (`gemini-4-neon`)
-  , `carbon` (`gemini-4-carbon`) and `opus` (`claude-opus-5-5`, Claude Opus 5.5
-  through Antigravity); other Gemini model names are rejected. Z.AI
+  , `carbon` (`gemini-4-carbon`) and `opus-5.5` (`claude-opus-5-5`, Claude Opus 5.5
+  through Antigravity); plain `opus` means the current Opus and is refused for Gemini; other Gemini model names are rejected. Z.AI
   accepts only `glm-5.2`; no other Z.AI models are surfaced.
 - `--profile <name>`: Pass a Codex configuration profile.
 - `--account <name>`: Gemini only. Run on this account of the Antigravity
@@ -977,7 +977,7 @@ Luna, Terra, and Sol IDs are also accepted.
 For Claude, the wrapper passes `--model <alias>` to
 Claude Code; accepted aliases are `fable`, `sonnet`, `opus`, and `haiku`.
 For Gemini, `neon` normalizes to `gemini-4-neon` (the default), `carbon`
-to `gemini-4-carbon` and `opus` to `claude-opus-5-5`; no other Gemini models are accepted, and the
+to `gemini-4-carbon` and `opus-5.5` to `claude-opus-5-5`; no other Gemini models are accepted, and the
 wrapper selects the normalized model and effort in agy's ACP session. When
 `--model glm-5.2` is provided for Z.AI, the wrapper records the fixed target and
 passes that model to Pi; other Z.AI model names are rejected.

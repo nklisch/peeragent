@@ -532,11 +532,11 @@ func TestParseGeminiEfforts(t *testing.T) {
 }
 
 func TestParseGeminiOpusEfforts(t *testing.T) {
-	req, err := Parse([]string{"--agent", "gemini", "--model", "opus", "task"}, nil, fixedCWD)
+	req, err := Parse([]string{"--agent", "gemini", "--model", "opus-5.5", "task"}, nil, fixedCWD)
 	if err != nil || req.Effort != "high" {
 		t.Fatalf("default: %#v %v", req, err)
 	}
-	if _, err := Parse([]string{"--agent", "gemini", "--model", "opus", "--effort", "xhigh", "task"}, nil, fixedCWD); err == nil {
+	if _, err := Parse([]string{"--agent", "gemini", "--model", "opus-5.5", "--effort", "xhigh", "task"}, nil, fixedCWD); err == nil {
 		t.Fatal("expected error for opus through agy with xhigh")
 	}
 }
@@ -620,7 +620,7 @@ func TestParseGeminiModels(t *testing.T) {
 		"gemini-4-neon":   "gemini-4-neon",
 		"carbon":          "gemini-4-carbon",
 		"gemini-4-carbon": "gemini-4-carbon",
-		"opus":            "claude-opus-5-5",
+		"opus-5.5":        "claude-opus-5-5",
 		"claude-opus-5-5": "claude-opus-5-5",
 	}
 	for input, want := range tests {
@@ -637,7 +637,7 @@ func TestParseGeminiModels(t *testing.T) {
 }
 
 func TestParseRejectsUnsupportedGeminiModel(t *testing.T) {
-	for _, model := range []string{"ultra", "flash", "pro", "argon", "hydrogen", "orchestrator", "gemini-3.8-flash", "gemini-4-argon"} {
+	for _, model := range []string{"opus", "ultra", "flash", "pro", "argon", "hydrogen", "orchestrator", "gemini-3.8-flash", "gemini-4-argon"} {
 		t.Run(model, func(t *testing.T) {
 			if _, err := Parse([]string{"--agent", "gemini", "--model", model, "task"}, nil, fixedCWD); err == nil {
 				t.Fatalf("expected error for unsupported gemini model %q", model)

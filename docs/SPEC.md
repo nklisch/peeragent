@@ -212,7 +212,7 @@ directly from Luna to Sol or Astra.
 Gemini defaults to `high` effort and accepts only three models:
 `neon` (`gemini-4-neon`, supporting `low`, `medium`, `high`, and `xhigh`),
 `carbon` (`gemini-4-carbon`, supporting `low`, `medium`, and `high`) and
-`opus` (`claude-opus-5-5`, Claude Opus 5.5 on the Antigravity subscription,
+`opus-5.5` (`claude-opus-5-5`, Claude Opus 5.5 on the Antigravity subscription,
 supporting `low`, `medium`, and `high`). Other
 Gemini model names are rejected. Peeragent chooses the normalized model and
 effort from the options agy's ACP session offers, and its streamed updates give
