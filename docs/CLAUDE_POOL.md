@@ -37,7 +37,7 @@ credentials or the contents of the accounts page in a handback.
   including on a provider error. Distributed sessions balance separate
   branches by session, agent and model family, keeping up to 512 recent
   assignments for one hour of inactivity. Ordinary sessions follow the
-  model routes on the page. A cold prompt cache can increase usage.
+  model routes on the page unless split mode is enabled. A cold prompt cache can increase usage.
 - Finish or redirect clients that need Codex translation, API-key profiles,
   desktop integration, usage reset claims or the old dashboard. The listener
   serves Claude subscription Messages, token counting and the model list.
@@ -166,6 +166,29 @@ early. When none can serve, the response reports the earliest known
 recovery. Request bodies are bounded at 128 MiB. The upstream socket
 timeout is 15 minutes per operation. Client cancellation ends the request.
 A partial stream is never replayed or promoted as a successful turn.
+
+## Split mode
+
+Split mode applies to ordinary automatic traffic except Fable. It ranks
+enabled automatic subscriptions by priority, breaking ties in configuration
+order and counting a known duplicate once. The top range is fixed before
+testing sign-in, usage or holds. The gateway uses the requested number of
+eligible accounts within that range, bringing in replacements as needed.
+The next session goes where the tightest applicable usage window has the
+most room per session, counting the proposed session and concurrent starts.
+Requests without a session ID use the split without recording a pin.
+
+The routing file keeps the session ID hash, account, model family and time
+of the last successful turn or manual placement. Pins survive restarts and
+expire after a week of inactivity. Only the last hour counts toward load.
+The page and status show the next new session per family and recent counts.
+
+**Force rebalance** includes recent pins and live Claude Code session IDs
+from the interactive client's session metadata. It previews counts only.
+**Rebalance once** recomputes with current limits and keeps assignments
+that fit the new distribution. Open sessions with no recorded family use
+shared capacity until the next request identifies the model. A still
+streaming response cannot supersede a newer manual assignment.
 
 ## Offline rehearsal
 

@@ -498,6 +498,23 @@ See the [Claude cutover and rollback instructions](docs/CLAUDE_POOL.md)
 before using `peeragent claude-pool import`. It moves refreshable logins
 out of the stopped local claude-unlimited store.
 
+**Split mode.** In the Claude section of Accounts or Command Center, choose
+how many accounts to split across and how far down the priority list to go.
+For example, **3 of the top 5** uses the first three available subscriptions
+among the five highest-priority enabled automatic subscriptions. Open an
+account to edit its priority. Lower numbers come first. When fewer accounts
+have room, the gateway uses those that remain. It stays within the selected
+range for new sessions even when all five are spent.
+
+New sessions favor accounts with more room per recent session. Repeat turns
+and subagents stay on their session's account while it can serve the model.
+Fable, explicit pins and forced subagent routes keep their own rules.
+**Force rebalance** previews new assignments for open Claude Code sessions
+and sessions active in the last hour. Choose **Rebalance once** to apply
+them on the next turn. A move can rebuild the prompt cache. Running replies
+finish normally. Changing the counts alone leaves existing pins intact.
+Turning split mode off clears the assignments.
+
 Track Claude subscription renewal and end dates in a private `renewals.json`
 file beside the Claude pool store (never overwritten by pool updates and never
 included in job results, logs, feeds or cross-frame messages):

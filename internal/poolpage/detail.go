@@ -15,8 +15,9 @@ import (
 
 func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Window string `json:"window"`
-		Limit  *int   `json:"limit"`
+		Priority *int   `json:"priority"`
+		Window   string `json:"window"`
+		Limit    *int   `json:"limit"`
 		// Saved limit resets, noted by hand.
 		ID        string    `json:"id"`
 		Used      *bool     `json:"used"`
@@ -36,6 +37,12 @@ func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 		err = store.Login(r.Context(), name, action == "add")
 	case "enable", "disable":
 		_, err = store.SetEnabled(name, action == "enable")
+	case "priority":
+		if req.Priority == nil {
+			err = errors.New("choose a priority")
+		} else {
+			_, err = store.SetPriority(name, *req.Priority)
+		}
 	case "route":
 		err = store.TakeOver(name, req.Window)
 	case "limit":
@@ -144,4 +151,33 @@ func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.SortFunc(recent, func(a, b recentJob) int { return b.At.Compare(a.At) })
 	writeJSON(w, 200, map[string]any{"history": readings, "jobs": recent[:min(5, len(recent))]})
+}
+
+func (s *Server) claudeSplit(w http.ResponseWriter, r *http.Request) {
+	var split accountpool.ClaudeSplit
+	if err := decode(r, &split); err != nil {
+		writeError(w, 400, err)
+		return
+	}
+	if err := s.opts.ClaudeStore.SetSplit(split); err != nil {
+		writeError(w, 400, err)
+		return
+	}
+	writeJSON(w, 200, split)
+}
+
+func (s *Server) claudeRebalance(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Apply bool `json:"apply"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, 400, err)
+		return
+	}
+	summary, err := s.opts.ClaudeStore.Rebalance(req.Apply)
+	if err != nil {
+		writeError(w, 400, err)
+		return
+	}
+	writeJSON(w, 200, summary)
 }

@@ -126,6 +126,8 @@ func New(opts Options, port int) (*Server, error) {
 	if opts.ClaudeStore != nil {
 		s.claudeProbes = newProber(opts.ClaudeStore.Probe)
 		mux.HandleFunc("POST /api/claude/accounts/{name}/{action}", s.write(s.claudeAccount))
+		mux.HandleFunc("POST /api/claude/split", s.write(s.claudeSplit))
+		mux.HandleFunc("POST /api/claude/rebalance", s.write(s.claudeRebalance))
 	}
 	mux.HandleFunc("GET /api/detail/{provider}/{name}", s.detail)
 	mux.HandleFunc("GET /{$}", s.page)
@@ -133,6 +135,7 @@ func New(opts Options, port int) (*Server, error) {
 		mux.HandleFunc("GET /api/assignments", s.assignments)
 	}
 	mux.HandleFunc("GET /center.js", s.asset("static/center.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /split.js", s.asset("static/split.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.asset("static/app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /app.css", s.asset("static/app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /api/pool", s.pool)

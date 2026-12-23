@@ -20,7 +20,7 @@ function startCenter() {
     if (framed) parent.postMessage({channel, frameId, type, ...fields}, origin);
   };
   const route = () => ({query: $("exceptions").checked ? "" : "exceptions=0", hash: location.hash});
-  const anchors = ["#accounts", "#building", "#record"];
+  const anchors = ["#accounts", "#claude-section", "#building", "#record"];
   function visit(query, hash) {
     $("exceptions").checked = new URLSearchParams(query).get("exceptions") !== "0";
     const url = new URL(location.href);
@@ -87,8 +87,11 @@ function renderAvailability(data) {
     const ready = accounts.filter(a => a.automatic && a.enabled &&
       a.groups.some(g => g.group === group && g.state === "ready")).length;
     const label = group === "non-google" ? "Opus via Antigravity" : groupName(group);
-    return el("a", {href:"#accounts"}, label, el("strong", {}, pool ? ready : "—",
-      pool && el("small", {}, " of " + accounts.length)), "with room");
+    const split = group === "claude" && pool?.split.enabled;
+    return el("a", {href:group === "claude" ? "#claude-section" : "#accounts"}, label, el("strong", {}, pool ? ready : "—",
+      pool && el("small", {}, " of " + accounts.length)), "with room",
+      split && el("span", {class:"split-summary"}, pool.gateway ? "Split " : "Preview ",
+        pool.members?.claude?.length || 0, " of ", pool.split.across, " · top ", pool.split.top));
   });
   for (const pool of [data.codex, data.claude, data]) {
     for (const account of pool?.accounts || []) jobs.push(...(account.running || []));

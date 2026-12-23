@@ -29,6 +29,7 @@ type gateway struct {
 	client   *http.Client
 	wait     func(context.Context, time.Duration) bool
 	branches branches
+	starts   starts
 	slots    chan struct{}
 }
 
@@ -351,6 +352,14 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			problem(w, 403, time.Time{})
 			return
 		}
+		distributed := !strict && grant.Mode == "distribute" && key.session != ""
+		split := cfg.ClaudeSplit.Enabled && !strict && !distributed && key.family != "fable"
+		var ranked []Account
+		if split {
+			ranked = g.store.splitAccounts(v.Accounts, cfg.ClaudeSplit.Top)
+			v.firstBack(key.family, ranked, now)
+			v.firstBack(general, ranked, now)
+		}
 		retry := v.FirstBack[key.family]
 		scope, group := "pool", general
 		if pin != "" {
@@ -363,18 +372,30 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-		} else if v.Routes[general] != "" {
+		} else if back := v.FirstBack[general]; !back.IsZero() && !back.After(now) {
 			group = key.family
 		}
-		for i, a := range v.Accounts {
-			if tried[a.Name] {
-				v.Accounts[i].Enabled = false
+		var name, session string
+		if split {
+			if key.session != "" {
+				session = digest(key.session)
 			}
-		}
-		distributed := !strict && grant.Mode == "distribute" && key.session != ""
-		name := v.Choose(key.family, v.Routes[key.family], pin)
-		if distributed {
-			name = g.branches.choose(v, key, now, turn)
+			var release func()
+			name, release = g.starts.choose(v, ranked, cfg.ClaudeSplit, st.ClaudeSessions, tried, session, key.family, now, turn)
+			if release != nil {
+				defer release()
+			}
+		} else {
+			for i, a := range v.Accounts {
+				if tried[a.Name] {
+					v.Accounts[i].Enabled = false
+				}
+			}
+			if distributed {
+				name = g.branches.choose(v, key, now, turn)
+			} else {
+				name = v.Choose(key.family, v.Routes[key.family], pin)
+			}
 		}
 		if name == "" {
 			if last == 0 {
@@ -439,7 +460,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp.Request = nil
 		if relay(w, resp) && turn && err == nil {
 			accepted = true
-			_ = g.store.commit(name, key.family, st.Active, !strict && !distributed)
+			if err := g.store.commit(name, key.family, st.Active, !strict && !distributed && !split, session, now); err != nil {
+				log.Print("Claude gateway could not save routing state")
+			}
 		}
 		return
 	}

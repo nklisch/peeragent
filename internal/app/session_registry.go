@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/claude"
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
@@ -76,17 +77,6 @@ func sessionFileName(socket string) string {
 	return hex.EncodeToString(sum[:]) + ".json"
 }
 
-func claudeConfigDir() string {
-	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
-		return dir
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".claude")
-}
-
 func isASCIIDigits(s string) bool {
 	if s == "" {
 		return false
@@ -144,7 +134,7 @@ func matchesClaudeSessionMeta(meta claudeSessionMeta, sessionID, socket string) 
 // (preferring <CLAUDE_PID>.json when present), then CLAUDE_CODE_SESSION_NAME /
 // CLAUDE_SESSION_NAME, then falling back to the session id (or socket basename).
 func resolveClaudeSessionName(pid, sessionID, socket string) string {
-	if cfgDir := claudeConfigDir(); cfgDir != "" {
+	if cfgDir := claude.ConfigDir(); cfgDir != "" {
 		sessionsDir := filepath.Join(cfgDir, "sessions")
 		if isASCIIDigits(pid) {
 			if meta, ok := readClaudeSessionMeta(filepath.Join(sessionsDir, pid+".json")); ok {

@@ -124,10 +124,26 @@ type ClaudeOptions struct {
 	SkipShort bool   `json:"skip_short,omitempty"`
 }
 
+// ClaudeSplit limits new automatic sessions to Across subscriptions among
+// the first Top by priority. Turning it off retains both choices.
+type ClaudeSplit struct {
+	Enabled bool `json:"enabled"`
+	Across  int  `json:"across"`
+	Top     int  `json:"top"`
+}
+
+// ClaudeSession records routing only. Its key in State is a session ID digest.
+type ClaudeSession struct {
+	Account string    `json:"account"`
+	Family  string    `json:"family"`
+	Seen    time.Time `json:"seen"`
+}
+
 // Config is pool.json: the accounts the designer set up.
 type Config struct {
 	migratedLimits bool
-	Accounts       []Account `json:"accounts"`
+	ClaudeSplit    ClaudeSplit `json:"claude_split,omitzero"`
+	Accounts       []Account   `json:"accounts"`
 	// NotificationsOff stops the desktop notifications.
 	NotificationsOff bool `json:"notifications_off,omitempty"`
 }
@@ -150,7 +166,8 @@ func (c Config) Has(name string) bool {
 
 // State is state.json: what the pool has learned from its jobs.
 type State struct {
-	Accounts map[string]AccountState `json:"accounts,omitempty"`
+	ClaudeSessions map[string]ClaudeSession `json:"claude_sessions,omitempty"`
+	Accounts       map[string]AccountState  `json:"accounts,omitempty"`
 	// Active names each quota group's active account.
 	Active map[string]string `json:"active,omitempty"`
 }
@@ -216,7 +233,7 @@ type Reset struct {
 
 // Clone returns a deep copy of State.
 func (s State) Clone() State {
-	out := State{Accounts: map[string]AccountState{}, Active: maps.Clone(s.Active)}
+	out := State{Accounts: map[string]AccountState{}, Active: maps.Clone(s.Active), ClaudeSessions: maps.Clone(s.ClaudeSessions)}
 	if out.Active == nil {
 		out.Active = map[string]string{}
 	}

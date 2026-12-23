@@ -811,6 +811,9 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 	if len(v.Accounts) == 0 {
 		fmt.Fprintln(out, "No accounts configured.")
 	}
+	if v.Split.Enabled {
+		fmt.Fprintf(out, "Split new sessions across %d of the top %d by priority · Fable independent\n", v.Split.Across, v.Split.Top)
+	}
 	printOrders(out, v.Orders)
 	for _, a := range v.Accounts {
 		g := a.Groups[0]

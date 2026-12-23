@@ -423,3 +423,20 @@ a.button{display:inline-block;text-decoration:none}
 .reset-row .reset-do{grid-column:2/4;grid-row:3;justify-content:flex-start}
 .reset-row .reset-do button{grid-column:auto;grid-row:auto}
 }
+
+/* Claude routing uses the same editor in the embedded and standalone views. */
+.split-panel{padding:10px 12px;margin:0 0 12px;background:var(--card);border:1px solid var(--line);border-radius:10px;font-size:13px}
+#claude-split,#claude-split label{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#claude-split{gap:8px}
+.split-toggle{font-weight:650;margin-right:6px;cursor:pointer}
+.split-toggle input{width:16px;height:16px;accent-color:var(--acc);margin:0}
+#claude-split input[type=number]{width:4.5em;font:inherit;padding:5px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+#claude-split input:disabled{color:var(--mute)}
+#split-help,#split-status:not(:empty){margin-top:6px;overflow-wrap:anywhere}
+#split-status,.split-summary{color:var(--acc)}
+#split-status.error{color:var(--bad)}
+.split-summary{display:block;font-size:12px;margin-top:4px;font-weight:600}
+.split-counts{padding:0;list-style:none;overflow-wrap:anywhere}
+.split-counts li{display:flex;gap:10px;justify-content:space-between;padding:5px 0;border-top:1px solid var(--line)}
+.split-counts b{white-space:nowrap}
+@container accounts (max-width:500px){.split-toggle{width:100%}#claude-split .sp{display:none}}

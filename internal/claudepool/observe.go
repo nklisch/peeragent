@@ -181,7 +181,7 @@ func (s Store) record(name string, o observation, now time.Time) error {
 	})
 }
 
-func (s Store) commit(name, family string, previous map[string]string, automatic bool) error {
+func (s Store) commit(name, family string, previous map[string]string, automatic bool, session string, started time.Time) error {
 	now := time.Now().UTC()
 	return s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
 		if !cfg.Has(name) {
@@ -194,6 +194,9 @@ func (s Store) commit(name, family string, previous map[string]string, automatic
 		}
 		a.ServedAt[family] = now
 		st.Accounts[name] = a
+		if session != "" && cfg.ClaudeSplit.Enabled {
+			saveSession(st, session, accountpool.ClaudeSession{Account: name, Family: family, Seen: started})
+		}
 		if !automatic || family != "fable" && st.Active[general] != previous[general] || st.Active[family] != previous[family] {
 			return nil, nil
 		}

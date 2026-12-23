@@ -271,7 +271,9 @@ function render() {
   $("claude-section").hidden = !view.claude;
   if (view.claude) {
     const { gateway, routes, served } = view.claude;
-    setText($("claude-mode"), gateway ? "Gateway on · next automatic turn" : "Gateway off · routing preview");
+    const splitting = view.claude.split.enabled && $("family").value !== "fable";
+    setText($("claude-mode"), gateway ? (splitting ? "Gateway on · new sessions" : "Gateway on · next automatic turn") : "Gateway off · routing preview");
+    renderSplit(view.claude);
     const renewalErr = view.claude_renewals_error || "";
     const errBox = $("claude-renewals-error");
     errBox.hidden = !renewalErr;
@@ -707,7 +709,9 @@ function overview(pool, provider, a) {
     el("span", { class: "identity" },
       place && !a.hideRank ? el("span", { class: "rank", "aria-label": "Place " + place.rank }, place.rank) : null,
       el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null,
-      place ? el("small", { class: "why" }, place.reason, place.at ? " " + at(time(place.at)) : "") : null,
+      place ? el("small", { class: "why" }, place.reason, place.at ? " " + at(time(place.at)) : "",
+        provider === "claude" && pool.split.enabled && a.family !== "fable" && pool.recent?.[a.name]
+          ? " · " + sessionCount(pool.recent[a.name]) + " in the last hour" : null) : null,
       readLine(provider, a)),
     el("span", { class: "pill " + tone }, word),
     el("span", { class: "balance" }, modelStrip(provider, windows, a)),
@@ -1066,7 +1070,7 @@ function accountRow(pool, provider, account, row) {
   account = { ...account, identity: displayName(provider, account.name) };
   const busyRefresh = isRefreshing(provider, account.name);
   const renewal = provider === "claude" ? (view.claude_renewals?.[account.name] || null) : null;
-  const state = JSON.stringify([account, busyRefresh, renewal, pool.routes, pool.gateway, pool.quota_readable,
+  const state = JSON.stringify([account, busyRefresh, renewal, pool.routes, pool.gateway, pool.split, pool.recent?.[account.name], pool.quota_readable,
     pool.quota_note, pool.spend?.[account.name], pool.sign_ins?.filter(s => s.account === account.name)]);
   if (!row) {
     row = el("details", { class: "account" });
@@ -1121,8 +1125,10 @@ function claudeCard(pool, account) {
       el("p", { class: "section-sub" }, (key === "claude" ? "All models" : key) + " on hold until ", resetTime(until))),
     account.subagents ? el("p", { class: "section-sub" }, "Subagents use this account while enabled.") : null,
     account.skip_short ? el("p", { class: "section-sub" }, "Five-hour limit check off. Provider holds still apply.") : null,
-    el("p", { class: "section-sub" }, pool.gateway ? "Choices apply on the next automatic turn. Pinned sessions keep their account." : "Preview only while the gateway is off."),
-    el("div", { class: "foot" }, route("claude", "Use for general"), route("fable", "Use for Fable"),
+    el("p", { class: "section-sub" }, !pool.gateway ? "Preview only while the gateway is off." : pool.split.enabled
+      ? "Priority affects new sessions. Lower numbers come first." : "Choices apply on the next automatic turn. Pinned sessions keep their account."),
+    el("div", { class: "foot" }, !pool.split.enabled && route("claude", "Use for general"), route("fable", "Use for Fable"),
+      el("button", { type: "button", onclick: () => editClaudePriority(account) }, "Priority " + account.priority + " · Edit"),
       el("span", { class: "sp" }),
       el("button", { type: "button", onclick: e => act(base + "/open", {}, e.target) }, "Open claude.ai"),
       el("button", { type: "button", onclick: () => claudeLogin(account.name, "login") }, "Sign in again"),
@@ -1743,6 +1749,7 @@ $("add").addEventListener("click", () => startSignIn(""));
 $("add-codex").addEventListener("click", () => openCodexAdd());
 $("family").onchange = render;
 $("claude-renewal-order").onchange = render;
+startSplit();
 const initial = $("initial").content.textContent;
 if (initial) present(JSON.parse(initial));
 setInterval(() => { if (!pageHidden()) tick(); }, 1000);

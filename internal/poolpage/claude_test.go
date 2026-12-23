@@ -339,3 +339,38 @@ func TestClaudeAccountOpenEndpoint(t *testing.T) {
 		t.Fatalf("missing browser: code=%d body=%s", code, body)
 	}
 }
+
+func TestClaudeSplitControls(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("PEERAGENT_CLAUDE_POOL_DIR", filepath.Join(dir, "claude"))
+	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(dir, "jobs"))
+	store, err := claudepool.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{Store: agypool.Store{Root: filepath.Join(dir, "agy")}, ClaudeStore: &store}, 4319)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		path, body string
+		code       int
+	}{
+		{"rebalance", `{"apply":true}`, 400},
+		{"split", `{"enabled":true,"across":4,"top":3}`, 400},
+		{"split", `{"enabled":true,"across":0,"top":3}`, 400},
+		{"split", `{"enabled":true,"across":3,"top":5}`, 200},
+		{"rebalance", `{"apply":false}`, 200},
+		{"rebalance", `{"apply":true}`, 200},
+		{"split", `{"enabled":false,"across":3,"top":5}`, 200},
+	} {
+		if code, body := srv.testDo(t, "POST", "/api/claude/"+test.path, test.body); code != test.code {
+			t.Fatalf("%s: %d %s", test.path, code, body)
+		}
+	}
+	v, err := store.Snapshot(time.Now())
+	if err != nil || v.Split.Enabled || v.Split.Top != 5 || v.Split.Across != 3 {
+		t.Fatal(v.Split, err)
+	}
+}

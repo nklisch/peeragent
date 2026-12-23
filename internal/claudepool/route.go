@@ -25,6 +25,9 @@ type Account struct {
 }
 
 type View struct {
+	Split     accountpool.ClaudeSplit  `json:"split"`
+	Members   map[string][]string      `json:"members,omitempty"`
+	Recent    map[string]int           `json:"recent,omitempty"`
 	Orders    []accountpool.SpendOrder `json:"orders"`
 	FirstBack map[string]time.Time     `json:"first_back,omitempty"`
 	Gateway   bool                     `json:"gateway"`
@@ -52,10 +55,7 @@ func (a Account) blockedUntil(family string, pinned bool) time.Time {
 			if model(w.Window) && family != w.Window {
 				continue
 			}
-			if (pinned || w.Window == "5h" && a.SkipShort) && w.Fraction > 0 {
-				continue
-			}
-			if w.Fraction <= float64(100-a.Limits[w.Window])/100+1e-9 {
+			if a.room(w, pinned) <= 1e-9 {
 				reset := w.ResetAt
 				if reset.IsZero() {
 					reset = q.ReadAt.Add(2 * interval)
@@ -226,21 +226,26 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 	}
 	v.FirstBack = make(map[string]time.Time)
 	for family := range v.Routes {
-		var result accountpool.PoolReturn
-		for _, a := range v.Accounts {
-			if !a.Enabled || !a.Automatic || a.SignIn != "signed_in" {
-				continue
-			}
-			until := a.blockedUntil(family, false)
-			if until.After(now) || a.available(family, false) {
-				result.Include(a.Name, until, now)
-			}
-		}
-		if result.Account != "" {
-			v.FirstBack[family] = result.At
-		}
+		v.firstBack(family, v.Accounts, now)
 	}
 	return v
+}
+
+func (v View) firstBack(family string, accounts []Account, now time.Time) {
+	delete(v.FirstBack, family)
+	var result accountpool.PoolReturn
+	for _, a := range accounts {
+		if !a.Enabled || !a.Automatic || a.SignIn != "signed_in" {
+			continue
+		}
+		until := a.blockedUntil(family, false)
+		if until.After(now) || a.available(family, false) {
+			result.Include(a.Name, until, now)
+		}
+	}
+	if result.Account != "" {
+		v.FirstBack[family] = result.At
+	}
 }
 
 // Reuse the gateway's sticky route and failover selection, including its
@@ -290,8 +295,25 @@ func (s Store) Snapshot(now time.Time) (View, error) {
 		return View{}, err
 	}
 	v := snapshot(cfg, st, now)
+	v.Split = cfg.ClaudeSplit
+	var ranked []Account
+	if v.Split.Enabled {
+		ranked = s.splitAccounts(v.Accounts, v.Split.Top)
+		v.Members = map[string][]string{}
+		v.Recent = recentLoad(st.ClaudeSessions, now)
+	}
 	for _, family := range []string{general, "opus", "sonnet", "haiku", "fable"} {
-		v.Orders = append(v.Orders, v.spendOrder(family))
+		if v.Split.Enabled && family != "fable" {
+			v.firstBack(family, ranked, now)
+			members := splitMembers(ranked, family, v.Split.Across, nil)
+			for _, a := range members {
+				v.Members[family] = append(v.Members[family], a.Name)
+			}
+			v.Routes[family] = splitChoice(members, family, v.Recent)
+			v.Orders = append(v.Orders, v.splitOrder(ranked, family))
+		} else {
+			v.Orders = append(v.Orders, v.spendOrder(family))
+		}
 	}
 	if data, err := os.ReadFile(s.Path("gateway.pid")); err == nil {
 		pid, _ := strconv.Atoi(string(data))
@@ -315,6 +337,9 @@ func (s Store) TakeOver(name, key string) error {
 	}
 	now := time.Now().UTC()
 	return s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		if key == general && cfg.ClaudeSplit.Enabled {
+			return nil, errors.New("turn off split mode to choose one general account")
+		}
 		v := snapshot(*cfg, *st, now)
 		if name == "" || v.Choose(key, name, "") != name {
 			return nil, errors.New("account unavailable for that route")
