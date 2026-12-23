@@ -81,9 +81,13 @@ type Options struct {
 
 // Server is the page's HTTP handler.
 type Server struct {
-	cached       atomic.Pointer[PoolView]
-	refreshMu    sync.Mutex
-	spendAt      time.Time
+	cached    atomic.Pointer[PoolView]
+	refreshMu sync.Mutex
+	spendAt   time.Time
+	// serving is set once, before Serve starts anything: token spend then
+	// comes from watchSpend and never holds up a refresh.
+	serving      bool
+	spendRead    atomic.Pointer[spendRead]
 	claudeProbes *prober
 	opts         Options
 	csrf         string
@@ -164,6 +168,10 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		stop := s.opts.CodexStore.StartResetSchedule(ctx, s.opts.Log)
 		defer stop()
 	}
+	s.serving = true
+	spendCtx, stopSpend := context.WithCancel(ctx)
+	defer stopSpend()
+	go s.watchSpend(spendCtx)
 	// Warm the page before accepting requests. A standalone handler (without
 	// Serve) loads on demand and owns no background goroutines.
 	if err := s.refresh(); err != nil {
@@ -384,17 +392,20 @@ func (s *Server) snapshot() (*PoolView, error) {
 		return nil, err
 	}
 	addIdentities("agy", cfg)
-	if previous := s.cached.Load(); previous != nil && now.Sub(s.spendAt) < 30*time.Second {
-		view.Spend, view.SpendProblems = previous.Spend, previous.SpendProblems
-	} else {
-		s.spendAt = now
-		for _, account := range status.Accounts {
-			records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), time.Time{})
-			if err != nil {
-				view.SpendProblems = append(view.SpendProblems, account.Name)
-			}
-			view.Spend[account.Name] = agypool.AccountSpend(records, st.Accounts[account.Name], status.Now)
+	switch {
+	case s.serving:
+		// Reading every conversation can take minutes after a start, so the
+		// page answers without it and shows it once it is there.
+		if read := s.spendRead.Load(); read != nil {
+			view.Spend, view.SpendProblems = read.spend, read.problems
 		}
+	case s.cached.Load() != nil && now.Sub(s.spendAt) < 30*time.Second:
+		previous := s.cached.Load()
+		view.Spend, view.SpendProblems = previous.Spend, previous.SpendProblems
+	default:
+		s.spendAt = now
+		read := s.readSpend(context.Background(), status, st)
+		view.Spend, view.SpendProblems = read.spend, read.problems
 	}
 	if s.opts.CodexStore != nil {
 		if codexStatus, err := s.opts.CodexStore.Snapshot(now); err == nil {
@@ -443,6 +454,47 @@ func (s *Server) snapshot() (*PoolView, error) {
 		}
 	}
 	return &view, nil
+}
+
+type spendRead struct {
+	spend    map[string][]agypool.GroupSpend
+	problems []string
+}
+
+func (s *Server) readSpend(ctx context.Context, status agypool.Status, st agypool.State) *spendRead {
+	read := &spendRead{spend: map[string][]agypool.GroupSpend{}}
+	for _, account := range status.Accounts {
+		if ctx.Err() != nil {
+			break
+		}
+		records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), time.Time{})
+		if err != nil {
+			read.problems = append(read.problems, account.Name)
+		}
+		read.spend[account.Name] = agypool.AccountSpend(records, st.Accounts[account.Name], status.Now)
+	}
+	return read
+}
+
+// watchSpend keeps each Antigravity account's token spend beside the page.
+// Stopping does not wait for it: a read in flight changes nothing.
+func (s *Server) watchSpend(ctx context.Context) {
+	for ctx.Err() == nil {
+		now := s.now()
+		status, err := s.opts.Store.Snapshot(now)
+		if err == nil {
+			var st agypool.State
+			if _, st, err = s.opts.Store.Load(); err == nil {
+				if read := s.readSpend(ctx, status, st); ctx.Err() == nil {
+					s.spendRead.Store(read)
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(30 * time.Second):
+		}
+	}
 }
 
 func (s *Server) updateCache() {

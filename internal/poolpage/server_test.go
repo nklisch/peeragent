@@ -1,6 +1,7 @@
 package poolpage
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -636,5 +637,35 @@ func TestAssignmentRecord(t *testing.T) {
 		// Even a successful wrapper must fail the read if a descendant holds its output open.
 		script("sleep 4 & echo {}")
 		request(path, true, "", 503)
+	}
+}
+
+func TestTheServedPageAnswersBeforeTokenSpendIsRead(t *testing.T) {
+	p := newPage(t, fakeagy.Script{})
+	mixedPool(t, p.store, time.Now().UTC())
+	srv, err := New(Options{Store: p.store}, testPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.serving = true
+	if err := srv.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if v := srv.cached.Load(); len(v.Accounts) != 3 || v.Spend == nil || len(v.Spend) != 0 {
+		t.Fatalf("a refresh waited for the token spend: %+v", v.Spend)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go srv.watchSpend(ctx)
+	for deadline := time.Now().Add(10 * time.Second); srv.spendRead.Load() == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("token spend was never read")
+		}
+	}
+	if err := srv.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if spend := srv.cached.Load().Spend["b"]; len(spend) != 2 || spend[0].Total() != 5_120_000 {
+		t.Fatalf("b's spend %+v", spend)
 	}
 }
