@@ -289,7 +289,7 @@ func TestWrapCommandSystemdScopeAndFallbacks(t *testing.T) {
 	}
 	name, got := d.wrapCommand("/usr/bin/google-chrome", args)
 	want := append([]string{"--user-data-dir=/tmp/p", "--new-window", "https://claude.ai/new#settings/usage"}, nil...)
-	wantWrapped := append([]string{"--user", "--scope", "--quiet", "--collect", "--", "/usr/bin/google-chrome"}, want...)
+	wantWrapped := append([]string{"--user", "--scope", "--quiet", "--collect", "--description=" + scopeDescription, "--", "/usr/bin/google-chrome"}, want...)
 	if name != "/usr/bin/systemd-run" || !slices.Equal(got, wantWrapped) {
 		t.Fatalf("linux with systemd-run: got (%q, %q), want (%q, %q)", name, got, "/usr/bin/systemd-run", wantWrapped)
 	}

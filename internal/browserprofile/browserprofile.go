@@ -86,6 +86,8 @@ var defaultDetector = detector{
 	canSystemdScope: probeSystemdScope,
 }
 
+const scopeDescription = "peeragent account browser window"
+
 func probeSystemdScope(systemdRun string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -101,7 +103,8 @@ func probeSystemdScope(systemdRun string) bool {
 // the accounts page's systemd user service (KillMode=control-group) leaves its
 // renderer/page processes inside the service cgroup, so a service restart or
 // deploy crashes the open page. Elsewhere (or when systemd-run is unavailable)
-// it falls back to launching the browser directly.
+// it falls back to launching the browser directly. The scope names itself:
+// by default systemd logs the whole command, account identity included.
 func (d detector) wrapCommand(browser string, args []string) (string, []string) {
 	if d.goos != "linux" {
 		return browser, args
@@ -113,8 +116,8 @@ func (d detector) wrapCommand(browser string, args []string) (string, []string) 
 	if d.canSystemdScope != nil && !d.canSystemdScope(systemdRun) {
 		return browser, args
 	}
-	wrapped := make([]string, 0, len(args)+6)
-	wrapped = append(wrapped, "--user", "--scope", "--quiet", "--collect", "--", browser)
+	wrapped := make([]string, 0, len(args)+7)
+	wrapped = append(wrapped, "--user", "--scope", "--quiet", "--collect", "--description="+scopeDescription, "--", browser)
 	wrapped = append(wrapped, args...)
 	return systemdRun, wrapped
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.42.1
+
+- Opening an account's browser window no longer writes its name and email to the systemd log on Linux.
+
 ## v0.42.0
 
 - Added `peeragent claude-pool open ACCOUNT` to open claude.ai's usage page in an ordinary Chromium-family browser window with a dedicated `--user-data-dir` profile folder kept under peeragent's state folder (mode `0700` on Unix) for that account alone, so signing in once lasts across restarts. Works on Linux (isolated in its own transient user systemd scope via `systemd-run` when available so browser tabs survive accounts-page service restarts), Windows, and macOS (with optional `PEERAGENT_BROWSER` override) and reports clearly when no Chromium-family browser is found.
