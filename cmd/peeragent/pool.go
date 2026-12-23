@@ -805,6 +805,9 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 	}
 	if v.Gateway {
 		fmt.Fprintln(out, "Claude · gateway running")
+		if t := v.Traffic; t != nil {
+			fmt.Fprintf(out, "%d of %d active · %d queued · %d turns completed · %d provider rate limits since start\n", t.Active, t.Limit, t.Waiting, t.Completed, t.Limited)
+		}
 	} else {
 		fmt.Fprintln(out, "Claude · gateway off · routing preview")
 	}

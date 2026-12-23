@@ -271,8 +271,10 @@ function render() {
   $("claude-section").hidden = !view.claude;
   if (view.claude) {
     const { gateway, routes, served } = view.claude;
-    const splitting = view.claude.split.enabled && $("family").value !== "fable";
-    setText($("claude-mode"), gateway ? (splitting ? "Gateway on · new sessions" : "Gateway on · next automatic turn") : "Gateway off · routing preview");
+    const traffic = view.claude.traffic;
+    const routing = view.claude.split.enabled && $("family").value !== "fable" ? "new sessions" : "next automatic turn";
+    const activity = traffic ? traffic.active + " of " + traffic.limit + " active · " + traffic.waiting + " queued" : routing;
+    setText($("claude-mode"), gateway ? "Gateway on · " + activity : "Gateway off · routing preview");
     renderSplit(view.claude);
     const renewalErr = view.claude_renewals_error || "";
     const errBox = $("claude-renewals-error");

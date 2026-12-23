@@ -25,6 +25,7 @@ type Account struct {
 }
 
 type View struct {
+	Traffic   *Traffic                 `json:"traffic,omitempty"`
 	Split     accountpool.ClaudeSplit  `json:"split"`
 	Members   map[string][]string      `json:"members,omitempty"`
 	Recent    map[string]int           `json:"recent,omitempty"`
@@ -318,6 +319,9 @@ func (s Store) Snapshot(now time.Time) (View, error) {
 	if data, err := os.ReadFile(s.Path("gateway.pid")); err == nil {
 		pid, _ := strconv.Atoi(string(data))
 		v.Gateway = jobs.ProcessExists(pid)
+		if v.Gateway {
+			v.Traffic = s.traffic(pid)
+		}
 	}
 	return v, nil
 }

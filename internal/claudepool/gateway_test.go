@@ -571,3 +571,41 @@ func TestFullFableWeekOnPin(t *testing.T) {
 	}
 	turn(t, s.URL, "haiku", "strict", "", 200)
 }
+
+// Hold complete synthetic turns upstream together, so the test counts usable
+// slots independently of network speed or the machine's load.
+func TestGatewayParallelTurns(t *testing.T) {
+	f := active(t)
+	must(t, f.SetSplit(accountpool.ClaudeSplit{Enabled: true, Across: 2, Top: 2}))
+	started := make(chan struct{}, 40)
+	release := make(chan struct{})
+	g := f.gateway(t, func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		accountReply(w, r)
+	})
+	done := make(chan string, 40)
+	for i := range 40 {
+		go func() { done <- splitTurn(g, fmt.Sprintf("parallel-%d", i), "opus", "", "local-test") }()
+	}
+	for range 40 {
+		select {
+		case <-started:
+		case got := <-done:
+			close(release)
+			t.Fatalf("request failed before reaching upstream: %s", got)
+		}
+	}
+	counts := g.counts()
+	close(release)
+	if counts.Active != 40 || counts.Waiting != 0 {
+		t.Fatal(counts)
+	}
+	load := map[string]int{}
+	for range 40 {
+		load[<-done]++
+	}
+	if load["p0"] != 20 || load["p1"] != 20 || g.counts().Completed != 40 {
+		t.Fatalf("unexpected distribution %v, counters %+v", load, g.counts())
+	}
+}
