@@ -360,9 +360,11 @@ func TestScheduledResetOnServerRestartWithoutBrowser(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(status.ResetEvents) == 1 {
+		// Snapshot reads the accounts before the events, so a claim landing
+		// between the two shows its event first.
+		if len(status.ResetEvents) == 1 && len(status.Accounts[0].ScheduledResets) == 0 {
 			text := status.ResetEvents[0].Text
-			if !strings.Contains(text, "rc_2 before expiry (late)") || len(status.Accounts[0].ScheduledResets) > 0 {
+			if !strings.Contains(text, "rc_2 before expiry (late)") {
 				t.Fatal("missing late claim")
 			}
 			return
