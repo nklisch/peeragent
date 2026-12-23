@@ -73,7 +73,7 @@ func TestCutoverRehearsal(t *testing.T) {
 		id := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer test-")
 		raw, _ := io.ReadAll(r.Body)
 		var msg message
-		if json.Unmarshal(raw, &msg) != nil || !strings.Contains(msg.Metadata.User, "uuid-"+id) || !strings.Contains(msg.Metadata.User, "same-session") || !strings.Contains(string(raw), "9876543210123456789") {
+		if json.Unmarshal(raw, &msg) != nil || !strings.Contains(string(msg.Metadata.User), "uuid-"+id) || !strings.Contains(string(msg.Metadata.User), "same-session") || !strings.Contains(string(raw), "9876543210123456789") {
 			t.Error("lost message identity or tool input")
 		}
 		calls <- id
@@ -437,8 +437,9 @@ func TestProviderDeadlinesAndPartialUpdates(t *testing.T) {
 	if o.after != 5*time.Minute || !o.holds[general].Equal(now.Add(2*time.Hour)) {
 		t.Fatal("wrong reset")
 	}
-	must(t, f.record("blue", o, now))
-	must(t, f.record("blue", observation{status: 200, windows: []accountpool.Window{{ID: "5h", Window: "5h", Fraction: .8}}}, now.Add(time.Minute)))
+	g := newGateway(f.Store, f.source)
+	must(t, g.record("blue", o, now))
+	must(t, g.record("blue", observation{status: 200, windows: []accountpool.Window{{ID: "5h", Window: "5h", Fraction: .8}}}, now.Add(time.Minute)))
 	v := f.view(t)
 	if len(v.Accounts[0].Groups[0].Quota.Windows) != 3 || v.Routes["opus"] != "green" {
 		t.Fatal("lost model week or hold on successful response")
@@ -676,4 +677,35 @@ func TestSessionQueue(t *testing.T) {
 			t.Fatal(counts)
 		}
 	})
+}
+
+// Claude Code repeats the account in metadata. Only that field may change,
+// even if a tool argument contains exactly the same serialized identity.
+func TestGatewayIdentityRewrite(t *testing.T) {
+	const identity = `"{\"account_uuid\":\"original\",\"session_id\":\"same\"}"`
+	for _, tool := range []string{`{ "id": 9876543210123456789 }`, identity} {
+		raw := []byte(`{"model":"claude-opus","tool":` + tool + `,"meta\u0064ata":{"user_id":` + identity + `}}`)
+		m := message{raw: raw}
+		must(t, json.Unmarshal(raw, &m))
+		if key := m.route(httptest.NewRequest("POST", "/v1/messages", nil)); key.session != "same" {
+			t.Fatal("lost metadata-only session")
+		}
+		for _, to := range []string{"first", "second", "original"} {
+			out, err := m.body(to)
+			must(t, err)
+			if to == "original" && &out[0] != &raw[0] {
+				t.Fatal("copied unchanged prompt")
+			}
+			var decoded struct {
+				Tool     json.RawMessage
+				Metadata struct {
+					User string `json:"user_id"`
+				}
+			}
+			must(t, json.Unmarshal(out, &decoded))
+			if string(decoded.Tool) != tool || decoded.Metadata.User != `{"account_uuid":"`+to+`","session_id":"same"}` {
+				t.Fatal("rewrote information outside account identity")
+			}
+		}
+	}
 }

@@ -56,7 +56,7 @@ func TestSplitRoutes(t *testing.T) {
 	check("a", "opus", "", "local-test", "p2")
 	// The fake usage reply has no Opus window. A model hold still applies.
 	now := time.Now().UTC()
-	must(t, f.record("three", observation{status: 429, holds: map[string]time.Time{"opus": now.Add(time.Hour)}}, now))
+	must(t, g.record("three", observation{status: 429, holds: map[string]time.Time{"opus": now.Add(time.Hour)}}, now))
 	v := f.view(t)
 	if !slices.Equal(v.Members["opus"], []string{"one", "two"}) || !slices.Equal(v.Members["sonnet"], []string{"three", "one"}) {
 		t.Fatal(v.Members)

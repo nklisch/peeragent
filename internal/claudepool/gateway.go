@@ -24,15 +24,16 @@ const (
 )
 
 type gateway struct {
-	store    Store
-	source   string
-	upstream string
-	client   *http.Client
-	wait     func(context.Context, time.Duration) bool
-	branches branches
-	starts   starts
-	slots    sessionSlots
-	traffic  trafficCounters
+	store        Store
+	source       string
+	upstream     string
+	client       *http.Client
+	wait         func(context.Context, time.Duration) bool
+	branches     branches
+	starts       starts
+	slots        sessionSlots
+	traffic      trafficCounters
+	transactions transactions
 }
 
 type timedConn struct{ net.Conn }
@@ -141,7 +142,7 @@ type message struct {
 	Model    string
 	family   string
 	Metadata struct {
-		User string `json:"user_id"`
+		User json.RawMessage `json:"user_id"`
 	}
 	user map[string]json.RawMessage
 	raw  []byte
@@ -155,7 +156,8 @@ func (m *message) route(r *http.Request) branch {
 			break
 		}
 	}
-	if json.Unmarshal([]byte(m.Metadata.User), &m.user) == nil {
+	var user string
+	if json.Unmarshal(m.Metadata.User, &user) == nil && json.Unmarshal([]byte(user), &m.user) == nil {
 		var id string
 		if json.Unmarshal(m.user["session_id"], &id) == nil && id != "" {
 			key.session = id
@@ -167,19 +169,36 @@ func (m *message) route(r *http.Request) branch {
 // Rewrite only Claude Code's embedded account identity. Keep arbitrary
 // tool arguments (including large integers), device and session IDs intact.
 func (m *message) body(uuid string) ([]byte, error) {
-	if _, ok := m.user["account_uuid"]; !ok || uuid == "" {
+	original, ok := m.user["account_uuid"]
+	if !ok || uuid == "" {
 		return m.raw, nil
 	}
+	id, _ := json.Marshal(uuid)
+	if bytes.Equal(original, id) {
+		return m.raw, nil
+	}
+	m.user["account_uuid"] = id
+	user, err := json.Marshal(m.user)
+	m.user["account_uuid"] = original
+	if err != nil {
+		return nil, invalidStore
+	}
+	encoded, _ := json.Marshal(string(user))
+	// The decoder captured the exact quoted user_id token. If unique, we
+	// can copy everything around it verbatim, even multi-megabyte prompts.
+	if before, after, found := bytes.Cut(m.raw, m.Metadata.User); found && !bytes.Contains(after, m.Metadata.User) {
+		out := make([]byte, 0, len(before)+len(encoded)+len(after))
+		out = append(out, before...)
+		out = append(out, encoded...)
+		return append(out, after...), nil
+	}
+	// A tool or message may contain the same string. In that case let
+	// encoding/json locate the correct field by its full path.
 	var root, meta map[string]json.RawMessage
 	if json.Unmarshal(m.raw, &root) != nil || json.Unmarshal(root["metadata"], &meta) != nil {
 		return nil, invalidStore
 	}
-	m.user["account_uuid"], _ = json.Marshal(uuid)
-	user, err := json.Marshal(m.user)
-	if err != nil {
-		return nil, invalidStore
-	}
-	meta["user_id"], _ = json.Marshal(string(user))
+	meta["user_id"] = encoded
 	root["metadata"], err = json.Marshal(meta)
 	if err != nil {
 		return nil, invalidStore
@@ -264,7 +283,7 @@ func (g *gateway) attempt(r *http.Request, name string, m *message) (*http.Respo
 			resp.Body.Close()
 		}
 		if o.after > 0 {
-			if g.store.record(name, o, time.Now().UTC()) != nil {
+			if g.record(name, o, time.Now().UTC()) != nil {
 				return nil, o
 			}
 		}
@@ -272,7 +291,7 @@ func (g *gateway) attempt(r *http.Request, name string, m *message) (*http.Respo
 			return nil, o
 		}
 		// Another request may have hit a hard hold while this one slept.
-		cfg, st, err := g.store.Load()
+		cfg, st, err := g.load()
 		account, ok := cfg.Find(name)
 		a := st.Account(name)
 		now := time.Now()
@@ -362,7 +381,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tried := map[string]bool{}
 	last := 0
 	for r.Context().Err() == nil {
-		cfg, st, err := g.store.Load()
+		cfg, st, err := g.load()
 		if err != nil || g.store.moving() {
 			problem(w, 503, time.Time{})
 			return
@@ -455,7 +474,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			last = o.status
 			continue
 		}
-		err = g.store.record(name, o, time.Now().UTC())
+		err = g.record(name, o, time.Now().UTC())
 		if o.failover() {
 			if resp != nil {
 				resp.Body.Close()
@@ -483,7 +502,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if relay(w, resp) && turn && err == nil {
 			accepted = true
 			g.traffic.completed.Add(1)
-			if err := g.store.commit(name, key.family, st.Active, !strict && !distributed && !split, session, now); err != nil {
+			if err := g.commit(name, key.family, st.Active, !strict && !distributed && !split, session, now); err != nil {
 				log.Print("Claude gateway could not save routing state")
 			}
 		}

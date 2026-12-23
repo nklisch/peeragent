@@ -172,6 +172,12 @@ Requests with no session identifier share a separate allowance. Each holds its
 place through streaming, retry waits and recording the outcome. The page
 shows active and queued requests. `peeragent claude-pool status` also shows
 completed turns and upstream rate limit responses since gateway start.
+
+Requests waiting on the same pool database operation share the next read
+or write. The gateway applies overlapping observations in order and stores
+the final usage reading per account in that transaction. Each attempt still
+reads the current Claude Code login. The gateway only rewrites the account
+identity inside message metadata and preserves the rest of the prompt.
 The upstream socket timeout is 15 minutes per operation. Client cancellation ends the request.
 A partial stream is never replayed or promoted as a successful turn.
 

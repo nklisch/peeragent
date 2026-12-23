@@ -137,12 +137,11 @@ func (o observation) failover() bool {
 
 // Record the provider decision at headers. Commit affinity only after the
 // complete reply, and only if no other turn or manual takeover moved it.
-func (s Store) record(name string, o observation, now time.Time) error {
-	return s.Update(now, func(c *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+func (g *gateway) record(name string, o observation, now time.Time) error {
+	return g.update(now, func(c *accountpool.Config, st *accountpool.State) {
 		if !c.Has(name) {
-			return nil, nil
+			return
 		}
-		*st = st.Clone()
 		a := st.Account(name)
 		switch {
 		case o.status == 401:
@@ -177,17 +176,15 @@ func (s Store) record(name string, o observation, now time.Time) error {
 		}
 		st.Accounts[name] = a
 		recordWindows(st, name, o.windows, accountpool.QuotaFromJob, now)
-		return nil, nil
 	})
 }
 
-func (s Store) commit(name, family string, previous map[string]string, automatic bool, session string, started time.Time) error {
+func (g *gateway) commit(name, family string, previous map[string]string, automatic bool, session string, started time.Time) error {
 	now := time.Now().UTC()
-	return s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+	return g.update(now, func(cfg *accountpool.Config, st *accountpool.State) {
 		if !cfg.Has(name) {
-			return nil, nil
+			return
 		}
-		*st = st.Clone()
 		a := st.Account(name)
 		if a.ServedAt == nil {
 			a.ServedAt = map[string]time.Time{}
@@ -198,11 +195,11 @@ func (s Store) commit(name, family string, previous map[string]string, automatic
 			saveSession(st, session, accountpool.ClaudeSession{Account: name, Family: family, Seen: started})
 		}
 		if !automatic || family != "fable" && st.Active[general] != previous[general] || st.Active[family] != previous[family] {
-			return nil, nil
+			return
 		}
 		v := snapshot(*cfg, *st, now)
 		if v.Choose(family, name, "") != name {
-			return nil, nil
+			return
 		}
 		if family == "fable" || v.Routes[general] != name {
 			st.Active[family] = name
@@ -214,6 +211,5 @@ func (s Store) commit(name, family string, previous map[string]string, automatic
 				}
 			}
 		}
-		return nil, nil
 	})
 }
