@@ -447,8 +447,8 @@ func (s *Server) snapshot() (*PoolView, error) {
 				view.savedResetsError = err.Error()
 			}
 			view.Claude = &cv
-			for _, a := range cv.Accounts {
-				view.identities["claude/"+a.Name] = store.PageIdentity(a.Name)
+			for name, identity := range store.PageIdentities(cv.Accounts) {
+				view.identities["claude/"+name] = identity
 			}
 			if renewals, rerr := store.EvaluateRenewals(now); rerr != nil {
 				view.claudeRenewalsError = rerr.Error()

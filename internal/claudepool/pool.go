@@ -51,6 +51,7 @@ func (s Store) Login(ctx context.Context, name string, add bool) error {
 
 func (s Store) login(ctx context.Context, name string, add bool) error {
 	var res accountpool.Reservation
+	var source string
 	now := time.Now().UTC()
 	err := s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
 		if s.moving() {
@@ -60,6 +61,9 @@ func (s Store) login(ctx context.Context, name string, add bool) error {
 			return nil, errors.New("choose a new label to add an account or sign in again on its row")
 		}
 		if !add {
+			if a, ok := cfg.Find(name); ok && a.Claude != nil {
+				source = a.Claude.Source
+			}
 			if !st.Account(name).Probing(now).IsZero() {
 				return nil, fmt.Errorf("a usage read is already running for %s", name)
 			}
@@ -93,11 +97,11 @@ func (s Store) login(ctx context.Context, name string, add bool) error {
 	}
 	loginCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if command(loginCtx, dir, "auth", "login", "--claudeai").Run() != nil {
+	if err := s.browserLogin(loginCtx, name, s.expectedLogin(name, source)); err != nil {
 		if add {
 			os.RemoveAll(dir)
 		}
-		return errors.New("Claude Code sign-in did not finish on this machine")
+		return err
 	}
 	if stopRenew != nil {
 		stopRenew()

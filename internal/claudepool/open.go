@@ -41,7 +41,11 @@ type OpenTarget struct {
 }
 
 func (s Store) profileKey(name string) string {
-	if sub := identity(s.ManagedAccountDir(name)); sub != "" {
+	return profileFor(name, s.identityOf(name))
+}
+
+func profileFor(name, sub string) string {
+	if sub != "" {
 		sum := sha256.Sum256([]byte("claude:" + sub))
 		return "sub-" + hex.EncodeToString(sum[:8])
 	}
@@ -62,7 +66,14 @@ func (s Store) targetFor(cfg accountpool.Config, name string, sameAs []string) (
 	if !cfg.Has(name) {
 		return OpenTarget{}, fmt.Errorf("the Claude account pool has no account named %q", name)
 	}
+	account, _ := cfg.Find(name)
 	key := s.profileKey(name)
+	id := s.PageIdentity(name)
+	if account.Claude != nil && s.identityOf(name) == "" {
+		who := s.expectedLogin(name, account.Claude.Source)
+		key = profileFor(name, who.uuid)
+		id = cmp.Or(who.email, id)
+	}
 	dir, err := browserprofile.ProfileDir(general, key)
 	if err != nil {
 		return OpenTarget{}, err
@@ -76,7 +87,6 @@ func (s Store) targetFor(cfg accountpool.Config, name string, sameAs []string) (
 			}
 		}
 	}
-	id := s.PageIdentity(name)
 	return OpenTarget{
 		Name:       name,
 		Identity:   id,

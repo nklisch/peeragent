@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/app"
+	"github.com/nklisch/peeragent/internal/claudepool"
 	"github.com/nklisch/peeragent/internal/executil"
 	"github.com/nklisch/peeragent/internal/input"
 	"github.com/nklisch/peeragent/internal/jobs"
@@ -25,6 +26,12 @@ var applicationService = app.NewService(app.Options{})
 const jobWaitInterval = 500 * time.Millisecond
 
 func main() {
+	if handled, err := claudepool.LoginBrowser(os.Args[1:]); handled {
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
 		if err := printUnreadNotice(); err != nil {
 			fmt.Fprintln(os.Stderr, err)

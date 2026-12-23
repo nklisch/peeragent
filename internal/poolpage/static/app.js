@@ -1100,10 +1100,11 @@ function accountRow(pool, provider, account, row) {
 
 async function claudeLogin(name, action) {
   if (!name) return;
-  say("Finish signing in through Claude Code in the browser on this machine.", false);
+  const identity = displayName("claude", name);
+  say("Finish signing in as " + identity + " in the dedicated browser window.", false);
   try {
     await api("/api/claude/accounts/" + encodeURIComponent(name) + "/" + action, {});
-    say("Signed in as " + name + ".", false);
+    say("Signed in as " + identity + ".", false);
   } catch (err) { say(err.message, true); }
   refresh();
 }
@@ -1133,7 +1134,7 @@ function claudeCard(pool, account) {
       el("button", { type: "button", onclick: () => editClaudePriority(account) }, "Priority " + account.priority + " · Edit"),
       el("span", { class: "sp" }),
       el("button", { type: "button", onclick: e => act(base + "/open", {}, e.target) }, "Open claude.ai"),
-      el("button", { type: "button", onclick: () => claudeLogin(account.name, "login") }, "Sign in again"),
+      el("button", { type: "button", onclick: () => claudeLogin(account.name, "login") }, account.sign_in === "needs_sign_in" ? "Sign in" : "Sign in again"),
       el("button", { type: "button", onclick: e => act(base + (account.enabled ? "/disable" : "/enable"), {}, e.target) },
         account.enabled ? "Disable" : "Enable")));
 }
