@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.41.1
+
+- The accounts page answers as soon as it starts. It waited for every Antigravity account's conversation history to be read for token spend, minutes on accounts with a long history. Token spend now fills in once it is read, and a later read never holds up a refresh.
+
 ## v0.41.0
 
 - **peeragent no longer asks Claude for saved resets.** Claude answers that request only for its own apps, and v0.39.0 to v0.40.0 sent it with Claude Code's client name. The request is gone from the page, `claude-pool status`, Refresh and every timer. Ordinary usage still comes from Claude Code itself, as before v0.39.0.
