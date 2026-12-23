@@ -83,7 +83,7 @@ function startCenter() {
 function renderAvailability(data) {
   const jobs = [];
   const tiles = [[data.codex,"codex"],[data.claude,"claude"],[data,"gemini"],[data,"non-google"]].map(([pool,group]) => {
-    const accounts = pool?.accounts || [];
+    const accounts = (pool?.accounts || []).filter(a => !a.canceled);
     const ready = accounts.filter(a => a.automatic && a.enabled &&
       a.groups.some(g => g.group === group && g.state === "ready")).length;
     const label = group === "non-google" ? "Opus via Antigravity" : groupName(group);

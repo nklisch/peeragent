@@ -98,6 +98,20 @@ func TestClaudeOverviewAndDetails(t *testing.T) {
 			t.Fatal(order)
 		}
 	}
+	if code, _ := srv.testDo(t, "POST", "/api/claude/accounts/blue/mark-canceled", "{}"); code != 200 {
+		t.Fatal(code)
+	}
+	v = get()
+	if a := v.Accounts[0]; !a.Canceled || a.Enabled || v.Routes["claude"] != "" || v.Choose("opus", "", "blue") != "" {
+		t.Fatal("canceled subscription still routable", a)
+	}
+	if code, _ := srv.testDo(t, "POST", "/api/claude/accounts/blue/enable", "{}"); code != 200 {
+		t.Fatal(code)
+	}
+	v = get()
+	if a := v.Accounts[0]; a.Canceled || !a.Enabled || v.Routes["claude"] != "blue" || a.Limits["fable"] != 86 {
+		t.Fatal("restoring a subscription should keep its settings", a)
+	}
 }
 
 func TestClaudeRenewalsPagePrivacyAndErrors(t *testing.T) {

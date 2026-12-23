@@ -125,6 +125,27 @@ func (s Store) login(ctx context.Context, name string, add bool) error {
 	return err
 }
 
+// MarkCanceled is local bookkeeping. Disable the row in the same pool
+// update so even a pinned session stops using it. Enable restores it.
+func (s Store) MarkCanceled(name string) error {
+	now := time.Now().UTC()
+	return s.Update(now, func(cfg *accountpool.Config, _ *accountpool.State) ([]accountpool.Event, error) {
+		for i := range cfg.Accounts {
+			a := &cfg.Accounts[i]
+			if a.Name != name {
+				continue
+			}
+			if a.Claude == nil {
+				a.Claude = &accountpool.ClaudeOptions{}
+			}
+			a.Claude.Canceled = true
+			a.Enabled = false
+			return []accountpool.Event{{At: now, Kind: accountpool.EventDisabled, Account: name, Text: "Marked subscription canceled"}}, nil
+		}
+		return nil, errors.New("unknown Claude account")
+	})
+}
+
 const interval = 5 * time.Minute
 
 func (s Store) Probe(ctx context.Context, name string) (bool, error) {

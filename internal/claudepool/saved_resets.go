@@ -159,9 +159,11 @@ func newest(all map[string]SavedResets, group []string) (SavedResets, bool) {
 // gateway or job on an older build cannot drop them when it rewrites state.
 func (s Store) AddSavedResets(v *View, now time.Time) error {
 	all, err := s.loadSavedResets()
-	names := make([]string, len(v.Accounts))
-	for i, a := range v.Accounts {
-		names[i] = a.Name
+	var names []string
+	for _, a := range v.Accounts {
+		if !a.Canceled {
+			names = append(names, a.Name)
+		}
 	}
 	v.summarize(subscriptions(names, s.identityOf), all, now)
 	return err

@@ -13,6 +13,7 @@ import (
 
 type Account struct {
 	accountpool.AccountStatus
+	Canceled  bool                 `json:"canceled,omitempty"`
 	Limits    map[string]int       `json:"limits"`
 	Holds     map[string]time.Time `json:"holds,omitempty"`
 	SkipShort bool                 `json:"skip_short,omitempty"`
@@ -156,6 +157,7 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 		}, Limits: limits, Holds: map[string]time.Time{}}
 		if acc.Claude != nil {
 			a.source = acc.Claude.Source
+			a.Canceled = acc.Claude.Canceled
 			a.Subagents = acc.Claude.Subagents
 			a.SkipShort = acc.Claude.SkipShort
 		}

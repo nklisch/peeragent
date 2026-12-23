@@ -119,6 +119,7 @@ type Account struct {
 // ClaudeOptions keeps routing settings apart from the private CLI login.
 // Source is a hash of the local profile ID, never an account identity.
 type ClaudeOptions struct {
+	Canceled  bool   `json:"canceled,omitempty"`
 	Source    string `json:"source"`
 	Subagents bool   `json:"subagents,omitempty"`
 	SkipShort bool   `json:"skip_short,omitempty"`

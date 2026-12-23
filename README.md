@@ -519,6 +519,11 @@ Turning split mode off clears the assignments. Each session can have up to
 40 requests active across all of its subagents. The gateway shows active and
 queued requests across sessions on the page.
 
+Signed-out accounts appear last, including when sorted by renewal. Choose
+**Mark canceled** to stop using an account and hide it under **Canceled
+subscriptions**. **Restore and enable** returns it with its priority and
+settings intact. Both actions are local and leave provider billing unchanged.
+
 Track Claude subscription renewal and end dates in a private `renewals.json`
 file beside the Claude pool store (never overwritten by pool updates and never
 included in job results, logs, feeds or cross-frame messages):

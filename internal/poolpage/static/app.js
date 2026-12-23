@@ -292,10 +292,15 @@ function render() {
     const familyOrder = view.claude.orders?.find(o => o.group === family);
     const order = sortToggle.checked ? claudeRenewalOrder(view.claude, familyOrder, renewals) : familyOrder;
     const last = served?.[family];
+    const accounts = new Map(view.claude.accounts.map(a => [a.name, a]));
+    const signedOut = name => Number(accounts.get(name)?.sign_in !== "signed_in");
+    const entries = (order?.entries || []).filter(p => !accounts.get(p.name)?.canceled)
+      .sort((a, b) => signedOut(a.name) - signedOut(b.name));
+    renderCanceled(view.claude.accounts.filter(a => a.canceled));
     renderResetOrder(view.claude);
-    setText($("claude-routes"), gateway && last && last !== routes[family]
+    setText($("claude-routes"), gateway && last && !accounts.get(last)?.canceled && last !== routes[family]
       ? "last served by " + displayName("claude", last) : "");
-    renderCards($("claude-cards"), view.claude, "claude", order);
+    renderCards($("claude-cards"), view.claude, "claude", { ...order, entries });
   }
   renderStrip($("strip"), view, "agy");
   const sections = (view.accounts.length ? view.orders : null) || [{ group: "agy" }];
@@ -811,7 +816,7 @@ function renderResetOrder(claude) {
 
 // One form for every account: what claude.ai shows, copied down.
 function noteReset(name) {
-  const accounts = (view.claude?.accounts || []).filter((a, i, all) => a.name === name || !all.slice(0, i).some(b => b.same_as?.includes(a.name)));
+  const accounts = (view.claude?.accounts || []).filter(a => !a.canceled).filter((a, i, all) => a.name === name || !all.slice(0, i).some(b => b.same_as?.includes(a.name)));
   const who = el("select", { "aria-label": "Account" }, accounts.map(a => el("option", { value: a.name, selected: a.name === name }, displayName("claude", a.name))));
   const refills = el("select", { "aria-label": "Refills" }, el("option", { value: "weekly" }, "Weekly and Fable (full reset)"),
     el("option", { value: "fable" }, "Fable only"), el("option", { value: "session" }, "Five-hour only"));
@@ -1109,6 +1114,20 @@ async function claudeLogin(name, action) {
   refresh();
 }
 
+function renderCanceled(accounts) {
+  const box = $("claude-canceled");
+  box.hidden = !accounts.length;
+  if (box.hidden) box.open = false;
+  const rows = accounts.map(a => [a.name, displayName("claude", a.name), a.priority]);
+  const state = JSON.stringify(rows);
+  if (box._state === state) return;
+  box._state = state;
+  setText(box.querySelector("summary"), "Canceled subscriptions (" + rows.length + ")");
+  box.querySelector("div").replaceChildren(...rows.map(([name, email, priority]) =>
+    el("div", { class: "foot" }, el("b", {}, email), "Priority " + priority, el("span", { class: "sp" }),
+      el("button", { type: "button", onclick: e => act(accountApi("claude", name) + "/enable", {}, e.target) }, "Restore and enable"))));
+}
+
 function claudeCard(pool, account) {
   const base = "/api/claude/accounts/" + encodeURIComponent(account.name);
   const q = account.groups[0].quota;
@@ -1136,7 +1155,9 @@ function claudeCard(pool, account) {
       el("button", { type: "button", onclick: e => act(base + "/open", {}, e.target) }, "Open claude.ai"),
       el("button", { type: "button", onclick: () => claudeLogin(account.name, "login") }, account.sign_in === "needs_sign_in" ? "Sign in" : "Sign in again"),
       el("button", { type: "button", onclick: e => act(base + (account.enabled ? "/disable" : "/enable"), {}, e.target) },
-        account.enabled ? "Disable" : "Enable")));
+        account.enabled ? "Disable" : "Enable"),
+      el("button", { type: "button", title: "Hide this account and stop routing to it. Billing stays unchanged.",
+        onclick: e => act(base + "/mark-canceled", {}, e.target) }, "Mark canceled")));
 }
 
 function localMinute(ms) {

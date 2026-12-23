@@ -35,6 +35,9 @@ func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "add", "login":
 		err = store.Login(r.Context(), name, action == "add")
+	case "mark-canceled":
+		err = store.MarkCanceled(name)
+		said = "Subscription hidden locally. Billing is unchanged"
 	case "enable", "disable":
 		_, err = store.SetEnabled(name, action == "enable")
 	case "priority":

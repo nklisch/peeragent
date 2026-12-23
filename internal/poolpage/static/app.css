@@ -212,6 +212,7 @@ button.pri,a.button.pri{color:var(--card)}
 .point.old{--paint:var(--mute);--acc:var(--mute)}
 @container accounts (width >= 940px){
  .overview{grid-template-columns:minmax(156px,1.4fr) 86px minmax(350px,3fr) 70px 153px 9px}
+ #claude-section .overview{grid-template-columns:minmax(156px,1.4fr) 112px minmax(320px,3fr) 70px 153px 9px}
  .reset{font-size:12px}
 }
 @container accounts (width < 940px){
@@ -440,3 +441,6 @@ a.button{display:inline-block;text-decoration:none}
 .split-counts li{display:flex;gap:10px;justify-content:space-between;padding:5px 0;border-top:1px solid var(--line)}
 .split-counts b{white-space:nowrap}
 @container accounts (max-width:500px){.split-toggle{width:100%}#claude-split .sp{display:none}}
+#claude-canceled{margin-top:12px;padding:12px 16px;border:1px solid var(--line);border-radius:var(--curve);font-size:13px;color:var(--mute)}
+#claude-canceled summary{cursor:pointer;font-weight:600;color:var(--ink)}
+#claude-canceled .foot b{color:var(--ink);overflow-wrap:anywhere}

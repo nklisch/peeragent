@@ -542,6 +542,9 @@ func (s Store) SetEnabled(name string, enabled bool) (string, error) {
 			if cfg.Accounts[i].Name == name {
 				cfg.Accounts[i].Enabled = enabled
 				if enabled {
+					if opts := cfg.Accounts[i].Claude; opts != nil {
+						opts.Canceled = false
+					}
 					*st = st.Clone()
 					acc := st.Account(name)
 					for group, gs := range acc.Groups {
