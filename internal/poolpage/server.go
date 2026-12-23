@@ -51,7 +51,10 @@ const eventsShown = 40
 type Options struct {
 	Center      Center
 	ClaudeStore *claudepool.Store
-	Store       agypool.Store
+	// ClaudeSavedResets reads the saved limit resets a Claude account holds
+	// (claudepool.Store.ReadSavedResets); nil leaves them unread.
+	ClaudeSavedResets func(ctx context.Context, account string) (bool, error)
+	Store             agypool.Store
 	// CodexStore is the optional Codex account pool shown beside Antigravity.
 	CodexStore *codexpool.Store
 	// OpenLink opens a sign-in link in the designer's browser; nil leaves it
@@ -85,6 +88,7 @@ type Server struct {
 	refreshMu    sync.Mutex
 	spendAt      time.Time
 	claudeProbes *prober
+	savedResets  *prober
 	opts         Options
 	csrf         string
 	port         int
@@ -118,6 +122,7 @@ func New(opts Options, port int) (*Server, error) {
 	mux := http.NewServeMux()
 	if opts.ClaudeStore != nil {
 		s.claudeProbes = newProber(opts.ClaudeStore.Probe)
+		s.savedResets = newProber(opts.ClaudeSavedResets)
 		mux.HandleFunc("POST /api/claude/accounts/{name}/{action}", s.write(s.claudeAccount))
 	}
 	mux.HandleFunc("GET /api/detail/{provider}/{name}", s.detail)
@@ -176,6 +181,8 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	if s.claudeProbes != nil {
 		s.claudeProbes.start(ctx)
 		defer s.claudeProbes.stop()
+		s.savedResets.start(ctx)
+		defer s.savedResets.stop()
 	}
 	s.probes.start(ctx)
 	defer s.probes.stop()
@@ -396,6 +403,7 @@ func (s *Server) snapshot() (*PoolView, error) {
 	}
 	if store := s.opts.ClaudeStore; store != nil {
 		if cv, e := store.Snapshot(now); e == nil {
+			store.AddSavedResets(&cv, now)
 			view.Claude = &cv
 			for _, a := range cv.Accounts {
 				view.identities["claude/"+a.Name] = store.PageIdentity(a.Name)
@@ -432,6 +440,19 @@ func (s *Server) refresh() error {
 	return err
 }
 
+// savedResetsDue asks for at most two accounts per poll, so opening the page
+// spreads the reads out instead of sending one per account at once.
+func savedResetsDue(v *claudepool.View, now time.Time) accountpool.Status {
+	status := accountpool.Status{Now: now, QuotaReadable: true}
+	for _, a := range v.Accounts {
+		if len(status.Accounts) < 2 && a.UsageRetryAt.IsZero() && a.CooldownUntil.IsZero() && a.SavedResetsDue(now) {
+			a.QuotaProbeDue = true
+			status.Accounts = append(status.Accounts, a.AccountStatus)
+		}
+	}
+	return status
+}
+
 func (s *Server) pool(w http.ResponseWriter, r *http.Request) {
 	v := s.cached.Load()
 	if v == nil {
@@ -455,6 +476,7 @@ func (s *Server) pool(w http.ResponseWriter, r *http.Request) {
 			status.Accounts = append(status.Accounts, a.AccountStatus)
 		}
 		s.claudeProbes.idle(status)
+		s.savedResets.idle(savedResetsDue(v.Claude, v.Now))
 	}
 	live := s.withLiveState(v)
 	if s.fromPage(r) {

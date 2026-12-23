@@ -17,7 +17,9 @@ type Account struct {
 	Holds     map[string]time.Time `json:"holds,omitempty"`
 	SkipShort bool                 `json:"skip_short,omitempty"`
 	Subagents bool                 `json:"subagents,omitempty"`
-	source    string
+	// SavedResets is filled by AddSavedResets; nil means never asked.
+	SavedResets *SavedResets `json:"saved_resets,omitempty"`
+	source      string
 }
 
 type View struct {

@@ -288,6 +288,9 @@ function render() {
     const familyOrder = view.claude.orders?.find(o => o.group === family);
     const order = sortToggle.checked ? claudeRenewalOrder(view.claude, familyOrder, renewals) : familyOrder;
     const last = served?.[family];
+    const holders = (view.claude.accounts || []).map(a => liveResets(a).reduce((sum, r) => sum + r.left, 0)).filter(Boolean);
+    setText($("claude-saved"), holders.length ? countResets(holders.reduce((a, b) => a + b, 0)) +
+      " across " + holders.length + (holders.length === 1 ? " account" : " accounts") : "");
     setText($("claude-routes"), gateway && last && last !== routes[family]
       ? "last served by " + displayName("claude", last) : "");
     renderCards($("claude-cards"), view.claude, "claude", order);
@@ -710,9 +713,55 @@ function overview(pool, provider, a) {
       readLine(provider, a)),
     el("span", { class: "pill " + tone }, word),
     el("span", { class: "balance" }, modelStrip(provider, windows, a)),
-    el("span", { class: "extra" }, provider === "codex" && (a.reset_options?.available_resets || a.scheduled_resets) ? resetOffer(a) : extra),
+    el("span", { class: "extra" }, provider === "codex" && (a.reset_options?.available_resets || a.scheduled_resets) ? resetOffer(a)
+      : provider === "codex" && a.reset_options && !extra ? el("span", { class: "saved-resets none" }, "No saved resets") : extra),
     el("span", { class: "reset" }, tight?.reset_at ? [reset + " resets ", resetTime(tight.reset_at)] : "No reset reported"),
-    provider === "claude" ? claudeRenewalLine(renewal) : null);
+    provider === "claude" ? el("span", { class: "renewal-line" }, savedResetsText(a), claudeRenewalLine(renewal)) : null);
+}
+
+const LIMIT_NAMES = { five_hour: "five-hour", seven_day: "weekly", seven_day_overage_included: "Fable",
+  seven_day_fable: "Fable", seven_day_opus: "Opus", seven_day_sonnet: "Sonnet", seven_day_haiku: "Haiku",
+  seven_day_oauth_apps: "connected apps", seven_day_cowork: "Cowork" };
+
+function countResets(n) {
+  return n + (n === 1 ? " saved reset" : " saved resets");
+}
+
+// An expiry can pass between reads and page updates.
+function liveResets(account) {
+  return (account.saved_resets?.resets || []).filter(r => !r.expires_at || time(r.expires_at) > now());
+}
+
+// Saved resets are shown only. Nothing on the page claims one for Claude.
+function savedResetsText(account) {
+  const saved = account.saved_resets;
+  const resets = liveResets(account);
+  const n = resets.reduce((sum, r) => sum + r.left, 0);
+  if (!n) {
+    return el("span", { class: "saved-resets none" }, saved?.read_at ? "No saved resets"
+      : saved?.failed ? "Saved resets could not be read" : "Saved resets not read yet");
+  }
+  const first = resets.find(r => r.expires_at);
+  const soon = first && time(first.expires_at) - now() < 3 * 86400000;
+  return el("span", { class: "saved-resets" + (soon ? " soon" : "") }, el("b", {}, countResets(n)),
+    first ? [n === 1 ? " · expires " : " · first expires ", resetTime(first.expires_at)] : " · expiry not reported");
+}
+
+function savedResetsBlock(account) {
+  const saved = account.saved_resets;
+  const resets = liveResets(account);
+  return el("div", { class: "billing" },
+    el("div", { class: "billing-head" }, el("span", { class: "billing-title" }, "Saved resets"),
+      resets.length ? null : savedResetsText(account)),
+    resets.map(r => {
+      const limits = [...new Set((r.clears || []).map(key => LIMIT_NAMES[key] || key.replace(/_/g, " ")))];
+      return el("div", {}, el("b", {}, r.left + " left"), r.label ? " · " + r.label : "",
+        r.expires_at ? [" · expires ", resetTime(r.expires_at)] : " · expiry not reported", r.paused ? " · paused" : "",
+        limits.length ? el("div", { class: "billing-meta" }, "Refills " + limits.join(", ") + ".") : null);
+    }),
+    resets.length ? el("div", { class: "billing-meta" }, "Use one with ", el("code", {}, "/limit-reset"), " in a Claude Code signed in to this account. peeragent only shows them.") : null,
+    saved?.read_at ? el("div", { class: "billing-meta" }, live(time(saved.read_at), ms => "Read " + ago(ms)),
+      saved.failed ? " · the latest read failed" : "") : null);
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -745,17 +794,17 @@ function renewalSummaryText(renewal) {
 
 function claudeRenewalLine(renewal) {
   if (!renewal) {
-    return el("span", { class: "renewal-line renewal-empty" },
+    return el("span", { class: "renewal renewal-empty" },
       el("span", { class: "renewal-label" }, "Subscription"),
       el("span", { class: "renewal-text" }, "No renewal date"));
   }
   if (renewal.check_billing) {
-    return el("span", { class: "renewal-line renewal-check" },
+    return el("span", { class: "renewal renewal-check" },
       el("span", { class: "renewal-label" }, "Subscription"),
       el("span", { class: "pill bad renewal-pill" }, "Check billing"),
       el("span", { class: "renewal-text" }, renewalSummaryText(renewal)));
   }
-  return el("span", { class: "renewal-line" + (renewal.due_soon ? " renewal-soon" : "") + (renewal.estimated ? " renewal-est" : "") },
+  return el("span", { class: "renewal" + (renewal.due_soon ? " renewal-soon" : "") + (renewal.estimated ? " renewal-est" : "") },
     el("span", { class: "renewal-label" }, "Subscription"),
     el("span", { class: "renewal-text" }, renewalSummaryText(renewal)),
     renewal.due_soon ? el("span", { class: "pill warn renewal-pill" }, "Due soon") : null,
@@ -863,6 +912,7 @@ function claudeCard(pool, account) {
       ["5h", "weekly", "fable"].filter(key => !q?.windows?.some(w => w.window === key))
         .map(key => el("span", { class: "age" }, WINDOW_NAMES[key] + " usage not reported by Claude Code.")),
       stamp ? el("span", { class: "age" }, live(stamp, ms => "Read " + ago(ms))) : null),
+    savedResetsBlock(account),
     claudeBillingBlock(account, renewal),
     account.cooldown_until ? el("p", { class: "section-sub" }, "Cooling until ", resetTime(account.cooldown_until)) : null,
     Object.entries(account.holds || {}).map(([key, until]) =>
@@ -1038,6 +1088,7 @@ function codexResetOptionsBlock(account) {
   const ro = account.reset_options;
   if (!ro) return null;
   const parts = [];
+  if (!ro.available_resets) parts.push(el("div", { class: "banked" }, "No saved resets"));
   if (ro.credits && (ro.credits.unlimited || (ro.credits.has_credits && ro.credits.balance))) {
     const bal = ro.credits.unlimited ? "unlimited" : trimBalance(ro.credits.balance) + " available";
     parts.push(el("div", { class: "banked" }, "Credits: " + bal));
@@ -1070,6 +1121,8 @@ function card(poolView, provider, account) {
     el("div", { class: "rows" }, (account.groups || []).map((g) => groupRow(poolView, provider, account, g))),
     provider === "agy" && account.banked_resets
       ? el("div", { class: "banked", title: "peeragent never claims one" }, account.banked_resets + (account.banked_resets === 1 ? " banked reset" : " banked resets") + " you can claim in the desktop app") : null,
+    provider === "agy" && !account.banked_resets
+      ? el("div", { class: "banked" }, "Antigravity’s usage report does not say how many saved resets this account has.") : null,
     provider === "codex" ? codexResetOptionsBlock(account) : null,
     el("div", { class: "foot" },
       el("span", {}, account.last_used_at ? "last used " : "never used", account.last_used_at ? live(time(account.last_used_at), ago) : null),

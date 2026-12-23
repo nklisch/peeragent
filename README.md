@@ -446,8 +446,16 @@ Code's browser sign-in on the server machine. Each sign-in has its own
 (`PEERAGENT_CLAUDE_POOL_DIR` overrides the pool root). While the page is
 open, Claude Code's stream JSON `get_usage` reports subscription windows
 about every five minutes without sending a prompt. Missing windows and
-reset times are shown as unavailable. Reset grants are unavailable through
-this interface.
+reset times are shown as unavailable.
+
+Each Claude row also shows the saved limit resets the account holds and when
+they expire, read about every 30 minutes while the page is open and on
+**Refresh**. `get_usage` leaves them out, so peeragent asks Claude's usage
+report for them with the account's own sign-in and Claude Code's client
+string. Nothing in peeragent claims one: use `/limit-reset` in
+a Claude Code signed in to that account.
+Codex rows show saved resets from Codex's own usage reply. Antigravity's
+`/usage` does not report any.
 
 The optional Linux gateway can switch accounts between turns and keep
 Fable on its own account. The page previews routes until the gateway starts.

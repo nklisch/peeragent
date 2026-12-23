@@ -42,6 +42,10 @@ func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 			if err := store.Refresh(ctx, name); err != nil {
 				return "", err
 			}
+			// A failure shows on the saved resets themselves.
+			if s.opts.ClaudeSavedResets != nil {
+				_, _ = s.opts.ClaudeSavedResets(ctx, name)
+			}
 			return "Usage refreshed", nil
 		})
 	default:

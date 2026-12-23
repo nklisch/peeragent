@@ -796,6 +796,7 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 	if err != nil {
 		return err
 	}
+	store.AddSavedResets(&v, time.Now().UTC())
 	v.Accounts = orderedAccounts(v.Accounts, v.Orders, func(a claudepool.Account) string { return a.Name })
 	if asJSON {
 		return json.NewEncoder(out).Encode(v)
@@ -821,6 +822,18 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 			}
 		}
 		fmt.Fprintln(out)
+		if a.SavedResets != nil {
+			for _, r := range a.SavedResets.Resets {
+				fmt.Fprintf(out, "  %d saved reset(s)", r.Left)
+				if r.Label != "" {
+					fmt.Fprintf(out, " · %s", r.Label)
+				}
+				if !r.ExpiresAt.IsZero() {
+					fmt.Fprintf(out, " · expires %s", when(r.ExpiresAt, time.Now()))
+				}
+				fmt.Fprintln(out)
+			}
+		}
 	}
 	for _, key := range []string{"claude", "fable", "opus", "sonnet", "haiku"} {
 		if name := v.Routes[key]; name != "" {

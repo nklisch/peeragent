@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.39.0
+
+- The accounts page and `peeragent claude-pool status` show each Claude account's saved limit resets: how many are left, what each refills and when it expires, with a total for the pool. Claude Code's `get_usage` never names them, so they are read separately about every 30 minutes while the page is open and on **Refresh**, and kept in `saved-resets.json` beside the Claude pool. An account whose read failed says so instead of showing none. peeragent never claims one.
+- Codex rows say when an account has no saved resets, and Antigravity cards say that its usage report does not name them.
+
 ## v0.38.0
 
 - Plain `opus` always means the current Opus, through `--agent claude`. Antigravity serves the older Opus 5.5, so `--agent gemini --model opus` is now refused with both alternatives named; use `--agent gemini --model opus-5.5` (or `claude-opus-5-5`) for that one. Resumed jobs keep their recorded model.

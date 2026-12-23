@@ -381,3 +381,9 @@ main{max-width:var(--content-max,1680px);padding:var(--page-pad,16px);font-famil
 .billing-title{font-weight:600;color:var(--ink)}
 .billing-meta{color:var(--mute);overflow-wrap:anywhere}
 .billing-meta code{font:11px ui-monospace,SFMono-Regular,Menlo,monospace}
+.renewal{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.saved-resets{margin-inline-end:16px}
+.saved-resets b{color:var(--acc)}
+.saved-resets.none{color:var(--mute)}
+.saved-resets.soon,.saved-resets.soon b{color:var(--warn);font-weight:600}
+.extra .saved-resets{margin:0;font-size:12px}

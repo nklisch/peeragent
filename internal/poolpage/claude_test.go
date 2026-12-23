@@ -1,6 +1,7 @@
 package poolpage
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -218,5 +219,49 @@ func TestClaudeRenewalsPagePrivacyAndErrors(t *testing.T) {
 	_, unauthBody := p.do("GET", "/api/pool", "", false)
 	if strings.Contains(unauthBody, "claude_renewals_error") {
 		t.Fatalf("unauthenticated /api/pool leaked renewals error: %s", unauthBody)
+	}
+}
+
+func TestClaudeSavedResetsAreReadWhileThePageIsOpen(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(dir, "jobs"))
+	t.Setenv("PEERAGENT_CLAUDE_POOL_DIR", filepath.Join(dir, "claude"))
+	store, err := claudepool.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := store.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		st.Accounts = map[string]accountpool.AccountState{"blue": {QuotaProbedAt: now}}
+		cfg.Accounts = []accountpool.Account{{Name: "blue", Enabled: true, Automatic: true}, {Name: "gray"}}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	asked := make(chan string, 4)
+	srv, err := New(Options{Store: agypool.Store{Root: filepath.Join(dir, "agy")}, ClaudeStore: &store,
+		ClaudeSavedResets: func(_ context.Context, name string) (bool, error) {
+			asked <- name
+			return true, os.WriteFile(store.Path("saved-resets.json"), []byte(`{"blue":{"resets":[{"left":1,"label":"Full reset","expires_at":"`+
+				now.Add(time.Hour).Format(time.RFC3339)+`"}],"read_at":"`+now.Format(time.RFC3339)+`","next_at":"`+now.Add(time.Hour).Format(time.RFC3339)+`"}}`), 0600)
+		}}, 4319)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := srv.testDo(t, "GET", "/api/pool", ""); code != 200 {
+		t.Fatal(code)
+	}
+	if name := <-asked; name != "blue" {
+		t.Fatal(name)
+	}
+	srv.savedResets.stop()
+	_, body := srv.testDo(t, "GET", "/api/pool", "")
+	var pv PoolView
+	if err := json.Unmarshal([]byte(body), &pv); err != nil {
+		t.Fatal(err)
+	}
+	if r := pv.Claude.Accounts[0].SavedResets; r == nil || len(r.Resets) != 1 || r.Resets[0].Left != 1 || pv.Claude.Accounts[1].SavedResets != nil || len(asked) != 0 {
+		t.Fatalf("%+v", r)
 	}
 }
