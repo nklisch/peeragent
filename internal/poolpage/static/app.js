@@ -778,8 +778,26 @@ function renderResetOrder(claude) {
     if (!some.length) return [];
     const list = el("ol", { "aria-label": title }, some.map(x => line(x, n++)));
     return [el("h4", {}, title), list];
-  }), saved.unread?.length ? el("p", { class: "section-sub" }, "Could not be read, so not counted: " +
+  }), expiringBlock(rows), saved.unread?.length ? el("p", { class: "section-sub" }, "Could not be read, so not counted: " +
     saved.unread.map(name => displayName("claude", name)).join(", ") + ".") : null].filter(Boolean));
+}
+
+// What is lost if nothing is used, by the moment it goes.
+function expiringBlock(rows) {
+  const byTime = new Map();
+  for (const { c, reset } of rows) {
+    if (!reset.expires_at || time(reset.expires_at) - now() > 7 * 86400000) continue;
+    const entry = byTime.get(reset.expires_at) || { left: 0, names: new Set() };
+    entry.left += reset.left;
+    entry.names.add(displayName("claude", c.name));
+    byTime.set(reset.expires_at, entry);
+  }
+  if (!byTime.size) return null;
+  const block = el("div", { class: "expiring" }, el("h4", {}, "Expires unused this week"),
+    [...byTime].sort((a, b) => time(a[0]) - time(b[0])).map(([at, { left, names }]) =>
+      el("p", {}, el("b", {}, countResets(left)), " ", resetTime(at), el("small", {}, [...names].join(", ")))),
+    el("p", { class: "section-sub" }, "A desktop reminder comes a day and three hours before, and when one of these accounts reaches its weekly limit."));
+  return block;
 }
 
 function limitLines(account) {

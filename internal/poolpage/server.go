@@ -183,6 +183,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		defer s.claudeProbes.stop()
 		s.savedResets.start(ctx)
 		defer s.savedResets.stop()
+		defer s.remindResets(ctx)()
 	}
 	s.probes.start(ctx)
 	defer s.probes.stop()
@@ -207,6 +208,29 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 			return nil
 		}
 	}
+}
+
+// remindResets checks every minute whether a saved Claude reset needs a
+// desktop reminder, whether or not the page is open.
+func (s *Server) remindResets(ctx context.Context) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			if err := s.opts.ClaudeStore.RemindResets(ctx, s.opts.ClaudeSavedResets, s.now()); err != nil && ctx.Err() == nil && s.opts.Log != nil {
+				s.opts.Log("saved reset reminders: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 func (s *Server) now() time.Time {
