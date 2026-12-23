@@ -759,7 +759,8 @@ function savedResetsBlock(account) {
         r.expires_at ? [" · expires ", resetTime(r.expires_at)] : " · expiry not reported", r.paused ? " · paused" : "",
         limits.length ? el("div", { class: "billing-meta" }, "Refills " + limits.join(", ") + ".") : null);
     }),
-    resets.length ? el("div", { class: "billing-meta" }, "Use one with ", el("code", {}, "/limit-reset"), " in a Claude Code signed in to this account. peeragent only shows them.") : null,
+    resets.length ? el("div", { class: "billing-meta" }, "Use one on ", el("a", { href: "https://claude.ai/new#settings/usage", target: "_blank", rel: "noopener" }, "claude.ai, Settings › Usage"),
+      ", signed in as this account. peeragent only shows them.") : null,
     saved?.read_at ? el("div", { class: "billing-meta" }, live(time(saved.read_at), ms => "Read " + ago(ms)),
       saved.failed ? " · the latest read failed" : "") : null);
 }

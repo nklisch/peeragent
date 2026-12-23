@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.39.1
+
+- The saved-reset hint on a Claude card links to claude.ai's Settings > Usage, where a saved reset is spent. It named Claude Code's `/limit-reset`, which is a different session reset that uses the weekly limit.
+- A Claude account whose login Claude Code has cleared shows **needs sign-in** instead of signed in.
+
 ## v0.39.0
 
 - The accounts page and `peeragent claude-pool status` show each Claude account's saved limit resets: how many are left, what each refills and when it expires, with a total for the pool. Claude Code's `get_usage` never names them, so they are read separately about every 30 minutes while the page is open and on **Refresh**, and kept in `saved-resets.json` beside the Claude pool. An account whose read failed says so instead of showing none. peeragent never claims one.

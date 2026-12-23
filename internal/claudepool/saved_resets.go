@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/version"
 )
@@ -191,9 +192,26 @@ func (a Account) SavedResetsDue(now time.Time) bool {
 	return a.Enabled && a.SignIn == "signed_in" && (a.SavedResets == nil || !now.Before(a.SavedResets.NextAt))
 }
 
+// markSignedOut records a login Claude Code has already given up on. A gateway
+// on an older build can win every usage read without noticing it.
+func (s Store) markSignedOut(name string, now time.Time) error {
+	return s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		// Look again under the lock: a sign-in may just have finished.
+		a := st.Account(name)
+		if !cfg.Has(name) || a.SignInBlocked() || !a.Probing(now).IsZero() || !missingLogin(s.ManagedAccountDir(name)) {
+			return nil, nil
+		}
+		*st = st.Clone()
+		a = st.Account(name)
+		a.NeedsSignIn = now
+		st.Accounts[name] = a
+		return nil, nil
+	})
+}
+
 // ReadSavedResets asks Claude which saved resets the account has and keeps
 // the answer. It spends no quota and claims nothing. A failure never touches
-// the account's usage, routing or sign-in.
+// the account's usage or holds. A login found signed out is marked so.
 func (s Store) ReadSavedResets(ctx context.Context, name string) (bool, error) {
 	if !valid(name) {
 		return false, errors.New("invalid label")
@@ -217,6 +235,11 @@ func (s Store) ReadSavedResets(ctx context.Context, name string) (bool, error) {
 		return false, ctx.Err()
 	}
 	now := time.Now().UTC()
+	if errors.Is(err, signIn) {
+		if markErr := s.markSignedOut(name, now); markErr != nil {
+			return false, errors.Join(err, markErr)
+		}
+	}
 	saveErr := jobs.WithFileLock(s.Path(savedResetsLock), func() error {
 		// An unreadable file holds only a cache: start it again.
 		all, _ := s.LoadSavedResets()

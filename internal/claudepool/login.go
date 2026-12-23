@@ -48,7 +48,18 @@ func identity(dir string) string {
 	return c.Account.UUID
 }
 
+// clearedLogin reports the file Claude Code leaves when the provider refuses
+// a refresh: still present, with both tokens blank.
+func clearedLogin(dir string) bool {
+	raw, err := privateRead(filepath.Join(dir, credentials))
+	var c cliLogin
+	return err == nil && json.Unmarshal(raw, &c) == nil && c.OAuth.Access == "" && c.OAuth.Refresh == ""
+}
+
 func missingLogin(dir string) bool {
+	if clearedLogin(dir) {
+		return true
+	}
 	login, err := readLogin(dir)
 	return errors.Is(err, os.ErrNotExist) || err == nil && login.Refresh == "" && login.Expires > 0 && login.Expires <= time.Now().UnixMilli()
 }

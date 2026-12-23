@@ -100,3 +100,27 @@ func TestSavedResetsAreReadKeptAndNeverClaimed(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestLoginClearedByClaudeCodeNeedsSignIn(t *testing.T) {
+	s := Store{accountpool.Store{Root: filepath.Join(t.TempDir(), "pool"), Spec: spec}}
+	now := time.Now().UTC()
+	must(t, s.Update(now, func(cfg *accountpool.Config, _ *accountpool.State) ([]accountpool.Event, error) {
+		cfg.Accounts = []accountpool.Account{{Name: "blue", Enabled: true}, {Name: "gray", Enabled: true}}
+		return nil, nil
+	}))
+	for name, login := range map[string]savedLogin{"blue": {}, "gray": {Access: "gray-access"}} {
+		must(t, os.MkdirAll(s.ManagedAccountDir(name), 0700))
+		must(t, writeRecord(filepath.Join(s.ManagedAccountDir(name), credentials), login.native("max")))
+	}
+	if ok, err := s.ReadSavedResets(context.Background(), "blue"); ok || err == nil {
+		t.Fatal(ok, err)
+	}
+	v, err := s.Snapshot(time.Now().UTC())
+	must(t, err)
+	if v.Accounts[0].SignIn != "needs_sign_in" || v.Accounts[0].Groups[0].State != "needs_sign_in" {
+		t.Fatalf("%+v", v.Accounts[0].AccountStatus)
+	}
+	if v.Accounts[1].SignIn != "signed_in" || missingLogin(s.ManagedAccountDir("gray")) {
+		t.Fatal("a login with an access token and no expiry is not signed out")
+	}
+}
