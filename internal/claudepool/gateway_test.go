@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
@@ -608,4 +609,71 @@ func TestGatewayParallelTurns(t *testing.T) {
 	if load["p0"] != 20 || load["p1"] != 20 || g.counts().Completed != 40 {
 		t.Fatalf("unexpected distribution %v, counters %+v", load, g.counts())
 	}
+}
+
+func TestPerSessionLimit(t *testing.T) {
+	f := active(t)
+	started := make(chan string, 41)
+	release := make(chan struct{})
+	g := f.gateway(t, func(w http.ResponseWriter, r *http.Request) {
+		started <- r.Header.Get("X-Claude-Code-Session-Id")
+		<-release
+		accountReply(w, r)
+	})
+	done := make(chan string, 41)
+	for i := range 40 {
+		go func() { done <- splitTurn(g, "busy", "opus", fmt.Sprint(i), "local-test") }()
+	}
+	for range 40 {
+		select {
+		case <-started:
+		case got := <-done:
+			close(release)
+			t.Fatalf("request failed before reaching upstream: %s", got)
+		}
+	}
+	go func() { done <- splitTurn(g, "other", "opus", "", "local-test") }()
+	if id := <-started; id != "other" {
+		t.Error("expected independent session")
+	}
+	counts := g.counts()
+	close(release)
+	if counts.Sessions != 2 || counts.Active != 41 || counts.Waiting != 0 {
+		t.Fatal(counts)
+	}
+	for range 41 {
+		if got := <-done; got != "p0" {
+			t.Fatal(got)
+		}
+	}
+	if counts := g.counts(); counts.Sessions != 0 || counts.Waiting != 0 || counts.Active != 0 {
+		t.Fatal(counts)
+	}
+}
+
+func TestSessionQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &gateway{}
+		for range 40 {
+			release := g.slots.acquire(t.Context(), "busy")
+			defer release()
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			if slot := g.slots.acquire(ctx, "busy"); slot != nil {
+				slot()
+				t.Error("41st request got a slot in a full session")
+			}
+		}()
+		synctest.Wait()
+		if counts := g.counts(); counts.Active != 40 || counts.Waiting != 1 {
+			t.Fatal(counts)
+		}
+		cancel()
+		synctest.Wait()
+		if counts := g.counts(); counts.Active != 40 || counts.Waiting != 0 {
+			t.Fatal(counts)
+		}
+	})
 }

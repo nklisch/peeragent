@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,21 +14,72 @@ import (
 // Traffic describes the gateway process, without account or session details.
 // Completed turns and upstream rate limits count from process start.
 type Traffic struct {
-	PID       int   `json:"pid"`
-	Limit     int   `json:"limit"`
-	Active    int   `json:"active"`
-	Waiting   int64 `json:"waiting"`
-	Completed int64 `json:"completed"`
-	Limited   int64 `json:"limited"`
+	PID        int   `json:"pid"`
+	PerSession int   `json:"per_session"`
+	Sessions   int   `json:"sessions"`
+	Active     int   `json:"active"`
+	Waiting    int   `json:"waiting"`
+	Completed  int64 `json:"completed"`
+	Limited    int64 `json:"limited"`
 }
 
 type trafficCounters struct {
-	waiting, completed, limited atomic.Int64
+	completed, limited atomic.Int64
+}
+
+// Keep a queue only as long as it has requests. Anonymous requests
+// share the empty key. Waiting and canceled requests also own references.
+type sessionSlots struct {
+	mu     sync.Mutex
+	queues map[string]*sessionQueue
+}
+
+type sessionQueue struct {
+	active chan struct{}
+	refs   int
+}
+
+func (s *sessionSlots) acquire(ctx context.Context, session string) func() {
+	s.mu.Lock()
+	if s.queues == nil {
+		s.queues = make(map[string]*sessionQueue)
+	}
+	q := s.queues[session]
+	if q == nil {
+		q = &sessionQueue{active: make(chan struct{}, requestsPerSession)}
+		s.queues[session] = q
+	}
+	q.refs++
+	s.mu.Unlock()
+
+	drop := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		q.refs--
+		if q.refs == 0 {
+			delete(s.queues, session)
+		}
+	}
+	select {
+	case q.active <- struct{}{}:
+		return func() { <-q.active; drop() }
+	case <-ctx.Done():
+		drop()
+		return nil
+	}
 }
 
 func (g *gateway) counts() Traffic {
-	return Traffic{PID: os.Getpid(), Limit: cap(g.slots), Active: len(g.slots),
-		Waiting: g.traffic.waiting.Load(), Completed: g.traffic.completed.Load(), Limited: g.traffic.limited.Load()}
+	g.slots.mu.Lock()
+	defer g.slots.mu.Unlock()
+	t := Traffic{PID: os.Getpid(), PerSession: requestsPerSession, Sessions: len(g.slots.queues),
+		Completed: g.traffic.completed.Load(), Limited: g.traffic.limited.Load()}
+	for _, q := range g.slots.queues {
+		active := len(q.active)
+		t.Active += active
+		t.Waiting += q.refs - active
+	}
+	return t
 }
 
 const trafficFile = "gateway-traffic.json"

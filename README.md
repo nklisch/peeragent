@@ -441,7 +441,9 @@ go beyond a configured limit while the provider still has room.
 ### Claude Code gateway
 
 Choose **+ Add** under Claude, give the account a label and complete Claude
-Code's browser sign-in on the server machine. Each sign-in has its own
+Code's browser sign-in on the server machine. Each sign-in opens a dedicated
+Chromium-family window. For an imported account, check the email shown on
+its row. Signing in with a different subscription leaves the row signed out. Each sign-in has its own
 `CLAUDE_CONFIG_DIR` under the user config directory's `peeragent/claude-pool`
 (`PEERAGENT_CLAUDE_POOL_DIR` overrides the pool root). While the page is
 open, Claude Code's stream JSON `get_usage` reports subscription windows
@@ -513,7 +515,9 @@ Fable, explicit pins and forced subagent routes keep their own rules.
 and sessions active in the last hour. Choose **Rebalance once** to apply
 them on the next turn. A move can rebuild the prompt cache. Running replies
 finish normally. Changing the counts alone leaves existing pins intact.
-Turning split mode off clears the assignments.
+Turning split mode off clears the assignments. Each session can have up to
+40 requests active across all of its subagents. The gateway shows active and
+queued requests across sessions on the page.
 
 Track Claude subscription renewal and end dates in a private `renewals.json`
 file beside the Claude pool store (never overwritten by pool updates and never

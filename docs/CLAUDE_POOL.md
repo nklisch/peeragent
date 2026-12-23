@@ -122,7 +122,10 @@ Claude Code owns refresh. The gateway reads the current native access
 token for each attempt. CLI login, usage and transfer operations share a
 lock. A rejected grant gets one native check and an unchanged rejection
 requires **Sign in again**. Revocation or expiry can still require user
-action. Reauthenticate only the same subscription on its row.
+action. Sign-in opens a new Chrome window with the same dedicated profile used for
+saved resets. Imported subscriptions keep their saved email on the private
+page after logout. A completed sign-in that disagrees with the saved
+subscription is signed out and the row stays unavailable.
 
 The gateway polls enabled accounts through Claude Code's `get_usage`
 control while idle and busy. The page shares the five-minute probe clock.
@@ -163,7 +166,9 @@ transport failure or transient server error gets up to three attempts on
 one account, with two- and four-second delays extended by Retry-After.
 A wait over 15 minutes moves to another eligible account without retrying
 early. When none can serve, the response reports the earliest known
-recovery. Request bodies are bounded at 128 MiB. Up to 40 requests can run at once across the entire pool. Each holds its
+recovery. Request bodies are bounded at 128 MiB. Each session can run 40 requests at once, shared by its subagents.
+A full session queues its own requests while other sessions can still start.
+Requests with no session identifier share a separate allowance. Each holds its
 place through streaming, retry waits and recording the outcome. The page
 shows active and queued requests. `peeragent claude-pool status` also shows
 completed turns and upstream rate limit responses since gateway start.

@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	maxBody     = 128 << 20
-	maxRequests = 40
-	patience    = 15 * time.Minute
+	maxBody            = 128 << 20
+	requestsPerSession = 40
+	patience           = 15 * time.Minute
 )
 
 type gateway struct {
@@ -31,7 +31,7 @@ type gateway struct {
 	wait     func(context.Context, time.Duration) bool
 	branches branches
 	starts   starts
-	slots    chan struct{}
+	slots    sessionSlots
 	traffic  trafficCounters
 }
 
@@ -64,7 +64,7 @@ func newGateway(s Store, source string) *gateway {
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
-			MaxIdleConnsPerHost: maxRequests,
+			MaxIdleConnsPerHost: requestsPerSession,
 			IdleConnTimeout:     90 * time.Second, ResponseHeaderTimeout: patience, TLSHandshakeTimeout: 30 * time.Second,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				c, err := dialer.DialContext(ctx, network, addr)
@@ -75,7 +75,7 @@ func newGateway(s Store, source string) *gateway {
 			},
 		},
 	}
-	return &gateway{store: s, source: source, upstream: "https://api.anthropic.com", client: client, wait: pause, slots: make(chan struct{}, maxRequests)}
+	return &gateway{store: s, source: source, upstream: "https://api.anthropic.com", client: client, wait: pause}
 }
 
 // Serve is an explicit cutover action. Neither installing the binary nor
@@ -323,15 +323,18 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, time.Time{})
 		return
 	}
-	g.traffic.waiting.Add(1)
-	select {
-	case g.slots <- struct{}{}:
-		g.traffic.waiting.Add(-1)
-		defer func() { <-g.slots }()
-	case <-r.Context().Done():
-		g.traffic.waiting.Add(-1)
+	// Reserve before buffering the body. All subagents share their session's
+	// allowance, so one busy parent can only queue its own children.
+	headerSession := r.Header.Get("X-Claude-Code-Session-Id")
+	release := g.slots.acquire(r.Context(), headerSession)
+	if release == nil {
 		return
 	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	var msg message
 	if post {
 		var err error
@@ -346,6 +349,15 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	key := msg.route(r)
+	// Claude Code can supply the session in metadata alone. Release the
+	// provisional slot first so conflicting IDs cannot deadlock two queues.
+	if key.session != headerSession {
+		release()
+		release = g.slots.acquire(r.Context(), key.session)
+		if release == nil {
+			return
+		}
+	}
 	msg.family = key.family
 	tried := map[string]bool{}
 	last := 0
