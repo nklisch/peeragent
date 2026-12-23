@@ -124,6 +124,8 @@ Usage:
                                   Codex accounts Codex jobs rotate across
                                   (peeragent codex-pool for its usage).
   claude-pool status [--json]     Show Claude usage and model routes.
+  claude-pool open ACCOUNT        Open claude.ai's usage page in this account's own browser profile.
+  claude-pool open --with-resets  Work down accounts with saved resets, one browser window at a time.
   claude-pool renewal ...         Manage private Claude subscription renewal dates.
   claude-pool --help              Manage the optional local Claude gateway.
   peeragent catalog repair|forget Job record maintenance

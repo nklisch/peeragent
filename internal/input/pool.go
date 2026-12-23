@@ -33,6 +33,8 @@ type PoolRequest struct {
 	Port   int
 	Open   bool
 	DryRun bool
+	// WithResets belongs to `peeragent claude-pool open --with-resets`.
+	WithResets bool
 	// RenewalAction, RenewalDate, RenewalEvent, and RenewalCadence belong to
 	// `peeragent claude-pool renewal set|list|remove`.
 	RenewalAction  string
@@ -71,6 +73,8 @@ const CodexPoolUsage = `Usage (codex-pool alone shows the status and the account
 
 const ClaudePoolUsage = `Usage:
   peeragent claude-pool status [--json]
+  peeragent claude-pool open ACCOUNT
+  peeragent claude-pool open --with-resets
   peeragent claude-pool renewal list [--json]
   peeragent claude-pool renewal set LABEL YYYY-MM-DD --renews|--ends [--monthly|--annual|--unknown]
   peeragent claude-pool renewal remove LABEL
@@ -122,7 +126,7 @@ func parsePool(provider string, args []string) (Request, error) {
 		allowed["login"] = append(allowed["login"], "--device-auth")
 	}
 	if provider == "claude" {
-		allowed = map[string][]string{"status": {"--json", "--text"}, "renewal": {}, "import": {}, "check": {}, "serve": {}, "install-service": {"--dry-run"}, "rollback": {}}
+		allowed = map[string][]string{"status": {"--json", "--text"}, "open": {"--with-resets"}, "renewal": {}, "import": {}, "check": {}, "serve": {}, "install-service": {"--dry-run"}, "rollback": {}}
 	}
 	options, known := allowed[pool.Command]
 	if !known {
@@ -172,7 +176,25 @@ func parsePool(provider string, args []string) (Request, error) {
 			pool.JSON = false
 		case "--compare":
 			pool.Compare = true
+		case "--with-resets":
+			pool.WithResets = true
 		}
+	}
+	if provider == "claude" && pool.Command == "open" {
+		if pool.WithResets {
+			if len(positionals) > 0 {
+				return Request{}, fmt.Errorf("claude-pool open takes either ACCOUNT or --with-resets, not both\n%s", usage)
+			}
+			return Request{Pool: pool}, nil
+		}
+		if len(positionals) != 1 {
+			return Request{}, fmt.Errorf("claude-pool open takes ACCOUNT or --with-resets\n%s", usage)
+		}
+		pool.Name = positionals[0]
+		if !validAccountName(pool.Name) || strings.Contains(pool.Name, "@") {
+			return Request{}, fmt.Errorf("account label %q: choose a short label without an email address", pool.Name)
+		}
+		return Request{Pool: pool}, nil
 	}
 	want := 1
 	switch pool.Command {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/agypool"
+	"github.com/nklisch/peeragent/internal/browserprofile"
 	"github.com/nklisch/peeragent/internal/claudepool"
 )
 
@@ -274,5 +275,67 @@ func TestClaudeSavedResetsAreNotedOnThePage(t *testing.T) {
 	post(200, "reset-used", `{"id":"`+id+`","used":false}`)
 	if v = saved(); v.Saved.Total != 1 {
 		t.Fatalf("%+v", v.Saved)
+	}
+}
+
+func TestClaudeAccountOpenEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(dir, "state"))
+	t.Setenv("PEERAGENT_CLAUDE_POOL_DIR", filepath.Join(dir, "claude"))
+	store, err := claudepool.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := store.Update(now, func(cfg *accountpool.Config, _ *accountpool.State) ([]accountpool.Event, error) {
+		cfg.Accounts = []accountpool.Account{{Name: "blue", Enabled: true, Automatic: true}}
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var opened []string
+	srv, err := New(Options{
+		Store:       agypool.Store{Root: filepath.Join(dir, "agy")},
+		ClaudeStore: &store,
+		ClaudeOpen: func(account string) (claudepool.OpenTarget, error) {
+			opened = append(opened, account)
+			return claudepool.OpenTarget{Name: account}, nil
+		},
+	}, 4319)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// CSRF required.
+	p := &page{t: t, server: srv}
+	if code, _ := p.do("POST", "/api/claude/accounts/blue/open", "{}", false); code != 403 {
+		t.Fatalf("without CSRF: got %d, want 403", code)
+	}
+
+	// Authorized call opens the dedicated browser window.
+	code, body := srv.testDo(t, "POST", "/api/claude/accounts/blue/open", "{}")
+	if code != 200 || !strings.Contains(body, "Opened claude.ai") || len(opened) != 1 || opened[0] != "blue" {
+		t.Fatalf("open: code=%d body=%s opened=%q", code, body, opened)
+	}
+
+	// app.js calls /open from the Use on claude.ai dialog.
+	code, js := srv.testDo(t, "GET", "/app.js", "")
+	if code != 200 || !strings.Contains(js, `"/api/claude/accounts/" + encodeURIComponent(name) + "/open"`) {
+		t.Fatalf("app.js missing /open action")
+	}
+
+	// Missing browser error is surfaced cleanly through the default OpenAccount path.
+	t.Setenv(browserprofile.EnvBrowser, filepath.Join(dir, "no-such-browser"))
+	srvDefault, err := New(Options{
+		Store:       agypool.Store{Root: filepath.Join(dir, "agy")},
+		ClaudeStore: &store,
+	}, 4319)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body = srvDefault.testDo(t, "POST", "/api/claude/accounts/blue/open", "{}")
+	if code != 409 || !strings.Contains(body, browserprofile.EnvBrowser) {
+		t.Fatalf("missing browser: code=%d body=%s", code, body)
 	}
 }

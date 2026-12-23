@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.42.0
+
+- Added `peeragent claude-pool open ACCOUNT` to open claude.ai's usage page in an ordinary Chromium-family browser window with a dedicated `--user-data-dir` profile folder kept under peeragent's state folder (mode `0700` on Unix) for that account alone, so signing in once lasts across restarts. Works on Linux (isolated in its own transient user systemd scope via `systemd-run` when available so browser tabs survive accounts-page service restarts), Windows, and macOS (with optional `PEERAGENT_BROWSER` override) and reports clearly when no Chromium-family browser is found.
+- Added `peeragent claude-pool open --with-resets` to work down Claude accounts with saved resets in the accounts page's suggested order, one browser window at a time (opening the next when the window closes or when you press Enter), opening duplicate rows of the same Claude account once.
+- **Use on claude.ai** (and **Open claude.ai** on each Claude card) on the accounts page now opens the account's dedicated browser profile window through `POST /api/claude/accounts/{name}/open`, naming the expected account in the window title and dialog without prefilling anything, reading browser data, or driving the page.
+
 ## v0.41.1
 
 - The accounts page answers as soon as it starts. It waited for every Antigravity account's conversation history to be read for token spend, minutes on accounts with a long history. Token spend now fills in once it is read, and a later read never holds up a refresh.

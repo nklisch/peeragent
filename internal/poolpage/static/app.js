@@ -738,7 +738,6 @@ function resetRefills(r) {
   return [...new Set((r.clears || []).map(key => LIMIT_NAMES[key] || key.replace(/_/g, " ")))].join(", ");
 }
 
-const USAGE_PAGE = "https://claude.ai/new#settings/usage";
 const claudeRow = name => (view.claude?.accounts || []).find(a => a.name === name);
 const usedPercent = w => Math.round((1 - w.fraction) * 100);
 
@@ -898,17 +897,30 @@ function useReset(name, index) {
   }
   // Coming back from claude.ai is the moment to look, once.
   const back = () => { if (opened) { opened = false; verify(); } };
+  const openBtn = el("button", { type: "button", class: "pri", onclick: async () => {
+    openBtn.disabled = true;
+    result.replaceChildren("Opening claude.ai in ", el("b", {}, who), "’s browser window…");
+    try {
+      await api("/api/claude/accounts/" + encodeURIComponent(name) + "/open", {});
+      opened = true;
+      result.replaceChildren("Opened claude.ai in its own window for ", el("b", {}, who),
+        ". Sign in as ", el("b", {}, who), " if asked, then return here to check the limits.");
+    } catch (err) {
+      result.replaceChildren(el("span", { class: "bad" }, err.message));
+    } finally { openBtn.disabled = false; }
+  } }, "Open claude.ai");
   const dialog = el("dialog", { class: "reset-dialog use-dialog", "aria-label": "Use a saved reset" },
     el("strong", {}, "Use a saved reset for " + who),
     el("p", {}, el("b", {}, resetTitle(reset)), el("br"), "Refills ", resetRefills(reset) || "limits Claude did not name", ".", el("br"),
       reset.expires_at ? ["Expires ", resetTime(reset.expires_at)] : "Expiry not noted"),
     el("div", { class: "reset-now" }, el("span", { class: "billing-title" }, "Limits now"), limitLines(account)),
-    el("p", { class: "reset-as" }, "Your browser must be signed in to claude.ai as ", el("b", {}, who), "."),
+    el("p", { class: "reset-as" }, "Opens in a browser window kept for ", el("b", {}, who),
+      who !== name ? [" (", name, ")"] : null,
+      ". The first time, sign in as ", el("b", {}, who), " yourself; after that it stays signed in."),
     account.same_as?.length ? el("p", {}, sameAccountText(account)) : null,
     el("p", {}, "There, open Limit resets, choose “Reset for free” and confirm. It cannot be undone."),
     result,
-    el("div", { class: "reset-actions" }, close, check, mark,
-      el("a", { class: "button pri", href: USAGE_PAGE, target: "_blank", rel: "noopener", onclick: () => { opened = true; } }, "Open claude.ai")));
+    el("div", { class: "reset-actions" }, close, check, mark, openBtn));
   window.addEventListener("focus", back);
   dialog.onclose = () => { window.removeEventListener("focus", back); dialog.remove(); };
   document.body.append(dialog);
@@ -1112,6 +1124,7 @@ function claudeCard(pool, account) {
     el("p", { class: "section-sub" }, pool.gateway ? "Choices apply on the next automatic turn. Pinned sessions keep their account." : "Preview only while the gateway is off."),
     el("div", { class: "foot" }, route("claude", "Use for general"), route("fable", "Use for Fable"),
       el("span", { class: "sp" }),
+      el("button", { type: "button", onclick: e => act(base + "/open", {}, e.target) }, "Open claude.ai"),
       el("button", { type: "button", onclick: () => claudeLogin(account.name, "login") }, "Sign in again"),
       el("button", { type: "button", onclick: e => act(base + (account.enabled ? "/disable" : "/enable"), {}, e.target) },
         account.enabled ? "Disable" : "Enable")));

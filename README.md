@@ -461,11 +461,26 @@ read it stay, with their date.
 - The list puts first the reset that gives back the most: a used-up limit whose
   own refill is furthest away. Rows signed in to one Claude account name each
   other and their resets count once.
-- **Use on claude.ai** names the reset, the limits now and the account the
-  browser must be signed in to, opens claude.ai's usage page, and reads that
-  account's usage through Claude Code when you come back. peeragent never spends
-  a reset. Claude Code cannot either: its `/limit-reset`, where offered, is a
-  different session reset that uses the weekly limit.
+- **Use on claude.ai** names the reset, the limits now and the account to be
+  signed in to, opens claude.ai's usage page in a Chromium-family browser window
+  with a dedicated `--user-data-dir` profile kept for that account alone under
+  peeragent's state folder (mode `0700` on Unix), and reads that account's usage
+  through Claude Code when you come back. Sign in once per account; future opens
+  reuse that profile. peeragent prefills nothing, reads no cookie, password,
+  session or page content, passes no debugging, extension or scripting flags,
+  and never spends a reset. Claude Code cannot either: its `/limit-reset`, where
+  offered, is a different session reset that uses the weekly limit. The same
+  works from a terminal:
+
+  ```sh
+  peeragent claude-pool open ACCOUNT
+  peeragent claude-pool open --with-resets
+  ```
+
+  `--with-resets` works down the accounts in the page's suggested order, one
+  window at a time (opening the next when you close one or press Enter), and
+  opens duplicate rows of the same Claude account once. Set `PEERAGENT_BROWSER`
+  to pin a specific Chromium-family browser executable if needed.
 - A week found refilled early lifts the hold that waited for it, so the account
   takes work again, and the page asks whether the reset was used.
 - Desktop reminders come a day and three hours before an unused reset expires,

@@ -51,7 +51,10 @@ const eventsShown = 40
 type Options struct {
 	Center      Center
 	ClaudeStore *claudepool.Store
-	Store       agypool.Store
+	// ClaudeOpen opens claude.ai's usage page in the named account's dedicated
+	// Chromium browser profile; nil uses ClaudeStore.OpenAccount.
+	ClaudeOpen func(account string) (claudepool.OpenTarget, error)
+	Store      agypool.Store
 	// CodexStore is the optional Codex account pool shown beside Antigravity.
 	CodexStore *codexpool.Store
 	// OpenLink opens a sign-in link in the designer's browser; nil leaves it

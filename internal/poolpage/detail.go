@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
+	"github.com/nklisch/peeragent/internal/browserprofile"
+	"github.com/nklisch/peeragent/internal/claudepool"
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
@@ -61,13 +63,27 @@ func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 			}
 			return "Usage refreshed", nil
 		})
+	case "open":
+		var target claudepool.OpenTarget
+		if s.opts.ClaudeOpen != nil {
+			target, err = s.opts.ClaudeOpen(name)
+		} else {
+			var proc *browserprofile.Process
+			target, proc, err = store.OpenAccount(name, claudepool.OpenOptions{})
+			if err == nil {
+				proc.Detach()
+			}
+		}
+		if err == nil {
+			said = "Opened claude.ai in its own browser window for " + target.Name
+		}
 	default:
 		http.NotFound(w, r)
 		return
 	}
 	if err != nil {
 		status := http.StatusBadRequest
-		if action == "refresh" {
+		if action == "refresh" || action == "open" {
 			status = http.StatusConflict
 		}
 		writeError(w, status, err)

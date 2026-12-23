@@ -41,6 +41,10 @@ func claudeCommand(ctx context.Context, out io.Writer, s claudepool.Store, p *in
 	switch p.Command {
 	case "status":
 		return claudeStatus(out, s, p.JSON)
+	case "open":
+		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return claudeOpen(ctx, os.Stdin, out, s, p, claudepool.OpenOptions{})
 	case "renewal":
 		return claudeRenewalCommand(out, s, p, time.Now())
 	case "check":
