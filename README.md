@@ -448,20 +448,30 @@ open, Claude Code's stream JSON `get_usage` reports subscription windows
 about every five minutes without sending a prompt. Missing windows and
 reset times are shown as unavailable.
 
-Each Claude row also shows the saved limit resets the account holds and when
-they expire, read about every 30 minutes while the page is open and on
-**Refresh**. `get_usage` leaves them out, so peeragent asks Claude's usage
-report for them with the account's own sign-in and Claude Code's client
-string. Rows signed in to one Claude account name each other and their resets
-count once. The **Saved resets** list puts first the reset that gives back the
-most: a used-up limit whose own refill is furthest away.
+**Saved resets.** Claude can grant an account a saved reset that refills a spent
+limit early. The page keeps them as **notes made by hand**, in
+`saved-resets.json` beside the Claude pool. Claude lists them only for its own
+apps, `get_usage` leaves them out, and peeragent does not ask under another
+app's name, so claude.ai has the current list. Notes from releases that did
+read it stay, with their date.
 
-peeragent never spends a reset. **Use on claude.ai** names the reset, the limits
-now and the account the browser must be signed in to, opens claude.ai's usage
-page, and reads that account's limits again when you come back. A week found
-refilled lifts the hold that waited for it, so the account takes work again.
-Claude Code cannot spend one, and its `/limit-reset`, where offered, is a
-different session reset that uses the weekly limit.
+- **Add one** copies a reset down from claude.ai: the account, what it refills
+  and when it expires. **Mark used** retires one, with **Undo** until it
+  expires. A note past its expiry goes away by itself.
+- The list puts first the reset that gives back the most: a used-up limit whose
+  own refill is furthest away. Rows signed in to one Claude account name each
+  other and their resets count once.
+- **Use on claude.ai** names the reset, the limits now and the account the
+  browser must be signed in to, opens claude.ai's usage page, and reads that
+  account's usage through Claude Code when you come back. peeragent never spends
+  a reset. Claude Code cannot either: its `/limit-reset`, where offered, is a
+  different session reset that uses the weekly limit.
+- A week found refilled early lifts the hold that waited for it, so the account
+  takes work again, and the page asks whether the reset was used.
+- Desktop reminders come a day and three hours before an unused reset expires,
+  and when an account with one reaches its weekly limit. They work from the
+  notes and the usage already read, with the page open or closed.
+
 Codex rows show saved resets from Codex's own usage reply. Antigravity's
 `/usage` does not report any.
 

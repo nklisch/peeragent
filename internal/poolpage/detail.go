@@ -15,6 +15,11 @@ func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Window string `json:"window"`
 		Limit  *int   `json:"limit"`
+		// Saved limit resets, noted by hand.
+		ID        string    `json:"id"`
+		Used      *bool     `json:"used"`
+		Refills   string    `json:"refills"`
+		ExpiresAt time.Time `json:"expires_at"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, 400, err)
@@ -37,14 +42,22 @@ func (s *Server) claudeAccount(w http.ResponseWriter, r *http.Request) {
 		} else {
 			err = store.Limit(name, req.Window, *req.Limit)
 		}
+	case "reset-used":
+		if req.Used == nil {
+			err = errors.New("say whether it was used")
+		} else {
+			err = store.MarkResetUsed(name, req.ID, *req.Used, time.Now().UTC())
+		}
+	case "reset-note":
+		err = store.NoteReset(name, req.Refills, req.ExpiresAt, time.Now().UTC())
+	case "reset-none":
+		err = store.NoteNoResets(name, time.Now().UTC())
+	case "reset-kept":
+		err = store.KeepReset(name, time.Now().UTC())
 	case "refresh":
 		said, err = s.refreshAccount(r.Context(), s.claudeProbes, name, func(ctx context.Context, name string) (string, error) {
 			if err := store.Refresh(ctx, name); err != nil {
 				return "", err
-			}
-			// A failure shows on the saved resets themselves.
-			if s.opts.ClaudeSavedResets != nil {
-				_, _ = s.opts.ClaudeSavedResets(ctx, name)
 			}
 			return "Usage refreshed", nil
 		})

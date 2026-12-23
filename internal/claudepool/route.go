@@ -17,7 +17,7 @@ type Account struct {
 	Holds     map[string]time.Time `json:"holds,omitempty"`
 	SkipShort bool                 `json:"skip_short,omitempty"`
 	Subagents bool                 `json:"subagents,omitempty"`
-	// SavedResets is filled by AddSavedResets; nil means never asked.
+	// SavedResets is filled by AddSavedResets; nil means nothing noted.
 	SavedResets *SavedResets `json:"saved_resets,omitempty"`
 	// SameAs names the other rows signed in to this subscription.
 	SameAs []string `json:"same_as,omitempty"`

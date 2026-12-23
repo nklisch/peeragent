@@ -412,3 +412,14 @@ a.button{display:inline-block;text-decoration:none}
 .expiring p{margin:4px 0}
 .expiring b{color:var(--warn)}
 .expiring small{display:block;color:var(--mute);overflow-wrap:anywhere}
+.reset-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.reset-order .reset-head+p{margin:2px 0 0}
+.reset-do{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px 8px}
+.asks{color:var(--warn);font-weight:600}
+.note-dialog form{display:grid;gap:10px}
+.note-dialog label{display:grid;gap:4px;font-size:13px}
+.note-dialog select,.note-dialog input{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink)}
+@media(max-width:560px){
+.reset-row .reset-do{grid-column:2/4;grid-row:3;justify-content:flex-start}
+.reset-row .reset-do button{grid-column:auto;grid-row:auto}
+}

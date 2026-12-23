@@ -796,7 +796,9 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 	if err != nil {
 		return err
 	}
-	store.AddSavedResets(&v, time.Now().UTC())
+	if err := store.AddSavedResets(&v, time.Now().UTC()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	v.Accounts = orderedAccounts(v.Accounts, v.Orders, func(a claudepool.Account) string { return a.Name })
 	if asJSON {
 		return json.NewEncoder(out).Encode(v)
@@ -824,7 +826,10 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 		fmt.Fprintln(out)
 		if a.SavedResets != nil {
 			for _, r := range a.SavedResets.Resets {
-				fmt.Fprintf(out, "  %d saved reset(s)", r.Left)
+				if r.Left == 0 {
+					continue
+				}
+				fmt.Fprintf(out, "  %d saved reset(s) noted", r.Left)
 				if r.Label != "" {
 					fmt.Fprintf(out, " · %s", r.Label)
 				}

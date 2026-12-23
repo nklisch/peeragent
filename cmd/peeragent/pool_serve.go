@@ -45,13 +45,12 @@ func poolServe(ctx context.Context, out io.Writer, store agypool.Store, pool *in
 		return err
 	}
 	opts := poolpage.Options{
-		ClaudeStore:       &claudeStore,
-		ClaudeSavedResets: claudeStore.ReadSavedResets,
-		Store:             store,
-		CodexStore:        codexStore,
-		OpenLink:          open,
-		Probe:             store.ProbeQuota,
-		PrimeProbe:        store.ProbeQuotaFor,
+		ClaudeStore: &claudeStore,
+		Store:       store,
+		CodexStore:  codexStore,
+		OpenLink:    open,
+		Probe:       store.ProbeQuota,
+		PrimeProbe:  store.ProbeQuotaFor,
 		Prime: func(ctx context.Context, account, group string) error {
 			return store.RunPrimeJob(ctx, exe, account, group)
 		},

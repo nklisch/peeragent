@@ -1,7 +1,6 @@
 package claudepool
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +20,7 @@ const (
 	remindDay   = "day"
 	remindHours = "hours"
 	remindLimit = "limit"
+	remindAsk   = "ask"
 
 	// Marks outlive any window they speak of.
 	reminderKept = 120 * 24 * time.Hour
@@ -34,7 +34,8 @@ type reminder struct {
 
 // remindersDue lists what is worth saying at now: a reset expiring within a
 // day, again within three hours, and a reset on an account at its weekly
-// limit. A late start says only the most urgent.
+// limit. A late start says only the most urgent. An account refilled early is
+// asked about instead: its reset may already be used.
 func (v View) remindersDue(now time.Time) []reminder {
 	var due []reminder
 	if v.Saved == nil {
@@ -48,6 +49,13 @@ func (v View) remindersDue(now time.Time) []reminder {
 		who := slices.Min(append([]string{a.Name}, a.SameAs...))
 		add := func(stage string, parts ...string) {
 			due = append(due, reminder{strings.Join(append([]string{stage, who}, parts...), "|"), stage, c.Name, c.ExpiresAt})
+		}
+		if at := a.SavedResets.RefilledAt; !at.IsZero() {
+			add(remindAsk, at.UTC().Format(time.RFC3339))
+			if left := c.ExpiresAt.Sub(now); !c.ExpiresAt.IsZero() && left > 0 && left <= 3*time.Hour {
+				add(remindAsk, "last", c.ExpiresAt.UTC().Format(time.RFC3339))
+			}
+			continue
 		}
 		if left := c.ExpiresAt.Sub(now); !c.ExpiresAt.IsZero() && left > 0 && left <= 24*time.Hour {
 			stage := remindDay
@@ -64,12 +72,14 @@ func (v View) remindersDue(now time.Time) []reminder {
 	return due
 }
 
-// RemindResets sends the desktop reminders that are due, each once. It asks
-// for an account's resets again first, so one already spent stays quiet, and
-// asks nothing while no reminder is due.
-func (s Store) RemindResets(ctx context.Context, read func(context.Context, string) (bool, error), now time.Time) error {
-	if read == nil {
-		return nil
+// RemindResets sends the desktop reminders that are due, each once. It works
+// from the notes and the usage the pool already stored, and asks no one.
+func (s Store) RemindResets(now time.Time) error {
+	if err := s.WatchSavedResets(now); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	}
 	err := jobs.TryWithFileLock(s.Path(remindersLock), func() error {
 		sent := map[string]time.Time{}
@@ -79,44 +89,28 @@ func (s Store) RemindResets(ctx context.Context, read func(context.Context, stri
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		pending := func() ([]reminder, error) {
-			v, err := s.Snapshot(now)
-			if err != nil {
-				return nil, err
-			}
-			s.AddSavedResets(&v, now)
-			seen := map[string]bool{}
-			return slices.DeleteFunc(v.remindersDue(now), func(r reminder) bool {
-				repeated := seen[r.key] || !sent[r.key].IsZero()
-				seen[r.key] = true
-				return repeated
-			}), nil
-		}
-		due, err := pending()
-		if err != nil || len(due) == 0 {
+		v, err := s.Snapshot(now)
+		if err != nil {
 			return err
 		}
-		asked := map[string]bool{}
-		for _, r := range due {
-			if !asked[r.name] {
-				asked[r.name] = true
-				// A failed read keeps the last answer, still worth a reminder.
-				_, _ = read(ctx, r.name)
-			}
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		due, err = pending()
-		if err != nil || len(due) == 0 {
+		if err := s.AddSavedResets(&v, now); err != nil {
 			return err
+		}
+		seen := map[string]bool{}
+		due := slices.DeleteFunc(v.remindersDue(now), func(r reminder) bool {
+			repeated := seen[r.key] || !sent[r.key].IsZero()
+			seen[r.key] = true
+			return repeated
+		})
+		if len(due) == 0 {
+			return nil
 		}
 		cfg, _, err := s.Load()
 		if err != nil {
 			return err
 		}
 		if !cfg.NotificationsOff && accountpool.Notifier != nil {
-			for _, stage := range []string{remindHours, remindDay, remindLimit} {
+			for _, stage := range []string{remindHours, remindDay, remindLimit, remindAsk} {
 				if title, body := reminderText(stage, due); title != "" {
 					accountpool.Notifier(title, body)
 				}
@@ -164,6 +158,9 @@ func reminderText(stage string, due []reminder) (title, body string) {
 		return "", ""
 	}
 	list := strings.Join(names, ", ")
+	if stage == remindAsk {
+		return "Did you use a saved Claude reset?", list + " refilled early. Mark the reset used, or keep it, on the accounts page."
+	}
 	if stage == remindLimit {
 		if len(names) == 1 {
 			return "Claude account at its weekly limit", list + " has a saved reset. Use it from the accounts page."

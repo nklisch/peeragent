@@ -725,9 +725,9 @@ function countResets(n) {
   return n + (n === 1 ? " saved reset" : " saved resets");
 }
 
-// An expiry can pass between reads and page updates.
+// Notes still worth using. An expiry can pass between page updates.
 function liveResets(account) {
-  return (account.saved_resets?.resets || []).filter(r => !r.expires_at || time(r.expires_at) > now());
+  return (account.saved_resets?.resets || []).filter(r => r.left > 0 && (!r.expires_at || time(r.expires_at) > now()));
 }
 
 function resetTitle(r) {
@@ -754,32 +754,80 @@ function resetReason(c) {
     c.refills_at ? [", refills ", live(time(c.refills_at), countdown)] : ""];
 }
 
-// Best first, so the list can be worked from the top.
+function claudeAction(name, action, body, button) {
+  return act("/api/claude/accounts/" + encodeURIComponent(name) + "/" + action, body, button);
+}
+
+function usedButton(name, reset, label = "Mark used") {
+  return el("button", { type: "button", class: "link", onclick: e => { e.preventDefault(); e.stopPropagation();
+    claudeAction(name, "reset-used", { id: reset.id, used: true }, e.target); } }, label);
+}
+
+const asOf = iso => new Date(time(iso)).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+// Notes, best first, so the list can be worked from the top.
 function renderResetOrder(claude) {
   const saved = claude.saved || { total: 0, accounts: 0, order: [] };
-  setText($("claude-saved"), saved.total ? countResets(saved.total) + " on " + saved.accounts +
+  setText($("claude-saved"), saved.total ? countResets(saved.total) + " noted on " + saved.accounts +
     (saved.accounts === 1 ? " account" : " accounts") : "");
   const box = $("claude-resets");
   const rows = saved.order.map(c => ({ c, account: claudeRow(c.name), reset: claudeRow(c.name)?.saved_resets?.resets?.[c.reset] }))
     .filter(x => x.reset && (!x.reset.expires_at || time(x.reset.expires_at) > now()));
-  box.hidden = !rows.length && !saved.unread?.length;
+  box.hidden = !claude.accounts?.length;
   if (box.hidden) return;
   const line = ({ c, account, reset }, i) => el("li", { class: "reset-row " + c.advice },
     el("span", { class: "rank" }, i + 1),
     el("span", { class: "reset-who" }, el("b", {}, displayName("claude", c.name)),
-      el("small", {}, resetTitle(reset) + (account.same_as?.length ? " · also listed as " + account.same_as.join(", ") : ""))),
-    el("span", { class: "reset-why" }, resetReason(c),
-      el("small", {}, reset.expires_at ? ["Expires ", resetTime(reset.expires_at)] : "Expiry not reported")),
-    el("button", { type: "button", class: c.advice === "now" ? "pri" : "", onclick: () => useReset(c.name, c.reset) }, "Use on claude.ai"));
+      el("small", {}, (reset.left > 1 ? reset.left + " × " : "") + resetTitle(reset) + (account.same_as?.length ? " · also listed as " + account.same_as.join(", ") : ""))),
+    el("span", { class: "reset-why" }, account.saved_resets.refilled_at ? el("span", { class: "asks" }, "Refilled early. Did you use it? ",
+      usedButton(c.name, reset, "Yes, mark used"), el("button", { type: "button", class: "link",
+        onclick: e => claudeAction(c.name, "reset-kept", {}, e.target) }, "No, keep it")) : resetReason(c),
+      el("small", {}, reset.expires_at ? ["Expires ", resetTime(reset.expires_at)] : "Expiry not noted")),
+    el("span", { class: "reset-do" }, usedButton(c.name, reset),
+      el("button", { type: "button", class: c.advice === "now" ? "pri" : "", onclick: () => useReset(c.name, c.reset) }, "Use on claude.ai")));
   const groups = [["now", "Use now, in this order"], ["wait", "Can wait"], ["unknown", "Check usage first"]];
   let n = 0;
-  syncChildren(box, [el("h3", {}, "Saved resets"), ...groups.flatMap(([advice, title]) => {
-    const some = rows.filter(x => x.c.advice === advice);
-    if (!some.length) return [];
-    const list = el("ol", { "aria-label": title }, some.map(x => line(x, n++)));
-    return [el("h4", {}, title), list];
-  }), expiringBlock(rows), saved.unread?.length ? el("p", { class: "section-sub" }, "Could not be read, so not counted: " +
-    saved.unread.map(name => displayName("claude", name)).join(", ") + ".") : null].filter(Boolean));
+  const error = view.saved_resets_error;
+  syncChildren(box, [
+    el("div", { class: "reset-head" }, el("h3", {}, "Saved resets"),
+      el("button", { type: "button", onclick: () => noteReset() }, "Add one")),
+    el("p", { class: "section-sub" }, "Your notes" + (saved.read_at ? ", as of " + asOf(saved.read_at) + " and kept by hand since" : ", kept by hand") +
+      ". Claude shows saved resets only in its own apps, so check claude.ai if in doubt."),
+    error ? el("p", { class: "bad" }, error) : null,
+    ...groups.flatMap(([advice, title]) => {
+      const some = rows.filter(x => x.c.advice === advice);
+      return some.length ? [el("h4", {}, title), el("ol", { "aria-label": title }, some.map(x => line(x, n++)))] : [];
+    }), expiringBlock(rows), saved.unchecked?.length ? el("div", { class: "unchecked" }, el("h4", {}, "Not checked yet"),
+      el("p", {}, saved.unchecked.map((name, i) => [i ? " · " : "", displayName("claude", name),
+        el("button", { type: "button", class: "link", onclick: () => noteReset(name) }, "Add"),
+        el("button", { type: "button", class: "link", onclick: e => claudeAction(name, "reset-none", {}, e.target) }, "Has none")]))) : null,
+  ].filter(Boolean));
+}
+
+// One form for every account: what claude.ai shows, copied down.
+function noteReset(name) {
+  const accounts = (view.claude?.accounts || []).filter((a, i, all) => a.name === name || !all.slice(0, i).some(b => b.same_as?.includes(a.name)));
+  const who = el("select", { "aria-label": "Account" }, accounts.map(a => el("option", { value: a.name, selected: a.name === name }, displayName("claude", a.name))));
+  const refills = el("select", { "aria-label": "Refills" }, el("option", { value: "weekly" }, "Weekly and Fable (full reset)"),
+    el("option", { value: "fable" }, "Fable only"), el("option", { value: "session" }, "Five-hour only"));
+  const expires = el("input", { type: "datetime-local", required: true, min: localMinute(now()), "aria-label": "Expires" });
+  const error = el("div", { class: "bad", role: "alert" });
+  const save = el("button", { type: "submit", class: "pri" }, "Add");
+  const form = el("form", { method: "dialog", onsubmit: async e => {
+    e.preventDefault();
+    save.disabled = true;
+    try {
+      await api("/api/claude/accounts/" + encodeURIComponent(who.value) + "/reset-note", { refills: refills.value, expires_at: new Date(expires.value).toISOString() });
+      dialog.close();
+      refresh();
+    } catch (err) { setText(error, err.message); } finally { save.disabled = false; }
+  } }, el("label", {}, "Account", who), el("label", {}, "What it refills", refills), el("label", {}, "Expires", expires), error,
+    el("div", { class: "reset-actions" }, el("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), save));
+  const dialog = el("dialog", { class: "reset-dialog note-dialog", "aria-label": "Add a saved reset" },
+    el("strong", {}, "Add a saved reset"), el("p", {}, "Copy it from claude.ai, Settings › Usage, Limit resets."), form);
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 // What is lost if nothing is used, by the moment it goes.
@@ -796,7 +844,7 @@ function expiringBlock(rows) {
   const block = el("div", { class: "expiring" }, el("h4", {}, "Expires unused this week"),
     [...byTime].sort((a, b) => time(a[0]) - time(b[0])).map(([at, { left, names }]) =>
       el("p", {}, el("b", {}, countResets(left)), " ", resetTime(at), el("small", {}, [...names].join(", ")))),
-    el("p", { class: "section-sub" }, "A desktop reminder comes a day and three hours before, and when one of these accounts reaches its weekly limit."));
+    el("p", { class: "section-sub" }, "A desktop reminder comes a day and three hours before, and when an account with one reaches its weekly limit. Mark one used to silence it."));
   return block;
 }
 
@@ -807,32 +855,31 @@ function limitLines(account) {
     w.reset_at ? [" · refills ", resetTime(w.reset_at)] : ""));
 }
 
-function resetSnapshot(account) {
-  return { left: liveResets(account).reduce((sum, r) => sum + r.left, 0),
-    used: Object.fromEntries((account.groups[0].quota?.windows || []).map(w => [w.window, usedPercent(w)])) };
-}
+const usedNow = account => Object.fromEntries((account.groups[0].quota?.windows || []).map(w => [w.window, usedPercent(w)]));
 
 function whatChanged(before, account) {
-  const after = resetSnapshot(account);
-  const lines = Object.keys(after.used).filter(key => key in before.used && after.used[key] !== before.used[key])
-    .map(key => (WINDOW_NAMES[key] || key) + " " + before.used[key] + "% used → " + after.used[key] + "% used");
-  if (account.saved_resets?.failed) lines.push("Saved resets could not be read");
-  else if (after.left !== before.left) lines.push("Saved resets " + before.left + " → " + after.left);
-  const spent = after.left < before.left || Object.keys(after.used).some(key => before.used[key] - after.used[key] >= 20);
-  return { spent, lines };
+  const after = usedNow(account);
+  const lines = Object.keys(after).filter(key => key in before && after[key] !== before[key])
+    .map(key => (WINDOW_NAMES[key] || key) + " " + before[key] + "% used → " + after[key] + "% used");
+  return { refilled: Object.keys(after).some(key => before[key] - after[key] >= 20), lines };
 }
 
 // Claude accepts a saved reset only on its own page. peeragent names the
-// account and the reset, opens that page, and reads the limits afterwards.
+// account and the reset, opens that page, and reads the usage afterwards.
+// Whether the reset was used is his to say.
 function useReset(name, index) {
   const account = claudeRow(name);
   const reset = account?.saved_resets?.resets?.[index];
   if (!reset) return;
   const who = displayName("claude", name);
-  const before = resetSnapshot(account);
+  const before = usedNow(account);
   const result = el("div", { class: "reset-result", role: "status" });
   const close = el("button", { type: "button", onclick: () => dialog.close() }, "Close");
   const check = el("button", { type: "button", onclick: () => verify() }, "Check the limits");
+  const mark = el("button", { type: "button", onclick: async () => {
+    await claudeAction(name, "reset-used", { id: reset.id, used: true }, mark);
+    dialog.close();
+  } }, "Mark used");
   let opened = false, checking = false;
   async function verify() {
     if (checking) return;
@@ -841,9 +888,10 @@ function useReset(name, index) {
     try {
       await api("/api/claude/accounts/" + encodeURIComponent(name) + "/refresh", {});
       await refresh();
-      const { spent, lines } = whatChanged(before, claudeRow(name));
-      result.replaceChildren(el("b", {}, spent ? "The reset was used." : lines.length ? "No reset used yet." : "Nothing has changed yet."),
-        ...lines.map(text => el("div", {}, text)), spent ? "" : el("div", {}, "If you just used it, check again in a minute."));
+      const { refilled, lines } = whatChanged(before, claudeRow(name));
+      mark.classList.toggle("pri", refilled);
+      result.replaceChildren(el("b", {}, refilled ? "The limit was refilled. Mark the reset used." : "No refill seen yet."),
+        ...lines.map(text => el("div", {}, text)), refilled ? "" : el("div", {}, "If you just used it, check again in a minute."));
     } catch (err) {
       result.replaceChildren(el("span", { class: "bad" }, err.message));
     } finally { checking = check.disabled = false; }
@@ -853,13 +901,13 @@ function useReset(name, index) {
   const dialog = el("dialog", { class: "reset-dialog use-dialog", "aria-label": "Use a saved reset" },
     el("strong", {}, "Use a saved reset for " + who),
     el("p", {}, el("b", {}, resetTitle(reset)), el("br"), "Refills ", resetRefills(reset) || "limits Claude did not name", ".", el("br"),
-      reset.expires_at ? ["Expires ", resetTime(reset.expires_at)] : "Expiry not reported"),
+      reset.expires_at ? ["Expires ", resetTime(reset.expires_at)] : "Expiry not noted"),
     el("div", { class: "reset-now" }, el("span", { class: "billing-title" }, "Limits now"), limitLines(account)),
     el("p", { class: "reset-as" }, "Your browser must be signed in to claude.ai as ", el("b", {}, who), "."),
     account.same_as?.length ? el("p", {}, sameAccountText(account)) : null,
     el("p", {}, "There, open Limit resets, choose “Reset for free” and confirm. It cannot be undone."),
     result,
-    el("div", { class: "reset-actions" }, close, check,
+    el("div", { class: "reset-actions" }, close, check, mark,
       el("a", { class: "button pri", href: USAGE_PAGE, target: "_blank", rel: "noopener", onclick: () => { opened = true; } }, "Open claude.ai")));
   window.addEventListener("focus", back);
   dialog.onclose = () => { window.removeEventListener("focus", back); dialog.remove(); };
@@ -878,32 +926,32 @@ function savedResetsText(account) {
   const saved = account.saved_resets;
   const resets = liveResets(account);
   const n = resets.reduce((sum, r) => sum + r.left, 0);
-  if (!n) {
-    return el("span", { class: "saved-resets none" }, saved?.read_at ? "No saved resets"
-      : saved?.failed ? "Saved resets could not be read" : "Saved resets not read yet");
-  }
+  if (!n) return el("span", { class: "saved-resets none" }, saved ? "No saved resets noted" : "Saved resets not checked");
   const first = resets.find(r => r.expires_at);
   const soon = first && time(first.expires_at) - now() < 3 * 86400000;
   return el("span", { class: "saved-resets" + (soon ? " soon" : "") }, el("b", {}, countResets(n)),
-    first ? [n === 1 ? " · expires " : " · first expires ", resetTime(first.expires_at)] : " · expiry not reported",
+    first ? [n === 1 ? " · expires " : " · first expires ", resetTime(first.expires_at)] : " · expiry not noted",
     " ", useResetButton(account), account.same_as?.length ? el("small", {}, sameAccountText(account)) : null);
 }
 
 function savedResetsBlock(account) {
   const saved = account.saved_resets;
   const resets = liveResets(account);
+  const used = (saved?.resets || []).filter(r => r.used > 0);
+  const stamp = saved && [saved.read_at, saved.checked_at].filter(Boolean).sort((a, b) => time(b) - time(a))[0];
   return el("div", { class: "billing" },
     el("div", { class: "billing-head" }, el("span", { class: "billing-title" }, "Saved resets"),
-      resets.length ? null : savedResetsText(account)),
+      resets.length ? null : savedResetsText(account),
+      el("button", { type: "button", class: "link", onclick: () => noteReset(account.name) }, "Add one")),
     resets.map(r => {
       const limits = resetRefills(r);
-      return el("div", {}, el("b", {}, r.left + " left"), r.label ? " · " + r.label : "",
-        r.expires_at ? [" · expires ", resetTime(r.expires_at)] : " · expiry not reported", r.paused ? " · paused" : "",
+      return el("div", {}, el("b", {}, r.left + " left"), " · " + resetTitle(r),
+        r.expires_at ? [" · expires ", resetTime(r.expires_at)] : " · expiry not noted", r.paused ? " · paused" : "", " ", usedButton(account.name, r),
         limits ? el("div", { class: "billing-meta" }, "Refills " + limits + ".") : null);
     }),
-    resets.length ? el("div", { class: "billing-meta" }, "You use one on claude.ai. peeragent never spends it.") : null,
-    saved?.read_at ? el("div", { class: "billing-meta" }, live(time(saved.read_at), ms => "Read " + ago(ms)),
-      saved.failed ? " · the latest read failed" : "") : null);
+    used.map(r => el("div", { class: "billing-meta" }, resetTitle(r) + " · marked used " + asOf(r.used_at) + " ",
+      el("button", { type: "button", class: "link", onclick: e => claudeAction(account.name, "reset-used", { id: r.id, used: false }, e.target) }, "Undo"))),
+    stamp ? el("div", { class: "billing-meta" }, "Noted " + asOf(stamp) + ". Kept by hand; claude.ai has the current list.") : null);
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

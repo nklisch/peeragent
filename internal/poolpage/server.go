@@ -51,10 +51,7 @@ const eventsShown = 40
 type Options struct {
 	Center      Center
 	ClaudeStore *claudepool.Store
-	// ClaudeSavedResets reads the saved limit resets a Claude account holds
-	// (claudepool.Store.ReadSavedResets); nil leaves them unread.
-	ClaudeSavedResets func(ctx context.Context, account string) (bool, error)
-	Store             agypool.Store
+	Store       agypool.Store
 	// CodexStore is the optional Codex account pool shown beside Antigravity.
 	CodexStore *codexpool.Store
 	// OpenLink opens a sign-in link in the designer's browser; nil leaves it
@@ -88,7 +85,6 @@ type Server struct {
 	refreshMu    sync.Mutex
 	spendAt      time.Time
 	claudeProbes *prober
-	savedResets  *prober
 	opts         Options
 	csrf         string
 	port         int
@@ -122,7 +118,6 @@ func New(opts Options, port int) (*Server, error) {
 	mux := http.NewServeMux()
 	if opts.ClaudeStore != nil {
 		s.claudeProbes = newProber(opts.ClaudeStore.Probe)
-		s.savedResets = newProber(opts.ClaudeSavedResets)
 		mux.HandleFunc("POST /api/claude/accounts/{name}/{action}", s.write(s.claudeAccount))
 	}
 	mux.HandleFunc("GET /api/detail/{provider}/{name}", s.detail)
@@ -181,8 +176,6 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	if s.claudeProbes != nil {
 		s.claudeProbes.start(ctx)
 		defer s.claudeProbes.stop()
-		s.savedResets.start(ctx)
-		defer s.savedResets.stop()
 		defer s.remindResets(ctx)()
 	}
 	s.probes.start(ctx)
@@ -220,7 +213,7 @@ func (s *Server) remindResets(ctx context.Context) (stop func()) {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
-			if err := s.opts.ClaudeStore.RemindResets(ctx, s.opts.ClaudeSavedResets, s.now()); err != nil && ctx.Err() == nil && s.opts.Log != nil {
+			if err := s.opts.ClaudeStore.RemindResets(s.now()); err != nil && ctx.Err() == nil && s.opts.Log != nil {
 				s.opts.Log("saved reset reminders: %v", err)
 			}
 			select {
@@ -315,6 +308,7 @@ type PoolView struct {
 	identities          map[string]string
 	claudeRenewals      map[string]claudepool.RenewalView
 	claudeRenewalsError string
+	savedResetsError    string
 	Claude              *claudepool.View `json:"claude,omitempty"`
 	agypool.Status
 	Events  []agypool.Event                 `json:"events"`
@@ -359,7 +353,8 @@ func (v *PoolView) forPage() any {
 		Identities          map[string]string                 `json:"identities"`
 		ClaudeRenewals      map[string]claudepool.RenewalView `json:"claude_renewals,omitempty"`
 		ClaudeRenewalsError string                            `json:"claude_renewals_error,omitempty"`
-	}{v, v.identities, v.claudeRenewals, v.claudeRenewalsError}
+		SavedResetsError    string                            `json:"saved_resets_error,omitempty"`
+	}{v, v.identities, v.claudeRenewals, v.claudeRenewalsError, v.savedResetsError}
 }
 
 func (s *Server) snapshot() (*PoolView, error) {
@@ -430,7 +425,10 @@ func (s *Server) snapshot() (*PoolView, error) {
 			// The gateway may have read the usage, so look on every pass. A
 			// busy store is no reason to hide the page: the next pass retries.
 			_ = store.ReleaseRefilled(cv, now)
-			store.AddSavedResets(&cv, now)
+			_ = store.MarkCleared(cv, now)
+			if err := store.AddSavedResets(&cv, now); err != nil {
+				view.savedResetsError = err.Error()
+			}
 			view.Claude = &cv
 			for _, a := range cv.Accounts {
 				view.identities["claude/"+a.Name] = store.PageIdentity(a.Name)
@@ -467,19 +465,6 @@ func (s *Server) refresh() error {
 	return err
 }
 
-// savedResetsDue asks for at most two accounts per poll, so opening the page
-// spreads the reads out instead of sending one per account at once.
-func savedResetsDue(v *claudepool.View, now time.Time) accountpool.Status {
-	status := accountpool.Status{Now: now, QuotaReadable: true}
-	for _, a := range v.Accounts {
-		if len(status.Accounts) < 2 && a.UsageRetryAt.IsZero() && a.CooldownUntil.IsZero() && a.SavedResetsDue(now) {
-			a.QuotaProbeDue = true
-			status.Accounts = append(status.Accounts, a.AccountStatus)
-		}
-	}
-	return status
-}
-
 func (s *Server) pool(w http.ResponseWriter, r *http.Request) {
 	v := s.cached.Load()
 	if v == nil {
@@ -503,7 +488,6 @@ func (s *Server) pool(w http.ResponseWriter, r *http.Request) {
 			status.Accounts = append(status.Accounts, a.AccountStatus)
 		}
 		s.claudeProbes.idle(status)
-		s.savedResets.idle(savedResetsDue(v.Claude, v.Now))
 	}
 	live := s.withLiveState(v)
 	if s.fromPage(r) {

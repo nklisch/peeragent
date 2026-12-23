@@ -1,7 +1,6 @@
 package poolpage
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -222,7 +221,7 @@ func TestClaudeRenewalsPagePrivacyAndErrors(t *testing.T) {
 	}
 }
 
-func TestClaudeSavedResetsAreReadWhileThePageIsOpen(t *testing.T) {
+func TestClaudeSavedResetsAreNotedOnThePage(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(dir, "jobs"))
@@ -234,34 +233,46 @@ func TestClaudeSavedResetsAreReadWhileThePageIsOpen(t *testing.T) {
 	now := time.Now().UTC()
 	if err := store.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
 		st.Accounts = map[string]accountpool.AccountState{"blue": {QuotaProbedAt: now}}
-		cfg.Accounts = []accountpool.Account{{Name: "blue", Enabled: true, Automatic: true}, {Name: "gray"}}
+		cfg.Accounts = []accountpool.Account{{Name: "blue", Enabled: true, Automatic: true}}
 		return nil, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	asked := make(chan string, 4)
-	srv, err := New(Options{Store: agypool.Store{Root: filepath.Join(dir, "agy")}, ClaudeStore: &store,
-		ClaudeSavedResets: func(_ context.Context, name string) (bool, error) {
-			asked <- name
-			return true, os.WriteFile(store.Path("saved-resets.json"), []byte(`{"blue":{"resets":[{"left":1,"label":"Full reset","expires_at":"`+
-				now.Add(time.Hour).Format(time.RFC3339)+`"}],"read_at":"`+now.Format(time.RFC3339)+`","next_at":"`+now.Add(time.Hour).Format(time.RFC3339)+`"}}`), 0600)
-		}}, 4319)
+	srv, err := New(Options{Store: agypool.Store{Root: filepath.Join(dir, "agy")}, ClaudeStore: &store}, 4319)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, _ := srv.testDo(t, "GET", "/api/pool", ""); code != 200 {
-		t.Fatal(code)
+	saved := func() *claudepool.View {
+		if err := srv.refresh(); err != nil {
+			t.Fatal(err)
+		}
+		_, body := srv.testDo(t, "GET", "/api/pool", "")
+		var pv PoolView
+		if err := json.Unmarshal([]byte(body), &pv); err != nil {
+			t.Fatal(err)
+		}
+		return pv.Claude
 	}
-	if name := <-asked; name != "blue" {
-		t.Fatal(name)
+	post := func(want int, action, body string) {
+		t.Helper()
+		if code, said := srv.testDo(t, "POST", "/api/claude/accounts/blue/"+action, body); code != want {
+			t.Fatal(action, code, said)
+		}
 	}
-	srv.savedResets.stop()
-	_, body := srv.testDo(t, "GET", "/api/pool", "")
-	var pv PoolView
-	if err := json.Unmarshal([]byte(body), &pv); err != nil {
-		t.Fatal(err)
+	post(400, "reset-note", `{"refills":"weekly","expires_at":"2020-01-01T00:00:00Z"}`)
+	post(200, "reset-note", `{"refills":"weekly","expires_at":"`+now.Add(time.Hour).Format(time.RFC3339)+`"}`)
+	v := saved()
+	if v.Saved.Total != 1 || len(v.Accounts[0].SavedResets.Resets) != 1 {
+		t.Fatalf("%+v", v.Saved)
 	}
-	if r := pv.Claude.Accounts[0].SavedResets; r == nil || len(r.Resets) != 1 || r.Resets[0].Left != 1 || pv.Claude.Accounts[1].SavedResets != nil || len(asked) != 0 {
-		t.Fatalf("%+v", r)
+	id := v.Accounts[0].SavedResets.Resets[0].ID
+	post(400, "reset-used", `{"id":"`+id+`"}`)
+	post(200, "reset-used", `{"id":"`+id+`","used":true}`)
+	if v = saved(); v.Saved.Total != 0 {
+		t.Fatalf("%+v", v.Saved)
+	}
+	post(200, "reset-used", `{"id":"`+id+`","used":false}`)
+	if v = saved(); v.Saved.Total != 1 {
+		t.Fatalf("%+v", v.Saved)
 	}
 }

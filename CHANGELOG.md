@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.41.0
+
+- **peeragent no longer asks Claude for saved resets.** Claude answers that request only for its own apps, and v0.39.0 to v0.40.0 sent it with Claude Code's client name. The request is gone from the page, `claude-pool status`, Refresh and every timer. Ordinary usage still comes from Claude Code itself, as before v0.39.0.
+- Saved resets are notes kept by hand instead: the last list read stays with its date, **Add one** copies one down from claude.ai, **Mark used** retires one with **Undo**, and a note goes away at its expiry. The total, the suggested order and **Use on claude.ai** work from the notes.
+- Desktop reminders come a day and three hours before an unused reset expires, and when an account with one reaches its weekly limit. The page lists what expires unused within a week.
+- When a week is refilled early, the page and a reminder ask whether a saved reset was used. They never decide it.
+
 ## v0.40.0
 
 - **Use on claude.ai** on each Claude account with a saved reset names the reset, what it refills, its expiry, the limits now and the account the browser must be signed in to, then opens claude.ai's usage page. Coming back reads that account's limits again and shows what changed. peeragent never spends one itself.
@@ -14,7 +21,7 @@
 
 ## v0.39.0
 
-- The accounts page and `peeragent claude-pool status` show each Claude account's saved limit resets: how many are left, what each refills and when it expires, with a total for the pool. Claude Code's `get_usage` never names them, so they are read separately about every 30 minutes while the page is open and on **Refresh**, and kept in `saved-resets.json` beside the Claude pool. An account whose read failed says so instead of showing none. peeragent never claims one.
+- The accounts page and `peeragent claude-pool status` show each Claude account's saved limit resets: how many are left, what each refills and when it expires, with a total for the pool. Claude Code's `get_usage` never names them, so they are read separately about every 30 minutes while the page is open and on **Refresh**, and kept in `saved-resets.json` beside the Claude pool. (Removed in v0.41.0: they are kept by hand.) An account whose read failed says so instead of showing none. peeragent never claims one.
 - Codex rows say when an account has no saved resets, and Antigravity cards say that its usage report does not name them.
 
 ## v0.38.0

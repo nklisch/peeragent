@@ -11,47 +11,39 @@ import (
 
 func TestSavedResetsCountASubscriptionOnceBestFirst(t *testing.T) {
 	now := time.Now().UTC()
-	row := func(name string, used float64, refill time.Duration, read time.Time, resets ...SavedReset) Account {
+	full := SavedReset{Kind: "weekly", Left: 1, Clears: []string{"seven_day", "seven_day_overage_included"}, ExpiresAt: now.Add(50 * time.Hour)}
+	fable := SavedReset{Kind: "fable", Left: 1, Clears: []string{"seven_day_overage_included"}, ExpiresAt: now.Add(1800 * time.Hour)}
+	v, all := View{}, map[string]SavedResets{}
+	row := func(name string, used float64, refill time.Duration, noted time.Time, resets ...SavedReset) {
 		q := &accountpool.QuotaView{Quota: accountpool.Quota{ReadAt: now, Windows: []accountpool.Window{
-			{Window: "weekly", Fraction: 1 - used/100, ResetAt: now.Add(refill)}, {Window: "fable", Fraction: .8, ResetAt: now.Add(refill)}}}}
-		a := Account{AccountStatus: accountpool.AccountStatus{Name: name, Enabled: true, Groups: []accountpool.AccountGroupStatus{{Quota: q}}}}
-		if !read.IsZero() {
-			a.SavedResets = &SavedResets{ReadAt: read, Resets: resets}
+			{Window: "weekly", Fraction: 1 - used/100, ResetAt: now.Add(refill)}, {Window: "fable", Fraction: .8, ResetAt: now.Add(refill)}}}, Stale: name == "stale"}
+		v.Accounts = append(v.Accounts, Account{AccountStatus: accountpool.AccountStatus{Name: name, Enabled: true, Groups: []accountpool.AccountGroupStatus{{Quota: q}}}})
+		if !noted.IsZero() {
+			all[name] = SavedResets{ReadAt: noted, Resets: resets}
 		}
-		return a
 	}
-	full := SavedReset{Left: 1, Clears: []string{"seven_day", "seven_day_overage_included"}, ExpiresAt: now.Add(50 * time.Hour)}
-	fable := SavedReset{Left: 1, Clears: []string{"seven_day_overage_included"}, ExpiresAt: now.Add(1800 * time.Hour)}
-	stale := row("stale", 100, 90*time.Hour, now, full)
-	stale.Groups[0].Quota.Stale = true
-	v := View{Accounts: []Account{
-		row("light", 68, 109*time.Hour, now, full, fable),
-		row("soon", 100, 28*time.Hour, now, full),
-		row("twin-old", 100, 82*time.Hour, now.Add(-time.Hour), full, full),
-		row("twin-new", 100, 82*time.Hour, now, full),
-		row("long", 100, 78*time.Hour, now, full),
-		stale,
-		row("unread", 100, 80*time.Hour, time.Time{}),
-		row("none", 100, 80*time.Hour, now),
-	}}
-	v.summarize(func(name string) string {
-		if name == "twin-old" || name == "twin-new" {
-			return "one subscription"
-		}
-		return ""
-	}, now)
+	row("light", 68, 109*time.Hour, now, full, fable)
+	row("soon", 100, 28*time.Hour, now, full)
+	row("twin", 100, 82*time.Hour, now.Add(-time.Hour), full, full)
+	row("twin-new", 100, 82*time.Hour, now, full)
+	row("long", 100, 78*time.Hour, now, full)
+	row("stale", 100, 90*time.Hour, now, full)
+	row("unchecked", 100, 80*time.Hour, time.Time{})
+	row("none", 100, 80*time.Hour, now)
+	groups := [][]string{{"light"}, {"soon"}, {"twin", "twin-new"}, {"long"}, {"stale"}, {"unchecked"}, {"none"}}
+	v.summarize(groups, all, now)
 	var order []string
 	for _, c := range v.Saved.Order {
 		order = append(order, c.Name+" "+c.Advice+" "+c.Window)
 	}
-	want := []string{"twin-new now weekly", "long now weekly", "soon now weekly", "light wait weekly", "light wait fable", "stale unknown "}
+	want := []string{"twin now weekly", "long now weekly", "soon now weekly", "light wait weekly", "light wait fable", "stale unknown "}
 	if !slices.Equal(order, want) {
 		t.Fatalf("%q", order)
 	}
-	if v.Saved.Total != 6 || v.Saved.Accounts != 5 || !slices.Equal(v.Saved.Unread, []string{"unread"}) {
+	if v.Saved.Total != 6 || v.Saved.Accounts != 5 || !slices.Equal(v.Saved.Unchecked, []string{"unchecked"}) {
 		t.Fatalf("%+v", v.Saved)
 	}
-	if !slices.Equal(v.Accounts[2].SameAs, []string{"twin-new"}) || !slices.Equal(v.Accounts[3].SameAs, []string{"twin-old"}) || v.Accounts[0].SameAs != nil {
+	if !slices.Equal(v.Accounts[2].SameAs, []string{"twin-new"}) || !slices.Equal(v.Accounts[3].SameAs, []string{"twin"}) || v.Accounts[0].SameAs != nil {
 		t.Fatal("rows of one subscription must name each other")
 	}
 	// Part of a week is worth taking when the reset is about to be lost.

@@ -45,8 +45,10 @@ type SavedSummary struct {
 	Total    int           `json:"total"`
 	Accounts int           `json:"accounts"`
 	Order    []ResetChoice `json:"order"`
-	// Unread names one row of each subscription with no answer to show.
-	Unread []string `json:"unread,omitempty"`
+	// Unchecked names one row of each subscription with no notes yet.
+	Unchecked []string `json:"unchecked,omitempty"`
+	// ReadAt dates the last list that came from Claude itself.
+	ReadAt time.Time `json:"read_at,omitzero"`
 }
 
 // resetWindow is the pool's name for a limit a grant clears.
@@ -67,6 +69,8 @@ func resetWindow(clears string) string {
 	}
 	return ""
 }
+
+func usedPercent(w accountpool.Window) int { return int(math.Round((1 - w.Fraction) * 100)) }
 
 // choice advises on one reset from the limit it refills: the shared week
 // when it covers it, otherwise the fullest one it names.
@@ -93,7 +97,7 @@ func (a Account) choice(i int, now time.Time) ResetChoice {
 		return c
 	}
 	c.Window, c.RefillsAt = best.Window, best.ResetAt
-	c.Used = int(math.Round((1 - best.Fraction) * 100))
+	c.Used = usedPercent(*best)
 	lastCall := !r.ExpiresAt.IsZero() && r.ExpiresAt.Sub(now) < resetLastCall
 	if !r.Paused && (c.Used >= resetWorth || lastCall && c.Used >= resetLastCallWorth) {
 		c.Advice = ResetNow
@@ -103,51 +107,52 @@ func (a Account) choice(i int, now time.Time) ResetChoice {
 	return c
 }
 
-// summarize marks rows that share a subscription and orders its resets once.
-// subscription maps a row to a private identity that never leaves the store.
-func (v *View) summarize(subscription func(string) string, now time.Time) {
-	shared := map[string][]int{}
-	var keys []string
-	for i, a := range v.Accounts {
-		key := subscription(a.Name)
-		if key == "" {
-			key = "row " + a.Name
-		}
-		if shared[key] == nil {
-			keys = append(keys, key)
-		}
-		shared[key] = append(shared[key], i)
+// summarize gives every row of a subscription its notes, names the rows that
+// share one, and orders the resets once.
+func (v *View) summarize(groups [][]string, all map[string]SavedResets, now time.Time) {
+	row := map[string]*Account{}
+	for i := range v.Accounts {
+		row[v.Accounts[i].Name] = &v.Accounts[i]
 	}
 	s := SavedSummary{Order: []ResetChoice{}}
-	for _, key := range keys {
-		rows := shared[key]
-		best := rows[0]
-		for _, i := range rows {
-			for _, j := range rows {
-				if i != j {
-					v.Accounts[i].SameAs = append(v.Accounts[i].SameAs, v.Accounts[j].Name)
+	for _, group := range groups {
+		notes, noted := newest(all, group)
+		notes = notes.live(now)
+		// A row with a current reading speaks for the group.
+		best := row[group[0]]
+		enabled := false
+		for _, name := range group {
+			a := row[name]
+			for _, other := range group {
+				if other != name {
+					a.SameAs = append(a.SameAs, other)
 				}
 			}
-			// The newest answer speaks for the subscription.
-			a, b := v.Accounts[i].SavedResets, v.Accounts[best].SavedResets
-			if a != nil && (b == nil || a.ReadAt.After(b.ReadAt)) {
-				best = i
+			if noted {
+				a.SavedResets = &notes
+			}
+			enabled = enabled || a.Enabled
+			if q, b := a.Groups[0].Quota, best.Groups[0].Quota; q != nil && (b == nil || b.Stale && !q.Stale) {
+				best = a
 			}
 		}
-		a := v.Accounts[best]
-		if a.SavedResets == nil || a.SavedResets.ReadAt.IsZero() {
-			if slices.ContainsFunc(rows, func(i int) bool { return v.Accounts[i].Enabled }) {
-				s.Unread = append(s.Unread, a.Name)
+		if !noted {
+			if enabled {
+				s.Unchecked = append(s.Unchecked, best.Name)
 			}
 			continue
 		}
-		if len(a.SavedResets.Resets) == 0 {
-			continue
+		if s.ReadAt.IsZero() || notes.ReadAt.After(s.ReadAt) {
+			s.ReadAt = notes.ReadAt
 		}
-		s.Accounts++
-		for i, r := range a.SavedResets.Resets {
-			s.Total += r.Left
-			s.Order = append(s.Order, a.choice(i, now))
+		if notes.left() > 0 {
+			s.Accounts++
+		}
+		for i, r := range notes.Resets {
+			if r.Left > 0 {
+				s.Total += r.Left
+				s.Order = append(s.Order, best.choice(i, now))
+			}
 		}
 	}
 	rank := map[string]int{ResetNow: 0, ResetWait: 1, ResetUnknown: 2}
@@ -206,6 +211,32 @@ func (s Store) ReleaseRefilled(v View, now time.Time) error {
 				g.HeldUntil, g.Stop = time.Time{}, ""
 				state.Groups[key] = g
 				st.Accounts[a.Name] = state
+			}
+		}
+		return nil, nil
+	})
+}
+
+// MarkCleared records logins Claude Code has already given up on. A gateway
+// on an older build can win every usage read without noticing one.
+func (s Store) MarkCleared(v View, now time.Time) error {
+	var names []string
+	for _, a := range v.Accounts {
+		if a.Enabled && a.SignIn == "signed_in" && clearedLogin(s.ManagedAccountDir(a.Name)) {
+			names = append(names, a.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return s.Update(now, func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		*st = st.Clone()
+		for _, name := range names {
+			// Look again under the lock: a sign-in may just have finished.
+			a := st.Account(name)
+			if cfg.Has(name) && !a.SignInBlocked() && a.Probing(now).IsZero() && clearedLogin(s.ManagedAccountDir(name)) {
+				a.NeedsSignIn = now
+				st.Accounts[name] = a
 			}
 		}
 		return nil, nil
