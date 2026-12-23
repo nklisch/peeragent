@@ -185,6 +185,7 @@ func (s Store) AddSavedResets(v *View, now time.Time) {
 			v.Accounts[i].SavedResets = &r
 		}
 	}
+	v.summarize(func(name string) string { return identity(s.ManagedAccountDir(name)) }, now)
 }
 
 // SavedResetsDue says an account's saved resets are worth asking for again.

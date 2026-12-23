@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.40.0
+
+- **Use on claude.ai** on each Claude account with a saved reset names the reset, what it refills, its expiry, the limits now and the account the browser must be signed in to, then opens claude.ai's usage page. Coming back reads that account's limits again and shows what changed. peeragent never spends one itself.
+- A **Saved resets** list suggests an order that wastes least, best first, with the reason for each.
+- Rows signed in to the same Claude account say so, and their saved resets count once in the total.
+- An account held until its weekly refill goes back to work when a reading finds the week refilled early. It stayed blocked until the usual refill date.
+
 ## v0.39.1
 
 - The saved-reset hint on a Claude card links to claude.ai's Settings > Usage, where a saved reset is spent. It named Claude Code's `/limit-reset`, which is a different session reset that uses the weekly limit.

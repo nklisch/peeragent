@@ -19,7 +19,9 @@ type Account struct {
 	Subagents bool                 `json:"subagents,omitempty"`
 	// SavedResets is filled by AddSavedResets; nil means never asked.
 	SavedResets *SavedResets `json:"saved_resets,omitempty"`
-	source      string
+	// SameAs names the other rows signed in to this subscription.
+	SameAs []string `json:"same_as,omitempty"`
+	source string
 }
 
 type View struct {
@@ -29,6 +31,8 @@ type View struct {
 	Accounts  []Account                `json:"accounts"`
 	Routes    map[string]string        `json:"routes"`
 	Served    map[string]string        `json:"served,omitempty"`
+	// Saved is filled by AddSavedResets.
+	Saved *SavedSummary `json:"saved,omitempty"`
 }
 
 // blockedUntil returns the last applicable deadline on this account.

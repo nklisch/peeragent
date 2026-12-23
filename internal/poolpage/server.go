@@ -403,6 +403,9 @@ func (s *Server) snapshot() (*PoolView, error) {
 	}
 	if store := s.opts.ClaudeStore; store != nil {
 		if cv, e := store.Snapshot(now); e == nil {
+			// The gateway may have read the usage, so look on every pass. A
+			// busy store is no reason to hide the page: the next pass retries.
+			_ = store.ReleaseRefilled(cv, now)
 			store.AddSavedResets(&cv, now)
 			view.Claude = &cv
 			for _, a := range cv.Accounts {

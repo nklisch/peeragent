@@ -452,10 +452,16 @@ Each Claude row also shows the saved limit resets the account holds and when
 they expire, read about every 30 minutes while the page is open and on
 **Refresh**. `get_usage` leaves them out, so peeragent asks Claude's usage
 report for them with the account's own sign-in and Claude Code's client
-string. Nothing in peeragent claims one: use it on claude.ai under
-Settings > Usage, signed in as that account. Claude Code cannot spend one, and
-its `/limit-reset`, where offered, is a different session reset that uses the
-weekly limit.
+string. Rows signed in to one Claude account name each other and their resets
+count once. The **Saved resets** list puts first the reset that gives back the
+most: a used-up limit whose own refill is furthest away.
+
+peeragent never spends a reset. **Use on claude.ai** names the reset, the limits
+now and the account the browser must be signed in to, opens claude.ai's usage
+page, and reads that account's limits again when you come back. A week found
+refilled lifts the hold that waited for it, so the account takes work again.
+Claude Code cannot spend one, and its `/limit-reset`, where offered, is a
+different session reset that uses the weekly limit.
 Codex rows show saved resets from Codex's own usage reply. Antigravity's
 `/usage` does not report any.
 
