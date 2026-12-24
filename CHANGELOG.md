@@ -1,9 +1,13 @@
 # Changelog
 
-## v0.42.4
+## v0.42.5
 
 - `peeragent wait` tries a suspended turn's resume again when it failed before any work began, for Codex and Antigravity: up to three times, after 30 seconds, one minute and two minutes. The chain used to end as failed.
 - Results carry `metadata.before_work` when a run failed before the agent did anything, and a failed resume's summary says that nothing is lost and which command resumes which job.
+
+## v0.42.4
+
+- Claude gateway: at most 80 concurrent requests per subscription across sessions. This release's binaries report version 0.42.3.
 
 ## v0.42.3
 
