@@ -40,8 +40,12 @@ type JobRevision struct {
 // ReadJobRevision reads a job folder's revision and owner without locking.
 // A missing guard is an empty revision (a job no compatible writer touched).
 func ReadJobRevision(dir string) (JobRevision, error) {
+	return readRevision(filepath.Join(dir, "lock"))
+}
+
+func readRevision(lockPath string) (JobRevision, error) {
 	var rev JobRevision
-	f, err := openFile(filepath.Join(dir, "lock.guard"))
+	f, err := openFile(lockPath + ".guard")
 	if err == nil {
 		var buf [revisionLen]byte
 		n, readErr := f.ReadAt(buf[:], 1)
@@ -53,7 +57,7 @@ func ReadJobRevision(dir string) (JobRevision, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return rev, err
 	}
-	owner, err := ReadFile(filepath.Join(dir, "lock"))
+	owner, err := ReadFile(lockPath)
 	if err == nil {
 		rev.Owner = string(owner)
 		if rev.Owner == "" {

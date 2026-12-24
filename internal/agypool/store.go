@@ -2,6 +2,7 @@ package agypool
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,9 +22,15 @@ import (
 const RootEnv = "PEERAGENT_AGY_POOL_DIR"
 
 // Store keeps the Antigravity pool's files under Root.
-type Store struct{ Root string }
+type Store struct {
+	Root string
+	// Wait is how long this store's callers wait for a busy pool.
+	Wait accountpool.LockWait
+}
 
-func (s Store) base() accountpool.Store { return accountpool.Store{Root: s.Root, Spec: Spec} }
+func (s Store) base() accountpool.Store {
+	return accountpool.Store{Root: s.Root, Spec: Spec, Wait: s.Wait}
+}
 
 // DefaultRoot is <user config dir>/peeragent/agy-pool, or RootEnv.
 func DefaultRoot() (string, error) { return accountpool.DefaultRoot(Spec) }
@@ -34,10 +41,17 @@ func Open() (Store, error) {
 	return Store{Root: root}, err
 }
 
+// ForLaunch is the store as a job launching under ctx uses it: it waits out a
+// busy pool instead of failing the job.
+func (s Store) ForLaunch(ctx context.Context) Store {
+	s.Wait = accountpool.LaunchWait(ctx)
+	return s
+}
+
 // AccountDir is the account's folder, passed to agy as --gemini-dir.
 func (s Store) AccountDir(name string) string { return s.base().ManagedAccountDir(name) }
 
-// Load reads the pool under pool.lock.
+// Load reads one consistent view of the pool.
 func (s Store) Load() (Config, State, error) { return s.base().Load() }
 
 // LoadReadOnly reads pool files without taking pool.lock.

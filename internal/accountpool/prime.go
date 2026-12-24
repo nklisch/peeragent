@@ -208,17 +208,21 @@ func (s Store) PrimeNext(
 	now = clock().UTC()
 	limits := s.Spec.limits()
 	pLimits := s.Spec.pLimits()
+	scan := s.Spec.scanRunning()
+	if scan.Err != nil {
+		return "", false, scan.Err
+	}
 	err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		if !PrimeDue(s.Spec, *cfg, *st, name, group, now) {
 			return nil, nil
 		}
-		scan := time.Now()
-		running, err := s.Spec.runningJobs()
-		if err != nil {
-			return nil, err
-		}
-		if time.Since(scan) > limits.Scan || hasRunningUnstartedGroupJob(s.Spec, *cfg, *st, running, name, group, now) {
+		if scan.Took > limits.Scan || hasRunningUnstartedGroupJob(s.Spec, *cfg, *st, scan.Running, name, group, now) {
 			return nil, nil
+		}
+		for _, a := range cfg.Accounts {
+			if scan.Missed(*st, a.Name) {
+				return nil, nil
+			}
 		}
 		*st = st.Clone()
 		acc := st.Account(name)

@@ -2,6 +2,7 @@ package accountpool
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -33,6 +34,30 @@ type QuotaHistoryEntry struct {
 type Store struct {
 	Root string
 	Spec *Spec
+	Wait LockWait
+}
+
+// LockWait is how long a caller waits for a busy pool. The zero value is the
+// usual few seconds, which suits a status or a command someone is watching.
+type LockWait struct {
+	ctx context.Context
+	max time.Duration
+}
+
+// launchLockWait is generous because a launch has nothing else to do: failing
+// it hands the whole job back to its caller.
+const launchLockWait = 2 * time.Minute
+
+// LaunchWait is the wait of a job choosing its account or recording how its
+// run ended. It ends early when ctx does.
+func LaunchWait(ctx context.Context) LockWait { return LockWait{ctx: ctx, max: launchLockWait} }
+
+// Lock runs fn holding the lock file at path.
+func (w LockWait) Lock(path string, fn func() error) error {
+	if w.ctx == nil {
+		return jobs.WithFileLock(path, fn)
+	}
+	return jobs.WithFileLockPatient(w.ctx, path, w.max, fn)
 }
 
 // DefaultRoot returns <user config dir>/peeragent/<subdir>, or spec.RootEnv.
@@ -72,13 +97,35 @@ func (s Store) AccountDirFor(cfg Config, name string) string {
 	return s.ManagedAccountDir(name)
 }
 
-// Load reads the pool under pool.lock. A missing pool is an empty one.
+// Load reads one consistent view of the pool. A missing pool is an empty one.
+// It takes pool.lock only when a writer is at work or the pool needs migrating.
 func (s Store) Load() (Config, State, error) {
 	if _, err := os.Stat(s.Root); errors.Is(err, fs.ErrNotExist) {
 		return Config{}, State{}, nil
 	}
 	var cfg Config
 	var st State
+	read := func() (err error) {
+		db, err := s.openDB(true)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		var version int
+		if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+			return err
+		}
+		if version != 1 {
+			return errors.New("the pool database needs migrating")
+		}
+		cfg, st, err = s.load(db)
+		return err
+	}
+	for range 3 {
+		if jobs.ReadWithoutLock(s.Path("pool.lock"), read) {
+			return cfg, st, nil
+		}
+	}
 	err := s.readRecords(func(db *sql.DB) error {
 		var err error
 		cfg, st, err = s.load(db)
@@ -352,7 +399,8 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 	if err := os.MkdirAll(s.Root, 0o700); err != nil {
 		return err
 	}
-	return jobs.WithFileLock(s.Path("pool.lock"), func() error {
+	var notify func()
+	err := s.Wait.Lock(s.Path("pool.lock"), func() error {
 		db, err := s.openDB(false)
 		if err != nil {
 			return err
@@ -363,7 +411,7 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 			return err
 		}
 		before, _ := json.Marshal(cfg)
-		beforeState, _ := json.Marshal(st)
+		beforeState, _ := json.Marshal(jobState(st))
 		beforeQuota, _ := json.Marshal(quotaOf(st))
 		beforePrime, _ := json.Marshal(primeOf(st))
 		beforeReads := quotaReadStamps(st)
@@ -395,7 +443,7 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 		if err = save(db, now, quota, history, events); err != nil {
 			return err
 		}
-		if after, _ := json.Marshal(st); !bytes.Equal(beforeState, after) {
+		if after, _ := json.Marshal(jobState(st)); !bytes.Equal(beforeState, after) {
 			if err := writeJSON(s.Path("state.json"), jobState(st)); err != nil {
 				return err
 			}
@@ -405,9 +453,14 @@ func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, e
 				return err
 			}
 		}
-		Notify(s.Spec, cfg, prior, events)
+		notify = func() { Notify(s.Spec, cfg, prior, events) }
 		return nil
 	})
+	// A notification starts a process: never while others wait on the pool.
+	if notify != nil {
+		notify()
+	}
+	return err
 }
 
 func writeJSON(path string, value any) error {
@@ -633,17 +686,20 @@ func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 // was left untouched.
 func (s Store) Remove(name string) (externalHome bool, err error) {
 	now := s.now()
+	scan := s.Spec.scanRunning()
 	err = s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		acc, ok := cfg.Find(name)
 		if !ok {
 			return nil, fmt.Errorf("the account pool has no account named %s", name)
 		}
 		externalHome = acc.Home != ""
-		running, err := s.Spec.runningJobs()
-		if err != nil {
-			return nil, err
+		if scan.Err != nil {
+			return nil, scan.Err
 		}
-		if jobs := running[name]; len(jobs) > 0 {
+		if scan.Missed(*st, name) {
+			return nil, fmt.Errorf("a job just started on %s; wait for it or cancel it first", name)
+		}
+		if jobs := scan.Running[name]; len(jobs) > 0 {
 			var ids []string
 			for _, job := range jobs {
 				ids = append(ids, job.JobID)

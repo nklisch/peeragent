@@ -535,17 +535,19 @@ func (s Store) ProbeQuotaFor(ctx context.Context, name string, groups []string) 
 	now := s.now()
 	var res accountpool.Reservation
 	var accountDir string
+	if _, st, err := s.Load(); err != nil || !accountpool.ProbeDue(Spec, st, name, groups, now) {
+		return false, err
+	}
+	scan := accountpool.ScanRunning(runningJobs)
+	if scan.Err != nil {
+		return false, scan.Err
+	}
 	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		account, ok := cfg.Find(name)
 		if !ok || !account.Enabled || !accountpool.ProbeDue(Spec, *st, name, groups, now) {
 			return nil, nil
 		}
-		scan := time.Now()
-		running, err := runningJobs()
-		if err != nil {
-			return nil, err
-		}
-		if time.Since(scan) > quotaLimits.Scan || len(running[name]) > 0 {
+		if scan.Took > quotaLimits.Scan || len(scan.Running[name]) > 0 || scan.Missed(*st, name) {
 			return nil, nil
 		}
 		var claimed bool

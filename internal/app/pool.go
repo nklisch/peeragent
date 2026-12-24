@@ -26,6 +26,7 @@ func execGemini(ctx context.Context, delegation input.Delegation, opts gemini.Op
 	if err != nil {
 		return executil.Result{ExitCode: 1, FailureMessage: err.Error()}, err
 	}
+	store = store.ForLaunch(ctx)
 	configured, err := store.Configured()
 	if err != nil {
 		return executil.Result{ExitCode: 1, FailureMessage: err.Error()}, err
@@ -52,6 +53,7 @@ func execCodex(ctx context.Context, delegation input.Delegation, opts codex.Opti
 	if err != nil {
 		return executil.Result{ExitCode: 1, FailureMessage: err.Error()}, err
 	}
+	store = store.ForLaunch(ctx)
 	if _, err := store.EnsureAdopted(); err != nil {
 		return executil.Result{ExitCode: 1, FailureMessage: err.Error()}, err
 	}
@@ -129,7 +131,7 @@ func jobAccountRecorder(ctx context.Context, cwd string) func(string) error {
 	}
 	store := jobs.NewStore(cwd)
 	return func(account string) error {
-		err := store.WithJobLock(id, func() error {
+		err := store.WithJobLockBlocking(id, func() error {
 			job, err := store.Load(id)
 			if err != nil || jobs.IsTerminalStatus(job.Status) || job.Account == account {
 				return err
@@ -179,6 +181,7 @@ func checkAccount(targetAgent, name string) error {
 		if err != nil {
 			return err
 		}
+		store = store.ForLaunch(context.Background())
 		_, _ = store.EnsureAdopted()
 		cfg, _, err := store.Load()
 		if err != nil {
@@ -196,7 +199,7 @@ func checkAccount(targetAgent, name string) error {
 	if err != nil {
 		return err
 	}
-	cfg, _, err := store.Load()
+	cfg, _, err := store.ForLaunch(context.Background()).Load()
 	if err != nil {
 		return err
 	}

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nklisch/peeragent/internal/jobs"
 	_ "modernc.org/sqlite"
 )
 
@@ -56,7 +55,7 @@ func (s Store) openDB(readOnly bool) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec("PRAGMA busy_timeout=5000"); err == nil && !readOnly {
+	if _, err = db.Exec("PRAGMA busy_timeout=30000"); err == nil && !readOnly {
 		err = s.migrate(db)
 	}
 	if err != nil {
@@ -247,7 +246,7 @@ func (s Store) readRecords(fn func(*sql.DB) error) error {
 	if _, err := os.Stat(s.Root); os.IsNotExist(err) {
 		return nil
 	}
-	return jobs.WithFileLock(s.Path("pool.lock"), func() error {
+	return s.Wait.Lock(s.Path("pool.lock"), func() error {
 		db, err := s.openDB(false)
 		if err != nil {
 			return err

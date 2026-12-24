@@ -9,13 +9,12 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
-	"github.com/nklisch/peeragent/internal/jobs"
 )
 
 // Serialize consent changes and redemptions across workers and the page.
 // Never hold pool.lock over a Codex request.
 func (s Store) withResets(fn func() error) error {
-	return jobs.WithFileLock(s.base().Path("resets.lock"), fn)
+	return s.Wait.Lock(s.base().Path("resets.lock"), fn)
 }
 
 func (s Store) PlanReset(name, id string, planned bool) error {

@@ -28,7 +28,7 @@ var (
 // lifetime of the process.
 func selfLockOwnerBytes() []byte {
 	selfLockOwnerOnce.Do(func() {
-		owner, _ := json.Marshal(IdentifyProcess(os.Getpid()))
+		owner, _ := json.Marshal(lockOwner{IdentifyProcess(os.Getpid()), describeProcess(os.Args)})
 		selfLockOwnerLine = append(owner, '\n')
 	})
 	return selfLockOwnerLine

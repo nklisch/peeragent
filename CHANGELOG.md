@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.42.2
+
+- A launch no longer fails with "acquire job lock … pool.lock: timed out after 5s" on a busy machine. A new or resumed Codex or Antigravity job waits up to two minutes for its account pool, both to choose an account and to record how the run ended. Other commands still wait five seconds.
+- The pool's lock is held for less: status reads and the choice's first look no longer take it, the job index is read and the job's own record written before it, unchanged routing state is not rewritten, and desktop notifications start after it.
+- A lock that stays busy says which process held it, what that process was doing and for how long.
+- Claude gateway and accounts page: split mode spreads new sessions over a chosen number of the highest-priority accounts, with a manual **Force rebalance**. Each Claude session can have 40 requests active at once across its subagents, and the page shows gateway load. Signed-out accounts come last, canceled subscriptions can be hidden, and sign-in uses each account's own browser window.
+- The Claude gateway groups concurrent pool reads and writes, and no longer re-encodes prompts.
+
 ## v0.42.1
 
 - Opening an account's browser window no longer writes its name and email to the systemd log on Linux.

@@ -251,6 +251,7 @@ func (r RefreshResult) Message() string {
 
 func (s Store) reserveAccount(now time.Time, name string, lease time.Duration, jobMsg string, check func(account AccountState) error) (accountpool.Reservation, error) {
 	var res accountpool.Reservation
+	scan := accountpool.ScanRunning(runningJobs)
 	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		if !cfg.Has(name) {
 			return nil, fmt.Errorf("the account pool has no account named %s; add it with `peeragent %s add`", name, Spec.CommandName)
@@ -264,15 +265,13 @@ func (s Store) reserveAccount(now time.Time, name string, lease time.Duration, j
 		if !account.Probing(now).IsZero() {
 			return nil, fmt.Errorf("a usage read is already running for %s", name)
 		}
-		scan := time.Now()
-		running, err := runningJobs()
-		if err != nil {
-			return nil, err
+		if scan.Err != nil {
+			return nil, scan.Err
 		}
-		if len(running[name]) > 0 {
+		if len(scan.Running[name]) > 0 || scan.Missed(*st, name) {
 			return nil, errors.New(jobMsg)
 		}
-		if time.Since(scan) > quotaLimits.scan {
+		if scan.Took > quotaLimits.scan {
 			return nil, fmt.Errorf("could not check running jobs for %s in time; try again", name)
 		}
 		*st, res = accountpool.ReserveProbe(*st, name, s.now().Add(lease))
@@ -335,8 +334,8 @@ func (s Store) Refresh(ctx context.Context, name string) (RefreshResult, error) 
 }
 
 // probeQuota probes when one of groups lacks a reading that counts. The
-// claim is one decision under pool.lock with the job index read in the same
-// step, and it marks the account as probing: a job choosing it waits for the
+// claim is one decision under pool.lock on a job index read just before it (a
+// job that took the account since then stops it), and it marks the account as probing: a job choosing it waits for the
 // probe to end (JobPort.Next), so a probe's agy and a job's never run at once
 // on one account.
 func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bool, error) {
@@ -344,21 +343,23 @@ func (s Store) probeQuota(ctx context.Context, name string, groups []string) (bo
 		return false, nil
 	}
 	now := s.now()
+	if _, st, err := s.Load(); err != nil || !probeDue(st, name, groups, now) {
+		return false, err
+	}
+	scan := accountpool.ScanRunning(runningJobs)
+	if scan.Err != nil {
+		return false, scan.Err
+	}
 	var res accountpool.Reservation
 	err := s.Update(now, func(cfg *Config, st *State) ([]Event, error) {
 		account, ok := cfg.Find(name)
 		if !ok || !account.Enabled || !probeDue(*st, name, groups, now) {
 			return nil, nil
 		}
-		scan := time.Now()
-		running, err := runningJobs()
-		if err != nil {
-			return nil, err
-		}
-		if time.Since(scan) > quotaLimits.scan || len(running[name]) > 0 {
+		if scan.Took > quotaLimits.scan || len(scan.Running[name]) > 0 || scan.Missed(*st, name) {
 			return nil, nil
 		}
-		// The reservation starts now, after the lock wait and the index read.
+		// The reservation starts now, after the index read and the lock wait.
 		var claimed bool
 		*st, res, claimed = claimProbe(*st, name, groups, s.now())
 		if !claimed {

@@ -414,10 +414,17 @@ still take their own account if it has room; pool refusals count slots in
 `usage_resets_at`. `agy-pool plan` reads the store strictly read-only without
 opening `pool.lock`. `pool.json` is the
 commit point of every update: `state.json` is written first, so an account the
-config names has its state, and readers take the lock for one consistent view.
+config names has its state. Readers compare the lock's revision before and after
+reading, and take the lock only when a writer was at work. Nothing slow runs under
+the lock: the job index is read before it, the job's record is written before it,
+and desktop notifications start after it. A job choosing its account or recording
+its outcome waits up to two minutes for a busy pool; every other caller waits the
+usual five seconds.
 Stops of parallel jobs merge by keeping the later live deadline. Nothing runs between
-jobs: the worker asks the pool for an account before each attempt, under the
-lock, and names it in the job record and index entry in the same step; running
+jobs: the worker asks the pool for an account before each attempt, names it in
+the job record and index entry, then takes it under the lock; a different choice
+under the lock is named and made again. A job index read before the lock therefore
+misses only a job that took the account since, which its last-used time shows. Running
 jobs per account are read back from the job index, so there is no lease table.
 A session's account is the one agy opened it on, recorded with the session in
 the job record, the index and the result, apart from the account an attempt
@@ -452,7 +459,7 @@ idle account is read,
 when the page is open or a choice turns on it, by a short-lived agy started in
 its folder the way a job starts one, which opens a session, sends `/usage` on
 it once and is stopped with its process group, at most once every ten
-minutes. Its claim is one decision under `pool.lock` with the job index, and
+minutes. Its claim is one decision under `pool.lock` on a job index read just before, and
 reserves the account from the moment it is made; the probe and its agy's stop
 end inside the reservation by construction. A job whose choice falls there
 waits for it, then probes again before choosing. A group remembers its newest
@@ -489,7 +496,7 @@ started and capture the pre-prime reading, and launches one tiny pinned
 `peeragent` job (`--async --account NAME --model neon|opus --effort low
 --no-preamble`, then `--wait JOB`, cancelling the detached worker via
 `--cancel JOB` on timeout or shutdown) at each slot — at most once a week per
-account and group, checking the job index under `pool.lock` so it does not
+account and group, checking the job index just before `pool.lock` so it does not
 overlap an existing job on an unstarted account in that group, backing off
 across 1 minute, 10 minutes and 1 hour before giving up until the next slot,
 and logging loop errors to serve's journal.

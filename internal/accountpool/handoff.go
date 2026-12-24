@@ -2,6 +2,7 @@ package accountpool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -85,9 +86,10 @@ type JobPort struct {
 	// BeforeChoice checks usage after idle probes, outside pool.lock.
 	BeforeChoice func(context.Context, Ask) (Ask, error)
 	Store        Store
-	OnChoose     func(account string) error
-	Probe        func(ctx context.Context, account string, groups []string) (bool, error)
-	Now          func() time.Time
+	// OnChoose names the account in the job's record before the job takes it.
+	OnChoose func(account string) error
+	Probe    func(ctx context.Context, account string, groups []string) (bool, error)
+	Now      func() time.Time
 }
 
 const probeWaitStep = 200 * time.Millisecond
@@ -118,7 +120,7 @@ func (p JobPort) Next(ctx context.Context, ask Ask) (AccountTarget, *Refusal, er
 			}
 			p.BeforeChoice = nil
 		}
-		account, refusal, probing, err := p.next(ask)
+		account, refusal, probing, err := p.next(ctx, ask)
 		if err != nil || probing.IsZero() {
 			return account, refusal, err
 		}
@@ -132,7 +134,53 @@ func (p JobPort) Next(ctx context.Context, ask Ask) (AccountTarget, *Refusal, er
 	}
 }
 
-func (p JobPort) next(ask Ask) (AccountTarget, *Refusal, time.Time, error) {
+// errUnnamed aborts a choice whose account the job's record does not name yet.
+var errUnnamed = errors.New("account not named in the job's record")
+
+// next takes the account. The job's record and index entry name it first,
+// outside pool.lock, since those are writes in the job's own folder behind
+// the job's own lock. A choice that differs under the lock is named and made
+// again.
+func (p JobPort) next(ctx context.Context, ask Ask) (AccountTarget, *Refusal, time.Time, error) {
+	if p.OnChoose == nil {
+		return p.take(ask, nil)
+	}
+	name := func(account string) error {
+		if err := p.OnChoose(account); err != nil {
+			return fmt.Errorf("name the job's account: %w", err)
+		}
+		return nil
+	}
+	cfg, st, err := p.Store.Load()
+	if err != nil {
+		return AccountTarget{}, nil, time.Time{}, err
+	}
+	now := p.now()
+	likely := Choose(p.Store.Spec, cfg, st, Request{Model: ask.Model, Tried: ask.Tried, Prefer: ask.Prefer, Only: ask.Only}, now)
+	var named string
+	if likely.Refusal == nil && st.Account(likely.Account).Probing(now).IsZero() {
+		if err := name(likely.Account); err != nil {
+			return AccountTarget{}, nil, time.Time{}, err
+		}
+		named = likely.Account
+	}
+	for {
+		account, refusal, probing, err := p.take(ask, &named)
+		if !errors.Is(err, errUnnamed) {
+			return account, refusal, probing, err
+		}
+		if err := ctx.Err(); err != nil {
+			return AccountTarget{}, nil, time.Time{}, err
+		}
+		if err := name(named); err != nil {
+			return AccountTarget{}, nil, time.Time{}, err
+		}
+	}
+}
+
+// take chooses and takes the account under pool.lock. With named set, it
+// takes only that account; any other choice goes into named with errUnnamed.
+func (p JobPort) take(ask Ask, named *string) (AccountTarget, *Refusal, time.Time, error) {
 	var decision Decision
 	var probing time.Time
 	var accountDir string
@@ -142,6 +190,10 @@ func (p JobPort) next(ask Ask) (AccountTarget, *Refusal, time.Time, error) {
 		if decision.Refusal == nil {
 			if probing = st.Account(decision.Account).Probing(now); !probing.IsZero() {
 				return nil, nil
+			}
+			if named != nil && *named != decision.Account {
+				*named = decision.Account
+				return nil, errUnnamed
 			}
 			accountDir = p.Store.AccountDirFor(*cfg, decision.Account)
 		}
@@ -156,11 +208,6 @@ func (p JobPort) next(ask Ask) (AccountTarget, *Refusal, time.Time, error) {
 		*st, events = Take(p.Store.Spec, *st, ask.Model, decision, ask.Job, now)
 		if len(ask.Tried) > 0 {
 			events = append(events, Event{At: now, Kind: EventHandedOff, Account: decision.Account, From: ask.Tried[len(ask.Tried)-1], Group: group, Model: ask.Model, Job: ask.Job})
-		}
-		if p.OnChoose != nil {
-			if err := p.OnChoose(decision.Account); err != nil {
-				return nil, fmt.Errorf("name the job's account: %w", err)
-			}
 		}
 		return events, nil
 	})

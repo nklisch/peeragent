@@ -205,6 +205,32 @@ func (s *Spec) primeModel(group string) string {
 	return ""
 }
 
+// JobScan is one read of the job index. The index can be slow to read on a
+// busy machine, so it is read before taking pool.lock and checked under it.
+type JobScan struct {
+	Running map[string][]RunningJob
+	Err     error
+	Took    time.Duration
+	started time.Time
+}
+
+// ScanRunning reads the running jobs through read.
+func ScanRunning(read func() (map[string][]RunningJob, error)) JobScan {
+	scan := JobScan{started: time.Now()}
+	scan.Running, scan.Err = read()
+	scan.Took = time.Since(scan.started)
+	return scan
+}
+
+// Missed says a job took account name since the scan began. A job names its
+// account in the index before it takes it (JobPort.next), so a scan sees
+// every job that took the account earlier.
+func (j JobScan) Missed(st State, name string) bool {
+	return !st.Account(name).LastUsedAt.Before(j.started)
+}
+
+func (s *Spec) scanRunning() JobScan { return ScanRunning(s.runningJobs) }
+
 func (s *Spec) runningJobs() (map[string][]RunningJob, error) {
 	if s != nil && s.RunningJobs != nil {
 		return s.RunningJobs()

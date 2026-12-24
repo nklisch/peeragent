@@ -164,9 +164,15 @@ var Spec = &accountpool.Spec{
 }
 
 // Store keeps the Codex account pool's files under Root.
-type Store struct{ Root string }
+type Store struct {
+	Root string
+	// Wait is how long this store's callers wait for a busy pool.
+	Wait accountpool.LockWait
+}
 
-func (s Store) base() accountpool.Store { return accountpool.Store{Root: s.Root, Spec: Spec} }
+func (s Store) base() accountpool.Store {
+	return accountpool.Store{Root: s.Root, Spec: Spec, Wait: s.Wait}
+}
 
 // DefaultRoot is <user config dir>/peeragent/codex-pool, or RootEnv.
 func DefaultRoot() (string, error) { return accountpool.DefaultRoot(Spec) }
@@ -175,6 +181,13 @@ func DefaultRoot() (string, error) { return accountpool.DefaultRoot(Spec) }
 func Open() (Store, error) {
 	root, err := DefaultRoot()
 	return Store{Root: root}, err
+}
+
+// ForLaunch is the store as a job launching under ctx uses it: it waits out a
+// busy pool instead of failing the job.
+func (s Store) ForLaunch(ctx context.Context) Store {
+	s.Wait = accountpool.LaunchWait(ctx)
+	return s
 }
 
 // ValidName reports whether name can name an account.
@@ -243,7 +256,7 @@ func (s Store) AccountDir(name string) string {
 // ManagedAccountDir returns the pool-managed folder path for name.
 func (s Store) ManagedAccountDir(name string) string { return s.base().ManagedAccountDir(name) }
 
-// Load reads the pool under pool.lock.
+// Load reads one consistent view of the pool.
 func (s Store) Load() (Config, State, error) { return s.base().Load() }
 
 // LoadReadOnly reads pool files without creating pool.lock.
