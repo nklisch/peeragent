@@ -811,6 +811,12 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 	} else {
 		fmt.Fprintln(out, "Claude · gateway off · routing preview")
 	}
+	switch {
+	case v.Compress && v.Traffic != nil && v.Traffic.CompressRefused:
+		fmt.Fprintln(out, "Request compression on, but Anthropic refused it: off until the gateway restarts")
+	case v.Compress:
+		fmt.Fprintln(out, "Request compression on")
+	}
 	if len(v.Accounts) == 0 {
 		fmt.Fprintln(out, "No accounts configured.")
 	}

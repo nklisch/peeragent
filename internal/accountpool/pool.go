@@ -144,7 +144,9 @@ type ClaudeSession struct {
 type Config struct {
 	migratedLimits bool
 	ClaudeSplit    ClaudeSplit `json:"claude_split,omitzero"`
-	Accounts       []Account   `json:"accounts"`
+	// ClaudeCompress lets the Claude gateway gzip large requests to Anthropic.
+	ClaudeCompress bool      `json:"claude_compress,omitempty"`
+	Accounts       []Account `json:"accounts"`
 	// NotificationsOff stops the desktop notifications.
 	NotificationsOff bool `json:"notifications_off,omitempty"`
 }

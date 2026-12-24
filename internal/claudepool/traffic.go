@@ -22,6 +22,9 @@ type Traffic struct {
 	Waiting    int   `json:"waiting"`
 	Completed  int64 `json:"completed"`
 	Limited    int64 `json:"limited"`
+	// CompressRefused says Anthropic refused a compressed request since start,
+	// so this process sends every request uncompressed.
+	CompressRefused bool `json:"compress_refused,omitempty"`
 }
 
 type trafficCounters struct {
@@ -80,7 +83,7 @@ func (g *gateway) counts() Traffic {
 	g.slots.mu.Lock()
 	defer g.slots.mu.Unlock()
 	t := Traffic{PID: os.Getpid(), PerSession: requestsPerSession, PerAccount: requestsPerAccount, Sessions: len(g.slots.queues),
-		Completed: g.traffic.completed.Load(), Limited: g.traffic.limited.Load()}
+		Completed: g.traffic.completed.Load(), Limited: g.traffic.limited.Load(), CompressRefused: g.compressRefused.Load()}
 	for _, q := range g.slots.queues {
 		active := len(q.active)
 		t.Active += active

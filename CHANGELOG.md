@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.42.6
+
+- Claude gateway: `peeragent claude-pool compression on` gzips large requests to Anthropic, as Claude Code itself does on a direct connection. Mostly-text conversations upload about half as much. It is off by default, takes effect with the next request, and stops by itself if Anthropic refuses the encoding. A gateway started by an earlier version needs one restart to know the setting.
+- The gateway unpacks a gzip request from a client. It used to answer 400.
+
 ## v0.42.5
 
 - `peeragent wait` tries a suspended turn's resume again when it failed before any work began, for Codex and Antigravity: up to three times, after 30 seconds, one minute and two minutes. The chain used to end as failed.

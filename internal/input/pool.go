@@ -81,6 +81,7 @@ const ClaudePoolUsage = `Usage:
   peeragent claude-pool install-service [--dry-run]
   peeragent claude-pool import
   peeragent claude-pool check
+  peeragent claude-pool compression on|off
   peeragent claude-pool serve
   peeragent claude-pool rollback`
 
@@ -126,7 +127,7 @@ func parsePool(provider string, args []string) (Request, error) {
 		allowed["login"] = append(allowed["login"], "--device-auth")
 	}
 	if provider == "claude" {
-		allowed = map[string][]string{"status": {"--json", "--text"}, "open": {"--with-resets"}, "renewal": {}, "import": {}, "check": {}, "serve": {}, "install-service": {"--dry-run"}, "rollback": {}}
+		allowed = map[string][]string{"status": {"--json", "--text"}, "open": {"--with-resets"}, "renewal": {}, "import": {}, "check": {}, "compression": {}, "serve": {}, "install-service": {"--dry-run"}, "rollback": {}}
 	}
 	options, known := allowed[pool.Command]
 	if !known {
@@ -194,6 +195,13 @@ func parsePool(provider string, args []string) (Request, error) {
 		if !validAccountName(pool.Name) || strings.Contains(pool.Name, "@") {
 			return Request{}, fmt.Errorf("account label %q: choose a short label without an email address", pool.Name)
 		}
+		return Request{Pool: pool}, nil
+	}
+	if pool.Command == "compression" {
+		if len(positionals) != 1 || positionals[0] != "on" && positionals[0] != "off" {
+			return Request{}, fmt.Errorf("claude-pool compression takes on or off\n%s", usage)
+		}
+		pool.Name = positionals[0]
 		return Request{Pool: pool}, nil
 	}
 	want := 1

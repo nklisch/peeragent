@@ -69,6 +69,17 @@ func claudeCommand(ctx context.Context, out io.Writer, s claudepool.Store, p *in
 		}
 		fmt.Fprintln(out, "Claude gateway is running with fresh usage and an available Opus route.")
 		return nil
+	case "compression":
+		on := p.Name == "on"
+		if err := s.SetCompress(on); err != nil {
+			return err
+		}
+		if on {
+			fmt.Fprintln(out, "The Claude gateway compresses large requests to Anthropic from the next one on.")
+		} else {
+			fmt.Fprintln(out, "The Claude gateway sends every request uncompressed from the next one on.")
+		}
+		return nil
 	case "install-service":
 		return installGateway(out, s, p.DryRun)
 	case "serve":

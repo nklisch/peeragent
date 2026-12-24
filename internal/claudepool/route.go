@@ -28,6 +28,7 @@ type Account struct {
 type View struct {
 	Traffic   *Traffic                 `json:"traffic,omitempty"`
 	Split     accountpool.ClaudeSplit  `json:"split"`
+	Compress  bool                     `json:"compress"`
 	Members   map[string][]string      `json:"members,omitempty"`
 	Recent    map[string]int           `json:"recent,omitempty"`
 	Orders    []accountpool.SpendOrder `json:"orders"`
@@ -301,7 +302,7 @@ func (s Store) Snapshot(now time.Time) (View, error) {
 		return View{}, err
 	}
 	v := snapshot(cfg, st, now)
-	v.Split = cfg.ClaudeSplit
+	v.Split, v.Compress = cfg.ClaudeSplit, cfg.ClaudeCompress
 	var ranked []Account
 	if v.Split.Enabled {
 		ranked = s.splitAccounts(v.Accounts, v.Split.Top)

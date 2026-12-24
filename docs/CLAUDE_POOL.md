@@ -184,6 +184,17 @@ or write. The gateway applies overlapping observations in order and stores
 the final usage reading per account in that transaction. Each attempt still
 reads the current Claude Code login. The gateway only rewrites the account
 identity inside message metadata and preserves the rest of the prompt.
+
+`peeragent claude-pool compression on` lets the gateway gzip request bodies of
+32 KiB and more to `api.anthropic.com`, at the fastest level. Every turn sends
+its whole conversation, so this is most of what the gateway uploads. It is off
+unless turned on: Claude Code compresses such requests only on a direct
+connection, so through the gateway it adds a `Content-Encoding` header they do
+not otherwise carry. The setting is read for each request and needs no
+restart. If Anthropic answers a compressed request with 400 or 415, the
+gateway sends it once more uncompressed; if that succeeds, it compresses
+nothing more until it restarts, and `status` says so. A gzip body from a
+client is unpacked for routing and then sent on under the same setting.
 The upstream socket timeout is 15 minutes per operation. Client cancellation ends the request.
 A partial stream is never replayed or promoted as a successful turn.
 

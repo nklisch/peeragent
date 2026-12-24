@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,6 +37,9 @@ type gateway struct {
 	accounts     requestSlots
 	traffic      trafficCounters
 	transactions transactions
+	// compressTo is the only upstream whose requests may be compressed.
+	compressTo      string
+	compressRefused atomic.Bool
 }
 
 type timedConn struct{ net.Conn }
@@ -78,7 +82,7 @@ func newGateway(s Store, source string) *gateway {
 			},
 		},
 	}
-	return &gateway{store: s, source: source, upstream: "https://api.anthropic.com", client: client, wait: pause}
+	return &gateway{store: s, source: source, upstream: anthropic, compressTo: anthropic, client: client, wait: pause}
 }
 
 // Serve is an explicit cutover action. Neither installing the binary nor
@@ -148,6 +152,8 @@ type message struct {
 	}
 	user map[string]json.RawMessage
 	raw  []byte
+	// compress is the pool's setting when this attempt was routed.
+	compress bool
 }
 
 func (m *message) route(r *http.Request) branch {
@@ -208,7 +214,27 @@ func (m *message) body(uuid string) ([]byte, error) {
 	return json.Marshal(root)
 }
 
-func (g *gateway) send(r *http.Request, access string, body []byte) (*http.Response, error) {
+// send posts packed, the compressed body, when there is one. An encoding
+// refusal and an invalid request can share a status, so a refused request is
+// sent once more as it was: only if that succeeds was the encoding at fault,
+// and this process then compresses nothing more.
+func (g *gateway) send(r *http.Request, access string, body, packed []byte) (*http.Response, error) {
+	if packed == nil || g.compressRefused.Load() {
+		return g.post(r, access, body, "")
+	}
+	resp, err := g.post(r, access, packed, "gzip")
+	if err != nil || resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnsupportedMediaType {
+		return resp, err
+	}
+	resp.Body.Close()
+	resp, err = g.post(r, access, body, "")
+	if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && !g.compressRefused.Swap(true) {
+		log.Print("Anthropic refused a compressed request; sending uncompressed until the gateway restarts")
+	}
+	return resp, err
+}
+
+func (g *gateway) post(r *http.Request, access string, body []byte, encoding string) (*http.Response, error) {
 	url := g.upstream + r.URL.Path
 	if r.URL.Query().Get("beta") == "true" {
 		url += "?beta=true"
@@ -227,6 +253,9 @@ func (g *gateway) send(r *http.Request, access string, body []byte) (*http.Respo
 			}
 		}
 	}
+	if encoding != "" {
+		req.Header.Set("Content-Encoding", encoding)
+	}
 	req.Header.Set("Authorization", "Bearer "+access)
 	beta := strings.Join(req.Header.Values("Anthropic-Beta"), ",")
 	if !strings.Contains(beta, "oauth-2025-04-20") {
@@ -241,6 +270,7 @@ func (g *gateway) attempt(r *http.Request, name, uuid string, m *message) (*http
 	if err != nil {
 		return nil, observation{status: 400}
 	}
+	packed := g.pack(body, m.compress)
 	var rejected string
 	for attempt := 0; attempt < 3; attempt++ {
 		access, err := g.store.access(ctx, name, rejected)
@@ -252,7 +282,7 @@ func (g *gateway) attempt(r *http.Request, name, uuid string, m *message) (*http
 			// must never record a provider cooldown on a working account.
 			return nil, observation{status: 503, skip: true}
 		}
-		resp, err := g.send(r, access, body)
+		resp, err := g.send(r, access, body, packed)
 		o := observation{status: 502}
 		if err == nil {
 			o = observe(resp.StatusCode, resp.Header, time.Now().UTC(), m.family)
@@ -311,7 +341,7 @@ func problem(w http.ResponseWriter, status int, until time.Time) {
 func writeProblem(w http.ResponseWriter, status int, until time.Time, message string) {
 	kind := "api_error"
 	switch status {
-	case 400, 413:
+	case 400, 413, 415:
 		kind = "invalid_request_error"
 	case 401:
 		kind = "authentication_error"
@@ -362,6 +392,11 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		msg.raw, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 		if err != nil {
 			problem(w, 413, time.Time{})
+			return
+		}
+		var status int
+		if msg.raw, status = unpack(msg.raw, r.Header.Values("Content-Encoding"), maxBody); status != 0 {
+			problem(w, status, time.Time{})
 			return
 		}
 		if json.Unmarshal(msg.raw, &msg) != nil || msg.Model == "" {
@@ -494,6 +529,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}()
 		}
 		tried[name] = true
+		msg.compress = cfg.ClaudeCompress
 		resp, o := g.attempt(r, name, uuid, &msg)
 		if r.Context().Err() != nil {
 			if resp != nil {
