@@ -385,6 +385,10 @@ const STATE_WORDS = {
   ready: ["ready", "ok"],
   manual: ["manual", "off-pill"],
   spent: ["spent", "bad"],
+  at_limit: ["at limit", "warn"],
+  stale: ["refresh due", "warn"],
+  unread: ["not read", "warn"],
+  has_room: ["has room", "ok"],
   waiting: ["waiting", "warn"],
   cooling: ["cooling", "warn"],
   needs_sign_in: ["needs sign-in", "bad"],
@@ -605,15 +609,23 @@ function percent(w) {
   return Math.max(0, Math.min(100, Math.floor(w.fraction * 100 + 1e-7)));
 }
 
+function usageLimit(account, key) {
+  return key === "5h" && account.skip_short ? null :
+    account.limits?.[key] ?? account.thresholds?.["stop_" + key];
+}
+
+function reachedLimit(w, limit) {
+  return limit != null && w.fraction <= (100 - limit) / 100 + 1e-9;
+}
+
 function usagePoint(provider, account, w, label, secondary = false) {
   const key = provider === "claude" || w.window === "weekly" ? w.window : "5h";
-  const limit = key === "5h" && account.skip_short ? null :
-    account.limits?.[key] ?? account.thresholds?.["stop_" + key];
+  const limit = usageLimit(account, key);
   const used = w.fraction == null ? null : 100 - percent(w);
   const reset = time(w.reset_at);
   const title = [label, used == null ? "Usage unavailable" : used + "% used",
     limit != null && "Limit at " + limit + "% used", reset && "Resets " + at(reset)].filter(Boolean).join(" · ");
-  const atLimit = limit != null && w.fraction <= (100 - limit) / 100 + 1e-9;
+  const atLimit = reachedLimit(w, limit);
   const point = el("span", { class: "point" + (secondary ? " secondary" : "") + (w.stale ? " old" : ""), title },
     el("span", {}, label, w.stale ? " · stale" : ""),
     el("strong", { class: atLimit ? "at-limit" : "" },
@@ -676,6 +688,7 @@ function readingAge(account) {
 
 function readLine(provider, account) {
   const busy = isRefreshing(provider, account.name);
+  const signIn = provider === "claude" && account.sign_in === "needs_sign_in";
   return el("span", { class: "read-age" },
     readingAge(account),
     el("span", { "aria-hidden": "true" }, "·"),
@@ -687,9 +700,23 @@ function readLine(provider, account) {
       onclick: e => {
         e.preventDefault();
         e.stopPropagation();
-        refreshAccount(provider, account.name);
+        if (signIn) claudeLogin(account.name, "login");
+        else refreshAccount(provider, account.name);
       },
-    }, busy ? "Refreshing…" : "Refresh"));
+    }, signIn ? "Sign in" : busy ? "Refreshing…" : "Refresh"));
+}
+
+// Pausing routing stops automatic usage reads. A provider hold or a full
+// window with a known reset still applies after the reading goes stale.
+function claudeStatus(a, windows) {
+  if (a.sign_in !== "signed_in") return a.sign_in;
+  if (a.holds?.claude || a.holds?.[a.family]) return "spent";
+  if (windows.some(w => w.fraction === 0 && (!w.stale || w.reset_at))) return "spent";
+  if (a.cooldown_until) return "cooling";
+  if (a.groups[0].quota?.stale) return "stale";
+  if (!windows.length) return "unread";
+  if (windows.some(w => reachedLimit(w, usageLimit(a, w.window)))) return "at_limit";
+  return a.enabled && a.automatic ? "ready" : "has_room";
 }
 
 function overview(pool, provider, a) {
@@ -697,18 +724,22 @@ function overview(pool, provider, a) {
   const windows = groups.flatMap(g => (g.quota?.windows || []).map(w => ({ ...w, group: g.group, stale: g.quota.stale })));
 
   const sorted = [...windows].sort((x, y) => x.fraction - y.fraction);
-  const tight = provider === "claude"
-    ? sorted.find(w => ["5h", "weekly", "apps", a.family].includes(w.window))
-    : sorted.find(w => provider !== "agy" || w.group === "gemini") || sorted[0];
-  const state = provider === "claude" ? groups[0]?.state : a.place?.state || groups[0]?.state;
+  const claude = provider === "claude";
+  const applicable = claude ? sorted.filter(w => ["5h", "weekly", "apps", a.family].includes(w.window)) : sorted;
+  const state = claude ? claudeStatus(a, applicable) : a.place?.state || groups[0]?.state;
+  const tight = state === "at_limit" ? applicable.find(w => reachedLimit(w, usageLimit(a, w.window)))
+    : applicable.find(w => provider !== "agy" || w.group === "gemini") || applicable[0];
   const [word, tone] = STATE_WORDS[state] || [state || "unknown", "warn"];
   const fable = windows.find(w => w.window === "fable");
   const place = a.place;
+  let reason = place?.reason;
+  if (claude && !a.enabled) reason = "Routing paused";
+  else if (state === "at_limit" && place?.at) reason = "Limit reached until";
   let extra = "";
-  if (provider === "claude") {
+  if (claude && state !== "needs_sign_in") {
     if (a.holds?.fable) extra = "Fable on hold";
     else if (!fable) extra = "Fable not reported";
-    else if (fable.fraction <= (100 - a.limits.fable) / 100 + 1e-9) extra = "Fable at limit";
+    else if (reachedLimit(fable, a.limits.fable)) extra = "Fable at limit";
   } else if (a.reset_options?.available_resets || a.banked_resets) extra = "Reset available";
   else if (a.running?.length) extra = a.running.length + " running";
   const reset = tight && (WINDOW_NAMES[tight.window] || tight.window);
@@ -718,7 +749,7 @@ function overview(pool, provider, a) {
       place && !a.hideRank ? el("span", { class: "rank", "aria-label": "Place " + place.rank }, place.rank) : null,
       el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null,
       place ? el("small", { class: "why" }, provider === "claude" ? "Priority " + a.priority + " · " : "",
-        place.reason, place.at ? " " + at(time(place.at)) : "",
+        reason, place.at ? " " + at(time(place.at)) : "",
         provider === "claude" && pool.split.enabled && a.family !== "fable" && pool.recent?.[a.name]
           ? " · " + sessionCount(pool.recent[a.name]) + " in the last hour" : null) : null,
       readLine(provider, a)),
@@ -1126,7 +1157,7 @@ function renderCanceled(accounts) {
   box._state = state;
   setText(box.querySelector("summary"), "Canceled subscriptions (" + rows.length + ")");
   box.querySelector("div").replaceChildren(...rows.map(([name, email, priority]) =>
-    el("div", { class: "foot" }, el("b", {}, email), "Priority " + priority, el("span", { class: "sp" }),
+    el("div", { class: "foot" }, el("b", {}, email), "Priority " + priority, el("span", { class: "pill off-pill" }, "Off"), el("span", { class: "sp" }),
       el("button", { type: "button", onclick: e => act(accountApi("claude", name) + "/enable", {}, e.target) }, "Restore and enable"))));
 }
 
@@ -1157,9 +1188,9 @@ function claudeCard(pool, account) {
       el("button", { type: "button", onclick: e => act(base + "/open", {}, e.target) }, "Open claude.ai"),
       el("button", { type: "button", onclick: () => claudeLogin(account.name, "login") }, account.sign_in === "needs_sign_in" ? "Sign in" : "Sign in again"),
       el("button", { type: "button", onclick: e => act(base + (account.enabled ? "/disable" : "/enable"), {}, e.target) },
-        account.enabled ? "Disable" : "Enable"),
+        account.enabled ? "Pause routing" : "Resume routing"),
       el("button", { type: "button", title: "Hide this account and stop routing to it. Billing stays unchanged.",
-        onclick: e => act(base + "/mark-canceled", {}, e.target) }, "Mark canceled")));
+        onclick: e => act(base + "/mark-canceled", {}, e.target) }, "Mark canceled and hide")));
 }
 
 function localMinute(ms) {
