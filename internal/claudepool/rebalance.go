@@ -34,7 +34,7 @@ func (s Store) Rebalance(apply bool) (RebalanceSummary, error) {
 		now := time.Now().UTC()
 		v := snapshot(cfg, *st, now)
 		ranked := s.splitAccounts(v.Accounts, cfg.ClaudeSplit.Top)
-		result = distributeSessions(ranked, cfg.ClaudeSplit.Across, st, live, now)
+		result = s.distributeSessions(ranked, cfg.ClaudeSplit, st, live, now)
 		return nil
 	}
 	if !apply {
@@ -51,7 +51,7 @@ func (s Store) Rebalance(apply bool) (RebalanceSummary, error) {
 	return result, err
 }
 
-func distributeSessions(ranked []Account, across int, st *accountpool.State, live []string, now time.Time) RebalanceSummary {
+func (s Store) distributeSessions(ranked []Account, split accountpool.ClaudeSplit, st *accountpool.State, live []string, now time.Time) RebalanceSummary {
 	result := RebalanceSummary{Counts: map[string]int{}}
 	active := map[string]bool{}
 	for _, session := range live {
@@ -77,7 +77,7 @@ func distributeSessions(ranked []Account, across int, st *accountpool.State, liv
 		if len(ids) == 0 {
 			continue
 		}
-		members := splitMembers(ranked, family, across, nil)
+		members := s.splitMembers(ranked, family, split, nil)
 		if len(members) == 0 {
 			result.Unavailable += len(ids)
 			continue

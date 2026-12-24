@@ -372,6 +372,8 @@ func TestClaudeSplitControls(t *testing.T) {
 		code       int
 	}{
 		{"rebalance", `{"apply":true}`, 400},
+		{"split", `{"enabled":true,"across":3,"top":-1}`, 400},
+		{"split", `{"enabled":true,"across":3,"top":0}`, 200},
 		{"split", `{"enabled":true,"across":4,"top":3}`, 400},
 		{"split", `{"enabled":true,"across":0,"top":3}`, 400},
 		{"split", `{"enabled":true,"across":3,"top":5}`, 200},

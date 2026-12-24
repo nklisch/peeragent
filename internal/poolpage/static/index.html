@@ -56,8 +56,12 @@
     <div class="split-panel">
       <form id="claude-split" aria-label="Claude split mode">
         <label class="split-toggle"><input id="split-enabled" type="checkbox"> Split mode</label>
-        <label>Across <input id="split-across" type="number" min="1" required aria-label="Split across accounts"></label>
-        <label>of the top <input id="split-top" type="number" min="1" required aria-label="Top accounts by priority"> by priority</label>
+        <label>Across <input id="split-across" type="number" min="1" required aria-label="Split across accounts"> accounts</label>
+        <label>From <select id="split-scope" aria-label="Account pool">
+          <option value="all">All available</option>
+          <option value="top">Top priorities only</option>
+        </select></label>
+        <label hidden>Top <input id="split-top" type="number" min="1" required disabled aria-label="Top accounts by priority"> by priority</label>
         <span class="sp"></span>
         <button type="button" id="split-cancel" hidden>Cancel</button>
         <button type="submit" id="split-apply" class="pri" hidden>Apply</button>

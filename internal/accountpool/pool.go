@@ -126,7 +126,7 @@ type ClaudeOptions struct {
 }
 
 // ClaudeSplit limits new automatic sessions to Across subscriptions among
-// the first Top by priority. Turning it off retains both choices.
+// the first Top by priority. A zero Top considers every available account.
 type ClaudeSplit struct {
 	Enabled bool `json:"enabled"`
 	Across  int  `json:"across"`

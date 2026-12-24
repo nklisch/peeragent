@@ -13,27 +13,32 @@ function splitStatus(message, error = false) {
 function renderSplit(pool) {
   const { split, accounts } = pool;
   const enabled = $("split-enabled"), across = $("split-across"), top = $("split-top");
+  const scope = $("split-scope");
   if (!splitEditing) {
     const size = accounts.filter(a => a.enabled && a.automatic).length || 1;
     enabled.checked = split.enabled;
     across.value = split.across || Math.min(3, size);
-    top.value = split.top || Math.min(5, size);
+    scope.value = split.top ? "top" : "all";
+    top.value = split.top || Math.max(across.valueAsNumber, Math.min(5, size));
   }
   enabled.disabled = splitSaving;
-  across.disabled = top.disabled = !enabled.checked || splitSaving;
+  across.disabled = scope.disabled = !enabled.checked || splitSaving;
+  top.closest("label").hidden = scope.value === "all";
+  top.disabled = scope.disabled || scope.value === "all";
   top.min = String(across.valueAsNumber || 1);
   $("split-apply").hidden = $("split-cancel").hidden = !splitEditing;
   $("split-apply").disabled = $("split-cancel").disabled = splitSaving;
   $("split-force").hidden = splitEditing || !split.enabled;
   const family = $("family").value;
   const count = pool.members?.[family]?.length || 0;
-  const state = family === "fable" ? "Fable uses its own route." :
-    count + " of " + split.across + " available for new sessions. Fable stays separate.";
-  const help = splitEditing ? (enabled.checked
-    ? "New sessions favor accounts with more room. Existing pins stay put. Edit priority on each account."
-    : "Return to one route per model and clear split assignments.") : split.enabled
-    ? state + " Sessions stay pinned until a limit, failure or manual rebalance."
-    : "Distribute new sessions by remaining quota and keep repeat turns on the same account.";
+  const range = scope.value === "all"
+    ? "Uses the highest-priority signed-in accounts with room. Skips accounts on hold."
+    : "Only the selected priority range can serve new sessions, even if every account in it is unavailable.";
+  const help = !enabled.checked
+    ? (splitEditing ? "Turning split mode off clears session assignments." : "Distribute new sessions by priority and remaining quota.")
+    : splitEditing ? range + " Existing sessions stay pinned."
+    : family === "fable" ? "Fable uses its own route."
+    : count + " of " + split.across + " ready for new sessions. " + range + " Existing sessions stay pinned while available.";
   setText($("split-help"), help);
 }
 
@@ -53,11 +58,9 @@ function startSplit() {
     event.preventDefault();
     if (!splitEditing || splitSaving) return;
     const enabled = $("split-enabled").checked;
-    const body = { enabled, across: $("split-across").valueAsNumber, top: $("split-top").valueAsNumber };
-    if (!enabled && !(body.across > 0 && body.top >= body.across)) {
-      body.across = view.claude.split.across || 1;
-      body.top = view.claude.split.top || body.across;
-    }
+    const body = enabled
+      ? { enabled, across: $("split-across").valueAsNumber, top: $("split-scope").value === "all" ? 0 : $("split-top").valueAsNumber }
+      : { enabled, across: view.claude.split.across || 1, top: view.claude.split.top || 0 };
     splitSaving = true;
     renderSplit(view.claude);
     try {

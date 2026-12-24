@@ -170,3 +170,52 @@ func TestSplitManualRebalance(t *testing.T) {
 		t.Fatal("raw session ID persisted")
 	}
 }
+
+func TestSplitAllAvailable(t *testing.T) {
+	f := scratch(t, "signedout", "waiting", "low", "canceled", "full", "another", "backup")
+	f.ready(t)
+	g := f.gateway(t, accountReply)
+	t.Setenv("CLAUDE_CONFIG_DIR", f.home)
+	now := time.Now().UTC()
+	must(t, g.record("signedout", observation{status: 401}, now))
+	must(t, g.record("waiting", observation{status: 429, holds: map[string]time.Time{general: now.Add(time.Hour)}}, now))
+	must(t, f.MarkCanceled("canceled"))
+	must(t, f.Limit("low", "weekly", 42))
+	must(t, f.SetSplit(accountpool.ClaudeSplit{Enabled: true, Across: 3, Top: 3}))
+	if got := splitTurn(g, "warm", "opus", "", "local-test"); got != "p2" {
+		t.Fatal("expected sole eligible account in fixed range", got)
+	}
+	must(t, f.SetSplit(accountpool.ClaudeSplit{Enabled: true, Across: 3}))
+	v := f.view(t)
+	if !slices.Equal(v.Members["opus"], []string{"low", "full", "another"}) {
+		t.Fatal(v.Members)
+	}
+	for _, order := range v.Orders {
+		if order.Group != "opus" {
+			continue
+		}
+		for _, p := range order.Entries[:4] {
+			if p.State != "ready" {
+				t.Fatalf("blocked account ahead of ready accounts: %v", order.Entries)
+			}
+		}
+	}
+	for _, tc := range []struct{ id, want string }{{"warm", "p2"}, {"first", "p4"}, {"second", "p5"}} {
+		if got := splitTurn(g, tc.id, "opus", "", "local-test"); got != tc.want {
+			t.Fatalf("session %s reached %s, want %s", tc.id, got, tc.want)
+		}
+	}
+	preview, err := f.Rebalance(false)
+	must(t, err)
+	if preview.Moved != 0 || len(preview.Counts) != 3 {
+		t.Fatal("rebalance should keep all three occupied", preview)
+	}
+	must(t, g.record("full", observation{status: 429, holds: map[string]time.Time{"opus": now.Add(time.Hour)}}, now))
+	v = f.view(t)
+	if !slices.Equal(v.Members["opus"], []string{"low", "another", "backup"}) || v.Members["sonnet"][1] != "full" {
+		t.Fatal("model hold did not promote the next eligible priority", v.Members)
+	}
+	if got := splitTurn(g, "first", "opus", "", "local-test"); got != "p6" {
+		t.Fatal("expected replacement for blocked pin", got)
+	}
+}

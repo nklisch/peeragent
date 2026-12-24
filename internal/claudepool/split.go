@@ -16,7 +16,7 @@ import (
 const pinLifetime = 7 * 24 * time.Hour
 
 func (s Store) SetSplit(split accountpool.ClaudeSplit) error {
-	if split.Across < 1 || split.Top < split.Across {
+	if split.Across < 1 || split.Top != 0 && split.Top < split.Across {
 		return errors.New("choose at least one account and a priority range at least as large as the split")
 	}
 	return s.Update(time.Now().UTC(), func(cfg *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
@@ -28,16 +28,19 @@ func (s Store) SetSplit(split accountpool.ClaudeSplit) error {
 	})
 }
 
-// Rank distinct automatic subscriptions before checking usage. Otherwise
-// a hold or a failed attempt would quietly widen the selected range.
+// A fixed priority range counts distinct subscriptions before testing usage.
+// With no cutoff, check eligibility first so unavailable rows use no places.
 func (s Store) splitAccounts(accounts []Account, top int) []Account {
 	var ranked []Account
 	for _, a := range accounts {
-		if a.Enabled && a.Automatic {
+		if a.Enabled && a.Automatic && !a.Canceled {
 			ranked = append(ranked, a)
 		}
 	}
 	slices.SortStableFunc(ranked, func(a, b Account) int { return cmp.Compare(a.Priority, b.Priority) })
+	if top == 0 {
+		return ranked
+	}
 	seen := map[string]bool{}
 	out := ranked[:0]
 	for _, a := range ranked {
@@ -55,15 +58,27 @@ func (s Store) splitAccounts(accounts []Account, top int) []Account {
 	return out
 }
 
-func splitMembers(ranked []Account, family string, across int, tried map[string]bool) []Account {
+func (s Store) splitMembers(ranked []Account, family string, split accountpool.ClaudeSplit, tried map[string]bool) []Account {
 	var members []Account
+	seen := map[string]bool{}
 	for _, a := range ranked {
-		if len(members) >= across {
+		if len(members) >= split.Across {
 			break
 		}
-		if !tried[a.Name] && a.available(family, false) {
-			members = append(members, a)
+		if tried[a.Name] || !a.available(family, false) {
+			continue
 		}
+		// A fixed range was deduplicated when ranked. In the full pool,
+		// only read profiles until we have enough usable subscriptions.
+		if split.Top == 0 {
+			if id := s.identityOf(a.Name); id != "" {
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+			}
+		}
+		members = append(members, a)
 	}
 	return members
 }
@@ -76,11 +91,15 @@ func (a Account) room(w accountpool.Window, pinned bool) float64 {
 	return w.Fraction - float64(100-a.Limits[w.Window])/100
 }
 
-// Maximize room per session after adding this one. A close-to-full window
-// reduces new placements without moving a warm session to another account.
+// Give each eligible member a session before adding a second one.
+// Within each group prefer more room per session without moving warm pins.
 func splitChoice(members []Account, family string, load map[string]int) string {
 	best, score := "", -1.0
+	unused := slices.ContainsFunc(members, func(a Account) bool { return load[a.Name] == 0 })
 	for _, a := range members {
+		if unused && load[a.Name] > 0 {
+			continue
+		}
 		room := 1.0
 		for _, w := range a.Groups[0].Quota.Windows {
 			if !model(w.Window) || w.Window == family {
@@ -107,6 +126,7 @@ func recentLoad(sessions map[string]accountpool.ClaudeSession, now time.Time) ma
 func (v View) splitOrder(ranked []Account, family string) accountpool.SpendOrder {
 	order := accountpool.SpendOrder{Group: family}
 	used := map[string]bool{}
+	var rest []accountpool.Place
 	for _, a := range ranked {
 		used[a.Name] = true
 		p := accountpool.Place{Name: a.Name, State: "ready", Reason: "standby"}
@@ -116,6 +136,8 @@ func (v View) splitOrder(ranked []Account, family string) accountpool.SpendOrder
 			if p.State == "spent" && a.available(general, false) {
 				p.Reason = family + " limit until"
 			}
+			rest = append(rest, p)
+			continue
 		case a.Name == v.Routes[family]:
 			p.Reason = "split · next new session"
 		case slices.Contains(v.Members[family], a.Name):
@@ -124,10 +146,16 @@ func (v View) splitOrder(ranked []Account, family string) accountpool.SpendOrder
 		order.Entries = append(order.Entries, p)
 	}
 	for _, a := range v.Accounts {
-		if !used[a.Name] {
-			order.Entries = append(order.Entries, accountpool.Place{Name: a.Name, State: a.Groups[0].State, Reason: "outside split"})
+		if used[a.Name] {
+			continue
+		}
+		if a.available(family, false) {
+			order.Entries = append(order.Entries, accountpool.Place{Name: a.Name, State: "ready", Reason: "outside split"})
+		} else {
+			rest = append(rest, accountpool.Unavailable(a.AccountStatus, "spent", a.blockedUntil(family, false)))
 		}
 	}
+	order.Finish(rest)
 	return order
 }
 
@@ -138,7 +166,7 @@ type starts struct {
 	pending map[string]accountpool.ClaudeSession
 }
 
-func (b *starts) choose(v View, ranked []Account, cfg accountpool.ClaudeSplit, sessions map[string]accountpool.ClaudeSession, tried map[string]bool, id, family string, now time.Time, turn bool) (string, func()) {
+func (b *starts) choose(v View, members []Account, sessions map[string]accountpool.ClaudeSession, tried map[string]bool, id, family string, now time.Time, turn bool) (string, func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	load := recentLoad(sessions, now)
@@ -158,7 +186,7 @@ func (b *starts) choose(v View, ranked []Account, cfg accountpool.ClaudeSplit, s
 	}
 	name := pin.Account
 	if name == "" || tried[name] || now.Sub(pin.Seen) > pinLifetime || v.Choose(family, name, "") != name {
-		name = splitChoice(splitMembers(ranked, family, cfg.Across, tried), family, load)
+		name = splitChoice(members, family, load)
 	}
 	if name == "" || !turn || id == "" {
 		return name, nil

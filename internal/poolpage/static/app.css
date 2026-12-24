@@ -299,7 +299,7 @@ button.pri,a.button.pri{color:var(--card)}
 /* Spend order follows the selected model family. */
 .route-picker,.route-picker label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .route-picker{margin:0 0 10px;font-size:13px}
-.route-picker select{font:inherit;font-weight:600;background:var(--card);color:var(--acc);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+.route-picker select,#split-scope{font:inherit;font-weight:600;background:var(--card);color:var(--acc);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
 .quota-section h3{font-size:14px;margin:12px 0 6px;color:var(--ink)}
 .cards{overflow-anchor:none}
 .identity:has(.rank){position:relative;padding-inline-start:33px}

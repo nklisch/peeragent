@@ -308,7 +308,7 @@ func (s Store) Snapshot(now time.Time) (View, error) {
 	for _, family := range []string{general, "opus", "sonnet", "haiku", "fable"} {
 		if v.Split.Enabled && family != "fable" {
 			v.firstBack(family, ranked, now)
-			members := splitMembers(ranked, family, v.Split.Across, nil)
+			members := s.splitMembers(ranked, family, v.Split, nil)
 			for _, a := range members {
 				v.Members[family] = append(v.Members[family], a.Name)
 			}

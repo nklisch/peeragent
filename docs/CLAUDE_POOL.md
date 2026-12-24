@@ -183,13 +183,19 @@ A partial stream is never replayed or promoted as a successful turn.
 
 ## Split mode
 
-Split mode applies to ordinary automatic traffic except Fable. It ranks
-enabled automatic subscriptions by priority, breaking ties in configuration
-order and counting a known duplicate once. The top range is fixed before
-testing sign-in, usage or holds. The gateway uses the requested number of
-eligible accounts within that range, bringing in replacements as needed.
-The next session goes where the tightest applicable usage window has the
-most room per session, counting the proposed session and concurrent starts.
+Split mode applies to ordinary automatic traffic except Fable. **All
+available** (a zero top count) scans enabled automatic accounts by priority,
+breaking ties in configuration order. It skips signed-out accounts, holds,
+stale or missing usage and spent limits for the requested model. It counts
+each available subscription once and fills vacancies from the rest of
+the pool, including newly added accounts. **Top priorities only** fixes a
+range of distinct subscriptions before checking availability.
+
+Each selected subscription gets a session before another gets a second
+one. Within that preference, the next session goes where the tightest
+applicable usage window has the most room per session, counting the
+proposed session and concurrent starts. Existing pins stay in place while
+their accounts can serve the model.
 Requests without a session ID use the split without recording a pin.
 
 The routing file keeps the session ID hash, account, model family and time

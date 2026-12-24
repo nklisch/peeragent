@@ -91,7 +91,8 @@ function renderAvailability(data) {
     return el("a", {href:group === "claude" ? "#claude-section" : "#accounts"}, label, el("strong", {}, pool ? ready : "—",
       pool && el("small", {}, " of " + accounts.length)), "with room",
       split && el("span", {class:"split-summary"}, pool.gateway ? "Split " : "Preview ",
-        pool.members?.claude?.length || 0, " of ", pool.split.across, " · top ", pool.split.top),
+        pool.members?.claude?.length || 0, " of ", pool.split.across,
+        pool.split.top ? " · top " + pool.split.top : " · all available"),
       group === "claude" && pool?.traffic && el("div", {class:"section-sub"},
         pool.traffic.active + " active · " + pool.traffic.waiting + " queued"));
   });

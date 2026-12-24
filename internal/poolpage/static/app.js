@@ -293,9 +293,10 @@ function render() {
     const order = sortToggle.checked ? claudeRenewalOrder(view.claude, familyOrder, renewals) : familyOrder;
     const last = served?.[family];
     const accounts = new Map(view.claude.accounts.map(a => [a.name, a]));
-    const signedOut = name => Number(accounts.get(name)?.sign_in !== "signed_in");
+    // Keep ready accounts first even when the renewal calendar is selected.
+    const availability = p => accounts.get(p.name)?.sign_in !== "signed_in" ? 2 : p.state === "ready" ? 0 : 1;
     const entries = (order?.entries || []).filter(p => !accounts.get(p.name)?.canceled)
-      .sort((a, b) => signedOut(a.name) - signedOut(b.name));
+      .sort((a, b) => availability(a) - availability(b));
     renderCanceled(view.claude.accounts.filter(a => a.canceled));
     renderResetOrder(view.claude);
     setText($("claude-routes"), gateway && last && !accounts.get(last)?.canceled && last !== routes[family]
@@ -716,7 +717,8 @@ function overview(pool, provider, a) {
     el("span", { class: "identity" },
       place && !a.hideRank ? el("span", { class: "rank", "aria-label": "Place " + place.rank }, place.rank) : null,
       el("b", {}, a.identity), a.identity !== a.name ? el("span", {}, a.name) : null,
-      place ? el("small", { class: "why" }, place.reason, place.at ? " " + at(time(place.at)) : "",
+      place ? el("small", { class: "why" }, provider === "claude" ? "Priority " + a.priority + " · " : "",
+        place.reason, place.at ? " " + at(time(place.at)) : "",
         provider === "claude" && pool.split.enabled && a.family !== "fable" && pool.recent?.[a.name]
           ? " · " + sessionCount(pool.recent[a.name]) + " in the last hour" : null) : null,
       readLine(provider, a)),

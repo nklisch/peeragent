@@ -501,15 +501,19 @@ before using `peeragent claude-pool import`. It moves refreshable logins
 out of the stopped local claude-unlimited store.
 
 **Split mode.** In the Claude section of Accounts or Command Center, choose
-how many accounts to split across and how far down the priority list to go.
-For example, **3 of the top 5** uses the first three available subscriptions
-among the five highest-priority enabled automatic subscriptions. Open an
-account to edit its priority. Lower numbers come first. When fewer accounts
-have room, the gateway uses those that remain. It stays within the selected
-range for new sessions even when all five are spent.
+how many accounts to use. **All available** takes the highest-priority
+signed-in automatic subscriptions with room for the requested model. When
+one runs out, the next eligible account takes its place. With fewer
+available, the gateway uses the ones that remain. Lower priority numbers
+come first.
 
-New sessions favor accounts with more room per recent session. Repeat turns
-and subagents stay on their session's account while it can serve the model.
+Choose **Top priorities only** for a fixed range. For example, **3 of the
+top 5** stays within the five highest-priority enabled automatic subscriptions,
+even if some are signed out or all five are spent.
+
+Each selected account gets a session before the gateway assigns a second
+one. Further sessions favor accounts with more room per recent session.
+Repeat turns and subagents stay on their session's account while it can serve the model.
 Fable, explicit pins and forced subagent routes keep their own rules.
 **Force rebalance** previews new assignments for open Claude Code sessions
 and sessions active in the last hour. Choose **Rebalance once** to apply
@@ -519,7 +523,8 @@ Turning split mode off clears the assignments. Each session can have up to
 40 requests active across all of its subagents. The gateway shows active and
 queued requests across sessions on the page.
 
-Signed-out accounts appear last, including when sorted by renewal. Choose
+Ready accounts appear first, followed by unavailable accounts and then
+signed-out accounts. Renewal sorting works within these groups. Choose
 **Mark canceled** to stop using an account and hide it under **Canceled
 subscriptions**. **Restore and enable** returns it with its priority and
 settings intact. Both actions are local and leave provider billing unchanged.

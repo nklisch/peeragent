@@ -422,7 +422,8 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				session = digest(key.session)
 			}
 			var release func()
-			name, release = g.starts.choose(v, ranked, cfg.ClaudeSplit, st.ClaudeSessions, tried, session, key.family, now, turn)
+			members := g.store.splitMembers(ranked, key.family, cfg.ClaudeSplit, tried)
+			name, release = g.starts.choose(v, members, st.ClaudeSessions, tried, session, key.family, now, turn)
 			if release != nil {
 				defer release()
 			}
