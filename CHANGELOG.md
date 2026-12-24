@@ -4,6 +4,7 @@
 
 - Claude gateway: `peeragent claude-pool compression on` gzips large requests to Anthropic, as Claude Code itself does on a direct connection. Mostly-text conversations upload about half as much. It is off by default, takes effect with the next request, and stops by itself if Anthropic refuses the encoding. A gateway started by an earlier version needs one restart to know the setting.
 - The gateway unpacks a gzip request from a client. It used to answer 400.
+- Claude accounts keep their priority order using their last reported usage until it resets, and the page shows quota and sign-in status apart from paused routing.
 
 ## v0.42.5
 
