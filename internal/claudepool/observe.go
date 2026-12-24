@@ -11,14 +11,8 @@ import (
 	"github.com/nklisch/peeragent/internal/accountpool"
 )
 
-// A full window with a known deadline stays spent across partial reads.
-// Only a newer reading of that window or its own reset can reopen it.
-func expiredSample(w accountpool.Window, now time.Time) bool {
-	return !w.ReadAt.IsZero() && now.Sub(w.ReadAt) > 2*interval && (w.Fraction > 0 || !w.ResetAt.After(now))
-}
-
-// A Messages reply may have just one shared window. Never erase a model
-// week on that account or give an old sample a new timestamp.
+// A reply can omit windows. Keep each reading and its timestamp until
+// that window resets or a newer reading replaces it.
 func recordWindows(st *accountpool.State, name string, windows []accountpool.Window, source string, at time.Time) {
 	if len(windows) == 0 {
 		return
@@ -35,9 +29,6 @@ func recordWindows(st *accountpool.State, name string, windows []accountpool.Win
 		for _, w := range old.Live(when) {
 			if w.ReadAt.IsZero() {
 				w.ReadAt = old.ReadAt
-			}
-			if expiredSample(w, when) {
-				continue
 			}
 			i := slices.IndexFunc(windows, func(x accountpool.Window) bool { return x.Window == w.Window })
 			if i < 0 {

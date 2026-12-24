@@ -386,7 +386,6 @@ const STATE_WORDS = {
   manual: ["manual", "off-pill"],
   spent: ["spent", "bad"],
   at_limit: ["at limit", "warn"],
-  stale: ["refresh due", "warn"],
   unread: ["not read", "warn"],
   has_room: ["has room", "ok"],
   waiting: ["waiting", "warn"],
@@ -706,25 +705,24 @@ function readLine(provider, account) {
     }, signIn ? "Sign in" : busy ? "Refreshing…" : "Refresh"));
 }
 
-// Pausing routing stops automatic usage reads. A provider hold or a full
-// window with a known reset still applies after the reading goes stale.
+// The gateway supplies the last reading for each unexpired window.
+// Show its age on the read line independently of account status.
 function claudeStatus(a, windows) {
   if (a.sign_in !== "signed_in") return a.sign_in;
   if (a.holds?.claude || a.holds?.[a.family]) return "spent";
-  if (windows.some(w => w.fraction === 0 && (!w.stale || w.reset_at))) return "spent";
+  if (windows.some(w => w.fraction === 0)) return "spent";
   if (a.cooldown_until) return "cooling";
-  if (a.groups[0].quota?.stale) return "stale";
   if (!windows.length) return "unread";
   if (windows.some(w => reachedLimit(w, usageLimit(a, w.window)))) return "at_limit";
   return a.enabled && a.automatic ? "ready" : "has_room";
 }
 
 function overview(pool, provider, a) {
+  const claude = provider === "claude";
   const groups = a.groups || [];
-  const windows = groups.flatMap(g => (g.quota?.windows || []).map(w => ({ ...w, group: g.group, stale: g.quota.stale })));
+  const windows = groups.flatMap(g => (g.quota?.windows || []).map(w => ({ ...w, group: g.group, stale: !claude && g.quota.stale })));
 
   const sorted = [...windows].sort((x, y) => x.fraction - y.fraction);
-  const claude = provider === "claude";
   const applicable = claude ? sorted.filter(w => ["5h", "weekly", "apps", a.family].includes(w.window)) : sorted;
   const state = claude ? claudeStatus(a, applicable) : a.place?.state || groups[0]?.state;
   const tight = state === "at_limit" ? applicable.find(w => reachedLimit(w, usageLimit(a, w.window)))

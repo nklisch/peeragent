@@ -40,9 +40,9 @@ type View struct {
 	Saved *SavedSummary `json:"saved,omitempty"`
 }
 
-// blockedUntil returns the last applicable deadline on this account.
+// blocked reports whether a limit applies and when it clears, if known.
 // Explicit pins bypass soft limits, never a provider hold or invalid login.
-func (a Account) blockedUntil(family string, pinned bool) time.Time {
+func (a Account) blocked(family string, pinned bool) (bool, time.Time) {
 	until := a.CooldownUntil
 	later := func(t time.Time) {
 		if t.After(until) {
@@ -52,29 +52,40 @@ func (a Account) blockedUntil(family string, pinned bool) time.Time {
 	later(a.Holds[general])
 	later(a.Holds[family])
 	q := a.Groups[0].Quota
-	if q != nil && !q.Stale {
+	if q != nil {
 		for _, w := range q.Windows {
 			if model(w.Window) && family != w.Window {
 				continue
 			}
 			if a.room(w, pinned) <= 1e-9 {
-				reset := w.ResetAt
-				if reset.IsZero() {
-					reset = q.ReadAt.Add(2 * interval)
+				if w.ResetAt.IsZero() {
+					return true, time.Time{}
 				}
-				later(reset)
+				later(w.ResetAt)
 			}
 		}
 	}
-	return until
+	return !until.IsZero(), until
 }
 
 func (a Account) available(family string, pinned bool) bool {
-	if !a.Enabled || a.SignIn != "signed_in" || !a.blockedUntil(family, pinned).IsZero() {
+	if !a.Enabled || a.SignIn != "signed_in" {
 		return false
 	}
+	blocked, _ := a.blocked(family, pinned)
 	q := a.Groups[0].Quota
-	return pinned || a.Automatic && q != nil && !q.Stale && len(q.Windows) > 0
+	return !blocked && (pinned || a.Automatic && q != nil && len(q.Windows) > 0)
+}
+
+func (a Account) unavailable(family string) accountpool.Place {
+	blocked, until := a.blocked(family, false)
+	p := accountpool.Unavailable(a.AccountStatus, "spent", until)
+	if blocked && p.State == "unknown" {
+		p.State, p.Reason = "spent", "limit reached"
+	} else if p.State == "spent" && a.available(general, false) {
+		p.Reason = family + " limit until"
+	}
+	return p
 }
 
 func (a Account) reset(family string) time.Time {
@@ -185,12 +196,8 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 		g.HeldUntil = a.Holds[general]
 		if q := state.Groups[general].Quota; q != nil {
 			g.Quota = &accountpool.QuotaView{Quota: *q, Stale: now.Sub(q.ReadAt) > 2*interval}
-			g.Quota.Windows = nil
-			for _, w := range q.Live(now) {
-				if expiredSample(w, now) && !g.Quota.Stale {
-					continue
-				}
-				g.Quota.Windows = append(g.Quota.Windows, w)
+			g.Quota.Windows = q.Live(now)
+			for _, w := range g.Quota.Windows {
 				if _, ok := limits[w.Window]; !ok {
 					limits[w.Window] = t.StopWeekly
 				}
@@ -213,7 +220,7 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 			a.Groups[0].State = "manual"
 		case a.available(general, false):
 			a.Groups[0].State = "ready"
-		case g.Quota != nil && !g.Quota.Stale && len(g.Quota.Windows) > 0:
+		case g.Quota != nil && len(g.Quota.Windows) > 0:
 			a.Groups[0].State = "spent"
 		}
 		v.Accounts = append(v.Accounts, a)
@@ -241,7 +248,7 @@ func (v View) firstBack(family string, accounts []Account, now time.Time) {
 		if !a.Enabled || !a.Automatic || a.SignIn != "signed_in" {
 			continue
 		}
-		until := a.blockedUntil(family, false)
+		_, until := a.blocked(family, false)
 		if until.After(now) || a.available(family, false) {
 			result.Include(a.Name, until, now)
 		}
@@ -280,11 +287,7 @@ func (v View) spendOrder(family string) accountpool.SpendOrder {
 	}
 	var rest []accountpool.Place
 	for _, a := range remaining.Accounts {
-		p := accountpool.Unavailable(a.AccountStatus, "spent", a.blockedUntil(family, false))
-		if p.State == "spent" && a.available(general, false) {
-			p.Reason = family + " limit until"
-		}
-		rest = append(rest, p)
+		rest = append(rest, a.unavailable(family))
 	}
 	order.Finish(rest)
 	return order

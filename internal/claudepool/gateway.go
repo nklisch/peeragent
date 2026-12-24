@@ -417,7 +417,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			scope = "account"
 			for _, a := range v.Accounts {
 				if a.Name == pin {
-					retry = a.blockedUntil(key.family, true)
+					_, retry = a.blocked(key.family, true)
 					if a.available(general, true) {
 						group = key.family
 					}

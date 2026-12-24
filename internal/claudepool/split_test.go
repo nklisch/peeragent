@@ -171,6 +171,42 @@ func TestSplitManualRebalance(t *testing.T) {
 	}
 }
 
+func TestSplitLastKnownUsage(t *testing.T) {
+	f := scratch(t, "first", "second", "third")
+	f.ready(t)
+	must(t, f.SetSplit(accountpool.ClaudeSplit{Enabled: true, Across: 2}))
+	now := time.Now().UTC()
+	later := now.Add(time.Hour)
+	must(t, f.Update(now, func(_ *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		recordWindows(st, "first", []accountpool.Window{
+			{Window: "weekly", Fraction: .5, ResetAt: later.Add(time.Hour)},
+			{Window: "opus", Fraction: .01, ResetAt: later.Add(time.Minute)},
+		}, accountpool.QuotaFromProbe, now)
+		recordWindows(st, "second", []accountpool.Window{{Window: "weekly"}}, accountpool.QuotaFromProbe, now)
+		recordWindows(st, "third", []accountpool.Window{{Window: "weekly", Fraction: .8}}, accountpool.QuotaFromProbe, later)
+		return nil, nil
+	}))
+	v, err := f.Snapshot(later)
+	must(t, err)
+	if !slices.Equal(v.Members["sonnet"], []string{"first", "third"}) || !slices.Equal(v.Members["opus"], []string{"third"}) {
+		t.Fatal("old readings must keep both priority and limits", v.Members)
+	}
+	must(t, f.Update(later, func(_ *accountpool.Config, st *accountpool.State) ([]accountpool.Event, error) {
+		recordWindows(st, "first", []accountpool.Window{{Window: "weekly", Fraction: .4}}, accountpool.QuotaFromJob, later)
+		return nil, nil
+	}))
+	v, err = f.Snapshot(later)
+	must(t, err)
+	if !slices.Equal(v.Members["opus"], []string{"third"}) {
+		t.Fatal("partial reading lost a model limit", v.Members)
+	}
+	v, err = f.Snapshot(later.Add(time.Minute))
+	must(t, err)
+	if !slices.Equal(v.Members["opus"], []string{"first", "third"}) {
+		t.Fatal("model reset did not restore priority", v.Members)
+	}
+}
+
 func TestSplitAllAvailable(t *testing.T) {
 	f := scratch(t, "signedout", "waiting", "low", "canceled", "full", "another", "backup")
 	f.ready(t)

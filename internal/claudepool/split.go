@@ -132,11 +132,7 @@ func (v View) splitOrder(ranked []Account, family string) accountpool.SpendOrder
 		p := accountpool.Place{Name: a.Name, State: "ready", Reason: "standby"}
 		switch {
 		case !a.available(family, false):
-			p = accountpool.Unavailable(a.AccountStatus, "spent", a.blockedUntil(family, false))
-			if p.State == "spent" && a.available(general, false) {
-				p.Reason = family + " limit until"
-			}
-			rest = append(rest, p)
+			rest = append(rest, a.unavailable(family))
 			continue
 		case a.Name == v.Routes[family]:
 			p.Reason = "split · next new session"
@@ -152,7 +148,7 @@ func (v View) splitOrder(ranked []Account, family string) accountpool.SpendOrder
 		if a.available(family, false) {
 			order.Entries = append(order.Entries, accountpool.Place{Name: a.Name, State: "ready", Reason: "outside split"})
 		} else {
-			rest = append(rest, accountpool.Unavailable(a.AccountStatus, "spent", a.blockedUntil(family, false)))
+			rest = append(rest, a.unavailable(family))
 		}
 	}
 	order.Finish(rest)

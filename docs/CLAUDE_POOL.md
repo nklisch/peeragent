@@ -133,14 +133,17 @@ The control sends no prompt. The CLI runs with telemetry, error reporting
 and automatic updates disabled. Its broader nonessential-traffic switch
 would also block usage reads. Replies can omit windows and reset times.
 A missing model window falls back to shared capacity. Partial Messages
-headers update only the reported windows. Readings over ten minutes old
-stop qualifying for automatic routing. The page displays the next
+headers update only the reported windows. Each window's last reading
+counts for routing and limits until its reset or a newer reading. If the
+reset time is unknown, a spent window waits for a new reading. The page
+shows the reading's age separately from account status. It displays the next
 automatic account per family and the last completed account when different.
 With the gateway off it shows a preview.
 
 `peeragent claude-pool check` requires fresh readings for every enabled
-account. A single stale reading can keep it waiting while other accounts
-serve turns. Use `peeragent claude-pool status` to see which routes work.
+account. A reading over ten minutes old can keep that diagnostic waiting
+even while the account serves turns. Use `peeragent claude-pool status`
+to see which routes work.
 
 After a restart, a pool with readable SQLite usage data can rebuild a
 zero-byte `state.json` on the next routing change. Account settings and
@@ -152,7 +155,8 @@ The five-hour and shared weekly limits apply to all models, including
 Fable. Each model week limits only that family. A full window with a known
 reset stays spent across partial reads until that reset or a newer reading
 of the same window. A Fable 429 without a named shared rejection holds
-only Fable. The account badge shows shared availability.
+only Fable. The account badge shows availability for the selected model.
+Pausing routing leaves the badge visible and stops automatic usage reads.
 
 Fable keeps its own account, even when general work moves. On a fresh
 choice it prefers the earliest Fable reset (weekly reset if missing), then
@@ -188,7 +192,7 @@ A partial stream is never replayed or promoted as a successful turn.
 Split mode applies to ordinary automatic traffic except Fable. **All
 available** (a zero top count) scans enabled automatic accounts by priority,
 breaking ties in configuration order. It skips signed-out accounts, holds,
-stale or missing usage and spent limits for the requested model. It counts
+missing usage and spent limits for the requested model. It counts
 each available subscription once and fills vacancies from the rest of
 the pool, including newly added accounts. **Top priorities only** fixes a
 range of distinct subscriptions before checking availability.

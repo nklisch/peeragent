@@ -109,8 +109,8 @@ func TestFableSplitAndAffinity(t *testing.T) {
 			t.Fatalf("wrong %s order: %v", family, entries)
 		}
 	}
-	if snapshot(cfg, st, now.Add(time.Hour)).Routes["fable"] != "" {
-		t.Fatal("routed on stale reading")
+	if got := snapshot(cfg, st, now.Add(time.Hour)).Routes["fable"]; got != "c" {
+		t.Fatal("lost a usable Fable reading before reset", got)
 	}
 }
 
