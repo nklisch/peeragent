@@ -477,7 +477,18 @@ func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, i
 		}
 		end := res.TurnEnd
 		if end == nil || end.Kind != jobs.TurnSuspended {
-			return res, endCode(end, res), nil
+			if !unbegunResume(job, res) {
+				return res, endCode(end, res), nil
+			}
+			next, nextCWD, err := s.retryResume(ctx, store, job, res, say)
+			if err != nil {
+				return res, WaitExitRefused, err
+			}
+			if next == "" {
+				return res, endCode(end, res), nil
+			}
+			id, cwd = next, nextCWD
+			continue
 		}
 		if res.Resume == nil && res.ContinuedBy != nil {
 			say(fmt.Sprintf("peeragent wait: job %s's session went on as job %s without its resume claim; following that job", id, res.ContinuedBy.ID))

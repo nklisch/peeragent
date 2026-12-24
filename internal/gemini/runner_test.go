@@ -190,7 +190,7 @@ func TestASlowResumeGetsItsTime(t *testing.T) {
 				limits.setupQuiet, limits.stallExtension = 2500*time.Millisecond, 5*time.Second
 			})
 			attempt, res, err, _ := attemptIn(t, context.Background(), dir, Options{Resume: "earlier"})
-			if err != nil || attempt.Outcome.Kind != tc.kind || res.Failure != tc.failure {
+			if err != nil || attempt.Outcome.Kind != tc.kind || res.Failure != tc.failure || res.BeforeWork != (tc.kind == KindFailed) {
 				t.Fatalf("outcome %+v, result %+v; %v", attempt.Outcome, res, err)
 			}
 			if tc.kind == KindFailed && !strings.Contains(attempt.Outcome.Message, "session/resume") {

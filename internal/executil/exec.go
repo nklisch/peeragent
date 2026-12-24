@@ -11,14 +11,17 @@ import (
 )
 
 type Result struct {
-	MemoryGuard       string
-	Memory            *MemoryStats
-	LeftRunning       []string
-	AuthRequired      bool
-	Interrupted       bool
-	Failure           string
-	FailureMessage    string
-	TurnStarted       bool
+	MemoryGuard    string
+	Memory         *MemoryStats
+	LeftRunning    []string
+	AuthRequired   bool
+	Interrupted    bool
+	Failure        string
+	FailureMessage string
+	TurnStarted    bool
+	// BeforeWork says the attempt ended before the agent ran a tool or wrote
+	// a word: the same prompt can be sent to its session again.
+	BeforeWork        bool
 	OutputLimit       bool
 	CapacityExhausted bool
 	UsageLimited      bool

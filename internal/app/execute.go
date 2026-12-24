@@ -233,6 +233,7 @@ func ResultFromExecution(delegation input.Delegation, execResult executil.Result
 			Account:         execResult.Account,
 			SessionAccount:  sessionAccountOf(delegation, execResult),
 			Attempts:        execResult.Attempts,
+			BeforeWork:      execResult.BeforeWork && status == result.StatusFailed,
 			Usage:           execResult.Usage,
 		},
 	}

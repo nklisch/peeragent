@@ -246,6 +246,7 @@ func (a Attempt) result(stdout, stderr string) Result {
 		RawStderr:      stderr,
 		AgentSession:   a.Session,
 		TurnStarted:    a.TurnStarted,
+		BeforeWork:     a.BeforeWork,
 		AgentLogPath:   a.LogPath,
 		Failure:        a.Outcome.Failure,
 		FailureMessage: a.Outcome.Message,
@@ -413,14 +414,10 @@ func findOption(options []configOption, match func(configOption) bool) (configOp
 	return configOption{}, false
 }
 
+// call sends a request before the prompt, giving agy's silence one extension
+// while its scope or the machine is under pressure.
 func (c *conversation) call(method string, params any, result any) error {
-	return c.callWithin(method, params, result, limits.setupQuiet)
-}
-
-// callWithin sends a request before the prompt, giving agy's silence one
-// extension while its scope or the machine is under pressure.
-func (c *conversation) callWithin(method string, params any, result any, quiet time.Duration) error {
-	return c.conn.callExtending(c.ctx, method, params, result, quiet, func() time.Duration {
+	return c.conn.callExtending(c.ctx, method, params, result, limits.setupQuiet, func() time.Duration {
 		memPct, cpuPct, _ := readScopePressure(c.scopeUnit)
 		machinePct, _ := readMachinePressure()
 		if max(memPct, cpuPct, machinePct) < limits.stallPressurePct {
@@ -531,16 +528,16 @@ func (c *conversation) sessionParams(id string) map[string]any {
 func (c *conversation) openSession() (sessionResult, error) {
 	var session sessionResult
 	if c.opts.Resume == "" {
-		err := c.callWithin("session/new", c.sessionParams(""), &session, limits.setupQuiet)
+		err := c.call("session/new", c.sessionParams(""), &session)
 		return session, err
 	}
-	err := c.callWithin("session/resume", c.sessionParams(c.opts.Resume), &session, limits.setupQuiet)
+	err := c.call("session/resume", c.sessionParams(c.opts.Resume), &session)
 	var rerr *rpcError
 	if err != nil && errors.As(err, &rerr) && resumeFallsBack(rerr) {
 		// load replays the history as updates; the turn ignores them until
 		// the prompt is sent.
 		session = sessionResult{}
-		err = c.callWithin("session/load", c.sessionParams(c.opts.Resume), &session, limits.setupQuiet)
+		err = c.call("session/load", c.sessionParams(c.opts.Resume), &session)
 	}
 	if err == nil && session.SessionID == "" {
 		session.SessionID = c.opts.Resume

@@ -257,7 +257,9 @@ allocated before that job exists, and only then launches the resume with the
 runners' answers as its prompt. Two followers cannot both claim; a follower
 that finds a claim follows the claimed job, and one whose claimer died (by its
 recorded process identity) starts the claimed job if it was created but never
-started, or clears the claim if it was never created. A turn whose folder was
+started, or clears the claim if it was never created. A resume that failed
+before any work began is claimed and launched again the same way, on the failed
+job, a few times (`internal/app/resume_retry.go`). A turn whose folder was
 removed is refused, or continued with `--fresh-in DIR` as a new conversation
 carrying its task, its start commit and its session's unread mail.
 

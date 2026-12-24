@@ -681,6 +681,7 @@ func runAsyncJob(req input.Request) error {
 		}
 		res.Metadata.JobID = job.ID
 		res.Metadata.CapacityRetries = attempt
+		app.AdviseUnbegunTurn(current, &res)
 		logPath := jobTargetLogPath(job)
 		if attempt > 0 {
 			logPath = filepath.Join(filepath.Dir(job.LogPath), fmt.Sprintf("target-retry-%d.log", attempt))

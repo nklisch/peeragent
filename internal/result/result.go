@@ -127,6 +127,9 @@ type Metadata struct {
 	// --resume goes; empty for agy's own sign-in.
 	SessionAccount string                    `json:"session_account,omitempty"`
 	Attempts       []executil.AccountAttempt `json:"attempts,omitempty"`
+	// BeforeWork says the run failed before the agent ran a tool or wrote a
+	// word, so nothing of its turn is lost and its prompt can be sent again.
+	BeforeWork bool `json:"before_work,omitempty"`
 	// Usage is the token usage reported by the target for this attempt, when
 	// its result envelope carries one.
 	Usage *executil.TokenUsage `json:"usage,omitempty"`

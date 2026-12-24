@@ -188,6 +188,8 @@ func didWork(res Result) bool {
 		if strings.Contains(line, `"command_execution"`) ||
 			strings.Contains(line, `"file_change"`) ||
 			strings.Contains(line, `"patch_apply"`) ||
+			strings.Contains(line, `"mcp_tool_call"`) ||
+			strings.Contains(line, `"web_search"`) ||
 			strings.Contains(line, `"turn.completed"`) {
 			return true
 		}

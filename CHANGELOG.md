@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.42.4
+
+- `peeragent wait` tries a suspended turn's resume again when it failed before any work began, for Codex and Antigravity: up to three times, after 30 seconds, one minute and two minutes. The chain used to end as failed.
+- Results carry `metadata.before_work` when a run failed before the agent did anything, and a failed resume's summary says that nothing is lost and which command resumes which job.
+
 ## v0.42.3
 
 - Antigravity jobs no longer die at the start on a busy machine with "Antigravity sent nothing for 2m0s while session/new waited" (or `session/resume`, or `initialize`). Antigravity's start and the backend it starts for its first session are silent, and behind a busy disk they have taken minutes. Each request before the prompt now gets ten minutes of silence, and two more when the machine is under CPU, memory or disk pressure; one that still says nothing is stopped as `local_stall`.

@@ -67,6 +67,7 @@ func execWithRunner(ctx context.Context, run executil.Runner, opts Options, stat
 	} else {
 		normalizeStreamResult(&result, *state)
 	}
+	result.BeforeWork = !didWork(result)
 	return result, err
 }
 

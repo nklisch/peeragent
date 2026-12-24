@@ -225,6 +225,12 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   `resume.failed`. Following that turn reports the refusal without retrying.
   A Codex resume retries a
   usage or capacity stop up to the suspended job's `--retry-capacity`, or 3.
+  A resume that failed before its agent ran a tool or wrote a word
+  (`metadata.before_work: true`) is tried again with the same prompt and
+  session, up to three times after 30 seconds, one minute and two minutes. Each
+  try is a new job, claimed in the failed job's `resume.json`, so any number of
+  followers try it once. This holds for Codex and Antigravity. A policy refusal
+  and a resume that moved to another account are not tried again.
   Exits `0` when the last turn finished, `1` when it failed, was canceled or
   was limited, and `4` when a resume could not start. Progress goes to stderr;
   the hand-off's result (with `turn_end`) to stdout.
