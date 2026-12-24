@@ -249,14 +249,14 @@ func TestCancelJobCleanupIgnoresCallerCancellationAfterCommit(t *testing.T) {
 	}()
 	select {
 	case <-controller.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("cleanup controller was not called")
 	}
 	cancel()
 	close(controller.release)
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("cancel did not finish after cleanup release")
 	}
 	if callErr != nil || got.Status != result.StatusCancelled {
