@@ -541,7 +541,11 @@ active containment mode is recorded in `metadata.memory_guard`.
 - `failure: "local_stall"`: an Antigravity turn's alive ping went unanswered
   while its own scope reported `>= 25%` memory or CPU "full" pressure over the
   last minute (`avg60`), and it remained unanswered after one stall extension;
-  the scope is stopped to free memory.
+  the scope is stopped to free memory. Also a request before the prompt that
+  stayed unanswered after its one extension on a machine under pressure: agy may
+  send nothing for 10 minutes while such a request waits, and 2 more when its
+  scope's pressure, or the machine's CPU, memory or IO "some" pressure, is
+  `>= 25%` over the last minute.
 - `failure: "scope_unavailable"`: a user service manager was present under
   `PEERAGENT_SCOPE=required`, but either the launch probe failed for 30 seconds
   before starting the agent or moving a child worker out of `peeragent.slice`

@@ -151,6 +151,7 @@ func TestResumeKeepsAProviderStop(t *testing.T) {
 
 func TestASilentAgyIsStoppedBeforeThePrompt(t *testing.T) {
 	shorten(t, func() { limits.setupQuiet = 300 * time.Millisecond })
+	machinePressure(t, 0)
 	dir, record := fakeAgy(t, fakeagy.Script{DeafAfter: "initialize"})
 	attempt, _, err, took := attemptIn(t, context.Background(), dir, Options{})
 	if err != nil || attempt.Outcome.Kind != KindFailed || !strings.Contains(attempt.Outcome.Message, "session/new") || !attempt.BeforeWork || took > 3*time.Second {
@@ -158,6 +159,45 @@ func TestASilentAgyIsStoppedBeforeThePrompt(t *testing.T) {
 	}
 	pid, _ := started(t, record)
 	assertGone(t, pid)
+}
+
+func machinePressure(t *testing.T, some float64) {
+	t.Helper()
+	scope, machine := readScopePressure, readMachinePressure
+	readScopePressure = func(string) (float64, float64, bool) { return 0, 0, true }
+	readMachinePressure = func() (float64, bool) { return some, true }
+	t.Cleanup(func() { readScopePressure, readMachinePressure = scope, machine })
+}
+
+// Opening a session starts agy's whole backend: it gets more time on a machine under pressure, but a dead agy is
+// stopped all the same.
+func TestASlowResumeGetsItsTime(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		delay    int
+		pressure float64
+		kind     Kind
+		failure  string
+	}{
+		{"past its own limit under pressure", 3500, 80, KindSuccess, ""},
+		{"past its own limit on an idle machine", 60000, 0, KindFailed, ""},
+		{"dead under pressure", 60000, 80, KindFailed, executil.FailureLocalStall},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			machinePressure(t, tc.pressure)
+			dir, _ := fakeAgy(t, fakeagy.Script{ResumeDelayMS: tc.delay, Reply: "ok"})
+			shorten(t, func() {
+				limits.setupQuiet, limits.stallExtension = 2500*time.Millisecond, 5*time.Second
+			})
+			attempt, res, err, _ := attemptIn(t, context.Background(), dir, Options{Resume: "earlier"})
+			if err != nil || attempt.Outcome.Kind != tc.kind || res.Failure != tc.failure {
+				t.Fatalf("outcome %+v, result %+v; %v", attempt.Outcome, res, err)
+			}
+			if tc.kind == KindFailed && !strings.Contains(attempt.Outcome.Message, "session/resume") {
+				t.Fatalf("message %q", attempt.Outcome.Message)
+			}
+		})
+	}
 }
 
 func TestAStalledTurnIsStopped(t *testing.T) {

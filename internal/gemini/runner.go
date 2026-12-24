@@ -79,10 +79,13 @@ var limits = struct {
 	// how long agy then gets to exit. Cancellation stops the worker 5 s after
 	// asking it to stop; agy's group is stopped well inside that.
 	cancel, cancelExit time.Duration
-	// setupQuiet is how long agy may send nothing while a request before the
-	// prompt waits. initialize answers in a quarter of a second offline, and
-	// a session opens in seconds.
-	setupQuiet time.Duration
+	// setupQuiet is how long agy may send nothing while a job's request before
+	// the prompt waits. agy usually answers in seconds, but its process start
+	// and the backend it starts for its first session are silent, and behind a
+	// busy disk they have taken minutes. A machine under pressure
+	// (stallPressurePct) grants one stallExtension more. probeQuiet is the same
+	// wait for a sign-in or quota probe, which runs no job.
+	setupQuiet, probeQuiet time.Duration
 	// A turn has no time limit: a long command keeps agy quiet for as long as
 	// it runs. After turnQuiet with no word from agy, peeragent asks whether
 	// agy still answers; with no answer, and nothing else, within
@@ -96,7 +99,8 @@ var limits = struct {
 	finish:           30 * time.Second,
 	cancel:           2 * time.Second,
 	cancelExit:       1500 * time.Millisecond,
-	setupQuiet:       2 * time.Minute,
+	setupQuiet:       10 * time.Minute,
+	probeQuiet:       2 * time.Minute,
 	turnQuiet:        5 * time.Minute,
 	aliveWithin:      time.Minute,
 	stallExtension:   2 * time.Minute,
@@ -104,8 +108,9 @@ var limits = struct {
 }
 
 var (
-	lookPath          = exec.LookPath
-	readScopePressure = executil.ScopePressure
+	lookPath            = exec.LookPath
+	readScopePressure   = executil.ScopePressure
+	readMachinePressure = executil.MachinePressure
 )
 
 // windowsOverride lets Gemini jobs run on Windows, accepting what
@@ -409,7 +414,20 @@ func findOption(options []configOption, match func(configOption) bool) (configOp
 }
 
 func (c *conversation) call(method string, params any, result any) error {
-	return c.conn.call(c.ctx, method, params, result, limits.setupQuiet)
+	return c.callWithin(method, params, result, limits.setupQuiet)
+}
+
+// callWithin sends a request before the prompt, giving agy's silence one
+// extension while its scope or the machine is under pressure.
+func (c *conversation) callWithin(method string, params any, result any, quiet time.Duration) error {
+	return c.conn.callExtending(c.ctx, method, params, result, quiet, func() time.Duration {
+		memPct, cpuPct, _ := readScopePressure(c.scopeUnit)
+		machinePct, _ := readMachinePressure()
+		if max(memPct, cpuPct, machinePct) < limits.stallPressurePct {
+			return 0
+		}
+		return limits.stallExtension
+	})
 }
 
 var initializeParams = map[string]any{
@@ -463,7 +481,11 @@ func (c *conversation) failed(err error) (turnEvidence, *Outcome, error) {
 		return turnEvidence{RPCError: rerr}, nil, nil
 	case errors.As(err, &silent):
 		c.stalled = true
-		return turnEvidence{}, &Outcome{Kind: KindFailed, Message: silent.Error()}, nil
+		outcome := &Outcome{Kind: KindFailed, Message: silent.Error()}
+		if silent.extended {
+			outcome.Failure = executil.FailureLocalStall
+		}
+		return turnEvidence{}, outcome, nil
 	default:
 		return turnEvidence{}, nil, nil
 	}
@@ -509,16 +531,16 @@ func (c *conversation) sessionParams(id string) map[string]any {
 func (c *conversation) openSession() (sessionResult, error) {
 	var session sessionResult
 	if c.opts.Resume == "" {
-		err := c.call("session/new", c.sessionParams(""), &session)
+		err := c.callWithin("session/new", c.sessionParams(""), &session, limits.setupQuiet)
 		return session, err
 	}
-	err := c.call("session/resume", c.sessionParams(c.opts.Resume), &session)
+	err := c.callWithin("session/resume", c.sessionParams(c.opts.Resume), &session, limits.setupQuiet)
 	var rerr *rpcError
 	if err != nil && errors.As(err, &rerr) && resumeFallsBack(rerr) {
 		// load replays the history as updates; the turn ignores them until
 		// the prompt is sent.
 		session = sessionResult{}
-		err = c.call("session/load", c.sessionParams(c.opts.Resume), &session)
+		err = c.callWithin("session/load", c.sessionParams(c.opts.Resume), &session, limits.setupQuiet)
 	}
 	if err == nil && session.SessionID == "" {
 		session.SessionID = c.opts.Resume

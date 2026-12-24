@@ -447,13 +447,13 @@ func ProbeWith(ctx context.Context, geminiDir string, during func(ctx context.Co
 
 func probe(ctx context.Context, conn *acpConn, cwd string, usage *usageAsker) Outcome {
 	var init initializeResult
-	err := conn.call(ctx, "initialize", initializeParams, &init, limits.setupQuiet)
+	err := conn.call(ctx, "initialize", initializeParams, &init, limits.probeQuiet)
 	var session sessionResult
 	if err == nil {
 		if refused := versionRefusal(init.AgentInfo.Version); refused != nil {
 			return *refused
 		}
-		err = conn.call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &session, limits.setupQuiet)
+		err = conn.call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &session, limits.probeQuiet)
 	}
 	if err == nil {
 		usage.useSession(session.SessionID)

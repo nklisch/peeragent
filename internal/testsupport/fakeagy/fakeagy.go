@@ -83,6 +83,9 @@ type Script struct {
 	// PromptDelayMS keeps the prompt open this long, silently, before the
 	// turn's updates and answer.
 	PromptDelayMS int `json:"prompt_delay_ms,omitempty"`
+	// ResumeDelayMS answers session/resume this late, silently, as an agy
+	// whose backend starts slowly does.
+	ResumeDelayMS int `json:"resume_delay_ms,omitempty"`
 	// EarlyRequest asks the client a permission before reading anything.
 	EarlyRequest bool `json:"early_request,omitempty"`
 	// Shell runs in agy's folder at the prompt, before the turn's updates, as
@@ -473,6 +476,7 @@ func (s *server) handle(id json.RawMessage, method string, params json.RawMessag
 		}
 		s.answer(id, s.open(session), nil)
 	case "session/resume":
+		time.Sleep(time.Duration(s.script.ResumeDelayMS) * time.Millisecond)
 		if s.script.ResumeError != nil {
 			s.answer(id, nil, s.script.ResumeError)
 			return

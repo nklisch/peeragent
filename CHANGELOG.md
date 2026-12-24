@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.42.3
+
+- Antigravity jobs no longer die at the start on a busy machine with "Antigravity sent nothing for 2m0s while session/new waited" (or `session/resume`, or `initialize`). Antigravity's start and the backend it starts for its first session are silent, and behind a busy disk they have taken minutes. Each request before the prompt now gets ten minutes of silence, and two more when the machine is under CPU, memory or disk pressure; one that still says nothing is stopped as `local_stall`.
+- Claude gateway: split mode chooses its accounts from all available subscriptions, and the page shows ready accounts first.
+
 ## v0.42.2
 
 - A launch no longer fails with "acquire job lock … pool.lock: timed out after 5s" on a busy machine. A new or resumed Codex or Antigravity job waits up to two minutes for its account pool, both to choose an account and to record how the run ended. Other commands still wait five seconds.

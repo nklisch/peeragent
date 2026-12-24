@@ -608,6 +608,15 @@ func ScopePressure(scopeRef string) (memFullAvg60, cpuFullAvg60 float64, ok bool
 	return readScopePressureDir(scopeCgroupDir(slice, unit))
 }
 
+// MachinePressure is the whole machine's highest CPU, memory or IO pressure:
+// the share of the last minute (avg60, percent) in which some task waited for
+// it. A process waiting behind a busy disk's locks shows little pressure of
+// its own, so a scope's figures can miss what holds it up. ok is false where
+// the kernel reports none.
+func MachinePressure() (someAvg60 float64, ok bool) {
+	return readMachinePressureDir("/proc/pressure")
+}
+
 // CurrentScopeUnit returns the systemd unit name holding the current process
 // on Linux, or "" elsewhere / when unavailable.
 func CurrentScopeUnit() string {

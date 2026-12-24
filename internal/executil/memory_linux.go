@@ -283,6 +283,20 @@ func readScopePressureDir(dir string) (memFullAvg60, cpuFullAvg60 float64, ok bo
 	return mem, cpu, true
 }
 
+func readMachinePressureDir(dir string) (float64, bool) {
+	highest, ok := 0.0, false
+	for _, name := range []string{"cpu", "memory", "io"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		if some, found := parsePressureAvg60(string(data), "some"); found {
+			highest, ok = max(highest, some), true
+		}
+	}
+	return highest, ok
+}
+
 func readPressureFullAvg60(path string) (float64, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -292,9 +306,13 @@ func readPressureFullAvg60(path string) (float64, bool) {
 }
 
 func parsePressureFullAvg60(text string) (float64, bool) {
+	return parsePressureAvg60(text, "full")
+}
+
+func parsePressureAvg60(text, kind string) (float64, bool) {
 	for _, line := range strings.Split(text, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 0 || fields[0] != "full" {
+		if len(fields) == 0 || fields[0] != kind {
 			continue
 		}
 		for _, field := range fields[1:] {

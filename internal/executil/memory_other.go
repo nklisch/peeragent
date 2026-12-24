@@ -18,6 +18,8 @@ func readCgroupProcs(dir string) []string { return nil }
 
 func readScopePressureDir(dir string) (float64, float64, bool) { return 0, 0, false }
 
+func readMachinePressureDir(dir string) (float64, bool) { return 0, false }
+
 func currentScopeUnitLinux() string { return "" }
 
 func inPeerSliceLinux() bool { return false }

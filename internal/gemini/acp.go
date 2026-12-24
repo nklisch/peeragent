@@ -49,10 +49,16 @@ var errAgentGone = errors.New("Antigravity's ACP server stopped answering")
 type silentError struct {
 	method string
 	quiet  time.Duration
+	// extended says the machine was under pressure and the request got more time.
+	extended bool
 }
 
 func (e *silentError) Error() string {
-	return fmt.Sprintf("Antigravity sent nothing for %s while %s waited; it was stopped", e.quiet, e.method)
+	load := ""
+	if e.extended {
+		load = " on a machine under heavy load"
+	}
+	return fmt.Sprintf("Antigravity sent nothing for %s%s while %s waited; it was stopped", e.quiet, load, e.method)
 }
 
 // acpConn is the client side of ACP over the agent's standard streams. Lines
@@ -162,12 +168,19 @@ func (c *acpConn) forget(id int64) {
 // JSON-RPC error comes back as *rpcError. When the agent sends nothing at all
 // for quiet, the call fails with *silentError.
 func (c *acpConn) call(ctx context.Context, method string, params any, result any, quiet time.Duration) error {
+	return c.callExtending(ctx, method, params, result, quiet, nil)
+}
+
+// callExtending is call with one extension of each silence: when quiet passes
+// with nothing sent, more names how much longer to wait, zero for none.
+func (c *acpConn) callExtending(ctx context.Context, method string, params any, result any, quiet time.Duration, more func() time.Duration) error {
 	id, reply, err := c.start(method, params)
 	if err != nil {
 		return err
 	}
 	timer := time.NewTimer(quiet)
 	defer timer.Stop()
+	extension := time.Duration(0)
 	for {
 		select {
 		case msg := <-reply:
@@ -185,10 +198,17 @@ func (c *acpConn) call(ctx context.Context, method string, params any, result an
 				return errAgentGone
 			}
 		case <-c.activity:
+			extension = 0
 			timer.Reset(quiet)
 		case <-timer.C:
+			if extension == 0 && more != nil {
+				if extension = more(); extension > 0 {
+					timer.Reset(extension)
+					continue
+				}
+			}
 			c.forget(id)
-			return &silentError{method: method, quiet: quiet}
+			return &silentError{method: method, quiet: quiet + extension, extended: extension > 0}
 		}
 	}
 }
