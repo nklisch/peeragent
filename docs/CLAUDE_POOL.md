@@ -168,6 +168,8 @@ A wait over 15 minutes moves to another eligible account without retrying
 early. When none can serve, the response reports the earliest known
 recovery. Request bodies are bounded at 128 MiB. Each session can run 40 requests at once, shared by its subagents.
 A full session queues its own requests while other sessions can still start.
+Each subscription serves up to 80 requests across all sessions and models.
+Requests waiting for a slot recheck routing before sending.
 Requests with no session identifier share a separate allowance. Each holds its
 place through streaming, retry waits and recording the outcome. The page
 shows active and queued requests. `peeragent claude-pool status` also shows

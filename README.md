@@ -520,7 +520,8 @@ and sessions active in the last hour. Choose **Rebalance once** to apply
 them on the next turn. A move can rebuild the prompt cache. Running replies
 finish normally. Changing the counts alone leaves existing pins intact.
 Turning split mode off clears the assignments. Each session can have up to
-40 requests active across all of its subagents. The gateway shows active and
+40 requests active across all of its subagents. Each subscription can serve
+80 concurrent requests across sessions. The gateway shows active and
 queued requests across sessions on the page.
 
 Ready accounts appear first, followed by unavailable accounts and then

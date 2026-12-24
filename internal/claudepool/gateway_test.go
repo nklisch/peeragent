@@ -656,13 +656,13 @@ func TestSessionQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := &gateway{}
 		for range 40 {
-			release := g.slots.acquire(t.Context(), "busy")
+			release, _ := g.slots.acquire(t.Context(), "busy", requestsPerSession)
 			defer release()
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go func() {
-			if slot := g.slots.acquire(ctx, "busy"); slot != nil {
+			if slot, _ := g.slots.acquire(ctx, "busy", requestsPerSession); slot != nil {
 				slot()
 				t.Error("41st request got a slot in a full session")
 			}
@@ -707,5 +707,65 @@ func TestGatewayIdentityRewrite(t *testing.T) {
 				t.Fatal("rewrote information outside account identity")
 			}
 		}
+	}
+}
+
+func TestPerAccountLimit(t *testing.T) {
+	f := active(t)
+	started := make(chan struct{}, 81)
+	release := make(chan struct{})
+	g := f.gateway(t, func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		accountReply(w, r)
+	})
+	defer close(release)
+	done := make(chan string, 81)
+	for i := range 80 {
+		go func() { done <- splitTurn(g, fmt.Sprint(i/40), "opus", fmt.Sprint(i), "local-test") }()
+	}
+	for range 80 {
+		select {
+		case <-started:
+		case got := <-done:
+			t.Fatal("request failed before upstream", got)
+		}
+	}
+	go func() { done <- splitTurn(g, "third", "sonnet", "", "local-test") }()
+	for g.counts().Waiting == 0 {
+		select {
+		case <-started:
+			t.Fatal("81st request reached busy account")
+		case got := <-done:
+			t.Fatal("queued request failed", got)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if c := g.counts(); c.Active != 80 || c.Sessions != 3 || c.Waiting != 1 || c.PerAccount != 80 {
+		t.Fatal(c)
+	}
+	// Changing eligibility while queued must affect the next upstream request.
+	_, err := f.SetEnabled("blue", false)
+	must(t, err)
+	release <- struct{}{}
+	if got := <-done; got != "p0" {
+		t.Fatal(got)
+	}
+	<-started
+	for range 80 {
+		release <- struct{}{}
+	}
+	green := 0
+	for range 80 {
+		switch got := <-done; got {
+		case "p1":
+			green++
+		case "p0":
+		default:
+			t.Fatal(got)
+		}
+	}
+	if c := g.counts(); green != 1 || c.Active != 0 || c.Waiting != 0 {
+		t.Fatal(green, c)
 	}
 }

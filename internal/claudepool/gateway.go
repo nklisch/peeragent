@@ -20,6 +20,7 @@ import (
 const (
 	maxBody            = 128 << 20
 	requestsPerSession = 40
+	requestsPerAccount = 80
 	patience           = 15 * time.Minute
 )
 
@@ -31,7 +32,8 @@ type gateway struct {
 	wait         func(context.Context, time.Duration) bool
 	branches     branches
 	starts       starts
-	slots        sessionSlots
+	slots        requestSlots
+	accounts     requestSlots
 	traffic      trafficCounters
 	transactions transactions
 }
@@ -65,7 +67,7 @@ func newGateway(s Store, source string) *gateway {
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
-			MaxIdleConnsPerHost: requestsPerSession,
+			MaxIdleConnsPerHost: requestsPerAccount,
 			IdleConnTimeout:     90 * time.Second, ResponseHeaderTimeout: patience, TLSHandshakeTimeout: 30 * time.Second,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				c, err := dialer.DialContext(ctx, network, addr)
@@ -233,9 +235,9 @@ func (g *gateway) send(r *http.Request, access string, body []byte) (*http.Respo
 	return g.client.Do(req)
 }
 
-func (g *gateway) attempt(r *http.Request, name string, m *message) (*http.Response, observation) {
+func (g *gateway) attempt(r *http.Request, name, uuid string, m *message) (*http.Response, observation) {
 	ctx := r.Context()
-	body, err := m.body(identity(g.store.ManagedAccountDir(name)))
+	body, err := m.body(uuid)
 	if err != nil {
 		return nil, observation{status: 400}
 	}
@@ -345,7 +347,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Reserve before buffering the body. All subagents share their session's
 	// allowance, so one busy parent can only queue its own children.
 	headerSession := r.Header.Get("X-Claude-Code-Session-Id")
-	release := g.slots.acquire(r.Context(), headerSession)
+	release, _ := g.slots.acquire(r.Context(), headerSession, requestsPerSession)
 	if release == nil {
 		return
 	}
@@ -372,12 +374,20 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// provisional slot first so conflicting IDs cannot deadlock two queues.
 	if key.session != headerSession {
 		release()
-		release = g.slots.acquire(r.Context(), key.session)
+		release, _ = g.slots.acquire(r.Context(), key.session, requestsPerSession)
 		if release == nil {
 			return
 		}
 	}
 	msg.family = key.family
+	// One allowance per subscription across sessions, models and aliases.
+	var accountKey string
+	var freeAccount func()
+	defer func() {
+		if freeAccount != nil {
+			freeAccount()
+		}
+	}()
 	tried := map[string]bool{}
 	last := 0
 	for r.Context().Err() == nil {
@@ -453,6 +463,26 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		uuid := identity(g.store.ManagedAccountDir(name))
+		bucket := "subscription/" + uuid
+		if uuid == "" {
+			bucket = "account/" + name
+		}
+		if freeAccount == nil || accountKey != bucket {
+			if freeAccount != nil {
+				freeAccount()
+			}
+			accountKey = bucket
+			var waited bool
+			freeAccount, waited = g.accounts.acquire(r.Context(), bucket, requestsPerAccount)
+			if freeAccount == nil {
+				return
+			}
+			// A login, provider hold or route may have changed while queued.
+			if waited {
+				continue
+			}
+		}
 		// A branch reservation balances concurrent first turns. Release a
 		// failed attempt unless a later turn already renewed that assignment.
 		accepted := false
@@ -464,7 +494,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}()
 		}
 		tried[name] = true
-		resp, o := g.attempt(r, name, &msg)
+		resp, o := g.attempt(r, name, uuid, &msg)
 		if r.Context().Err() != nil {
 			if resp != nil {
 				resp.Body.Close()
@@ -472,11 +502,15 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if o.skip {
+			freeAccount()
+			freeAccount = nil
 			last = o.status
 			continue
 		}
 		err = g.record(name, o, time.Now().UTC())
 		if o.failover() {
+			freeAccount()
+			freeAccount = nil
 			if resp != nil {
 				resp.Body.Close()
 			}

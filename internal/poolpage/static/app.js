@@ -273,7 +273,7 @@ function render() {
     const { gateway, routes, served } = view.claude;
     const traffic = view.claude.traffic;
     const routing = view.claude.split.enabled && $("family").value !== "fable" ? "new sessions" : "next automatic turn";
-    const activity = traffic ? traffic.active + " active · " + traffic.waiting + " queued · " + traffic.per_session + " per session" : routing;
+    const activity = traffic ? traffic.active + " active · " + traffic.waiting + " queued · " + traffic.per_session + " per session · " + traffic.per_account + " per account" : routing;
     setText($("claude-mode"), gateway ? "Gateway on · " + activity : "Gateway off · routing preview");
     renderSplit(view.claude);
     const renewalErr = view.claude_renewals_error || "";

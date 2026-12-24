@@ -15,6 +15,7 @@ import (
 // Completed turns and upstream rate limits count from process start.
 type Traffic struct {
 	PID        int   `json:"pid"`
+	PerAccount int   `json:"per_account"`
 	PerSession int   `json:"per_session"`
 	Sessions   int   `json:"sessions"`
 	Active     int   `json:"active"`
@@ -29,25 +30,25 @@ type trafficCounters struct {
 
 // Keep a queue only as long as it has requests. Anonymous requests
 // share the empty key. Waiting and canceled requests also own references.
-type sessionSlots struct {
+type requestSlots struct {
 	mu     sync.Mutex
-	queues map[string]*sessionQueue
+	queues map[string]*requestQueue
 }
 
-type sessionQueue struct {
+type requestQueue struct {
 	active chan struct{}
 	refs   int
 }
 
-func (s *sessionSlots) acquire(ctx context.Context, session string) func() {
+func (s *requestSlots) acquire(ctx context.Context, key string, limit int) (func(), bool) {
 	s.mu.Lock()
 	if s.queues == nil {
-		s.queues = make(map[string]*sessionQueue)
+		s.queues = make(map[string]*requestQueue)
 	}
-	q := s.queues[session]
+	q := s.queues[key]
 	if q == nil {
-		q = &sessionQueue{active: make(chan struct{}, requestsPerSession)}
-		s.queues[session] = q
+		q = &requestQueue{active: make(chan struct{}, limit)}
+		s.queues[key] = q
 	}
 	q.refs++
 	s.mu.Unlock()
@@ -57,28 +58,42 @@ func (s *sessionSlots) acquire(ctx context.Context, session string) func() {
 		defer s.mu.Unlock()
 		q.refs--
 		if q.refs == 0 {
-			delete(s.queues, session)
+			delete(s.queues, key)
 		}
+	}
+	release := func() { <-q.active; drop() }
+	select {
+	case q.active <- struct{}{}:
+		return release, false
+	default:
 	}
 	select {
 	case q.active <- struct{}{}:
-		return func() { <-q.active; drop() }
+		return release, true
 	case <-ctx.Done():
 		drop()
-		return nil
+		return nil, true
 	}
 }
 
 func (g *gateway) counts() Traffic {
 	g.slots.mu.Lock()
 	defer g.slots.mu.Unlock()
-	t := Traffic{PID: os.Getpid(), PerSession: requestsPerSession, Sessions: len(g.slots.queues),
+	t := Traffic{PID: os.Getpid(), PerSession: requestsPerSession, PerAccount: requestsPerAccount, Sessions: len(g.slots.queues),
 		Completed: g.traffic.completed.Load(), Limited: g.traffic.limited.Load()}
 	for _, q := range g.slots.queues {
 		active := len(q.active)
 		t.Active += active
 		t.Waiting += q.refs - active
 	}
+	// Requests waiting on an account already hold a session slot.
+	g.accounts.mu.Lock()
+	for _, q := range g.accounts.queues {
+		waiting := q.refs - len(q.active)
+		t.Active -= waiting
+		t.Waiting += waiting
+	}
+	g.accounts.mu.Unlock()
 	return t
 }
 
