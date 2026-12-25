@@ -65,59 +65,61 @@ func (s *Service) CancelJob(ctx context.Context, raw JobRequest) (result.Result,
 		terminalWinnerSet  bool
 		cancellationStored bool
 	)
-	if err := store.WithTerminalLock(job.ID, false, func() error {
-		// Before the terminal write, caller cancellation may safely abort the
-		// operation. There is deliberately no context check after WriteJobResult.
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	if err := jobs.Patiently(ctx, func() error {
+		return store.WithTerminalLock(job.ID, false, func() error {
+			// Before the terminal write, caller cancellation may safely abort the
+			// operation. There is deliberately no context check after WriteJobResult.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 
-		current, err := store.Load(job.ID)
-		if err != nil {
-			return err
-		}
-		job = current
+			current, err := store.Load(job.ID)
+			if err != nil {
+				return err
+			}
+			job = current
 
-		if jobs.IsTerminalStatus(current.Status) {
-			cancelResult, err = terminalJobResult(req, current)
-			return err
-		}
+			if jobs.IsTerminalStatus(current.Status) {
+				cancelResult, err = terminalJobResult(req, current)
+				return err
+			}
 
-		prior, exists, err := readStoredResult(current.ResultPath)
-		if err != nil {
-			return err
-		}
-		if exists && isTerminalResultStatus(prior.Status) && prior.Status != result.StatusCancelled {
-			current.Status = JobStatusFromResult(prior.Status)
+			prior, exists, err := readStoredResult(current.ResultPath)
+			if err != nil {
+				return err
+			}
+			if exists && isTerminalResultStatus(prior.Status) && prior.Status != result.StatusCancelled {
+				current.Status = JobStatusFromResult(prior.Status)
+				if _, err := store.SaveGuarded(current); err != nil {
+					return err
+				}
+				terminalWinner = prior
+				terminalWinnerSet = true
+				return nil
+			}
+
+			if exists && prior.Status == result.StatusCancelled {
+				// A prior cancel may have committed both terminal files and
+				// disconnected before process cleanup. Repair job.json without
+				// replacing its result, then continue cleanup below.
+				cancelResult = prior
+			} else {
+				cancelResult = cancelledJobResult(req, current)
+				cancelResult.PendingHeavySteps = pendingHeavy
+				if err := enrichJobResult(&cancelResult, current); err != nil {
+					return err
+				}
+				if err := WriteJobResult(current.ResultPath, cancelResult); err != nil {
+					return err
+				}
+			}
+			current.Status = jobs.StatusCancelled
 			if _, err := store.SaveGuarded(current); err != nil {
 				return err
 			}
-			terminalWinner = prior
-			terminalWinnerSet = true
+			cancellationStored = true
 			return nil
-		}
-
-		if exists && prior.Status == result.StatusCancelled {
-			// A prior cancel may have committed both terminal files and
-			// disconnected before process cleanup. Repair job.json without
-			// replacing its result, then continue cleanup below.
-			cancelResult = prior
-		} else {
-			cancelResult = cancelledJobResult(req, current)
-			cancelResult.PendingHeavySteps = pendingHeavy
-			if err := enrichJobResult(&cancelResult, current); err != nil {
-				return err
-			}
-			if err := WriteJobResult(current.ResultPath, cancelResult); err != nil {
-				return err
-			}
-		}
-		current.Status = jobs.StatusCancelled
-		if _, err := store.SaveGuarded(current); err != nil {
-			return err
-		}
-		cancellationStored = true
-		return nil
+		})
 	}); err != nil {
 		return result.Result{}, err
 	}

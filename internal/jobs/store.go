@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -461,6 +462,28 @@ func (s Store) WithJobLockBlocking(id string, fn func() error) error {
 		err := s.WithJobLock(id, func() error { ran = true; return fn() })
 		if ran || !errors.Is(err, ErrLockBusy) {
 			return err
+		}
+	}
+}
+
+// commandPatience is how long a command someone waits on keeps trying for a
+// lock another live process holds: a loaded machine can stall a holder far past
+// jobLockTimeout, and a message or a wait set given up on is lost.
+const commandPatience = 90 * time.Second
+
+// Patiently runs try again while it fails because a live process holds a lock,
+// for commandPatience at most. try must do nothing before it has the lock.
+func Patiently(ctx context.Context, try func() error) error {
+	deadline := time.Now().Add(commandPatience)
+	for pause := 250 * time.Millisecond; ; pause = min(2*pause, 4*time.Second) {
+		err := try()
+		if !errors.Is(err, ErrLockBusy) || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
 		}
 	}
 }

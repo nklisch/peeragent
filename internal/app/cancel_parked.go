@@ -24,62 +24,64 @@ func (s *Service) cancelParkedTurn(ctx context.Context, req JobRequest, store jo
 	}
 	reason := cmp.Or(req.Reason, "canceled while parked")
 	var next jobs.JobRef
-	err = store.WithTerminalLock(job.ID, false, func() error {
-		current, err := store.Load(job.ID)
-		if err != nil {
-			return err
-		}
-		if end, err = store.DeriveTurnEnd(current); err != nil {
-			return err
-		}
-		if end.Kind != jobs.TurnSuspended {
-			return nil // another cancel closed it
-		}
-		cont, err := store.FindContinuation(current, sessionRefs)
-		if err != nil {
-			return err
-		}
-		if cont.ContinuedBy != nil {
-			next = *cont.ContinuedBy
-			return nil
-		}
-		claim := jobs.ResumeClaim{Session: current.Session(), Turn: job.ID, CWD: current.CWD, ClaimedAt: time.Now().UTC()}
-		if cont.Claim != nil {
-			if cont.Claim.Failed == "" {
-				_, started, err := claimedJob(*cont.Claim)
-				if err != nil {
-					return err
-				}
-				if started || cont.Claim.Claimer != nil && !cont.Claim.Claimer.Gone() {
-					next = jobs.JobRef{ID: cont.Claim.Job, CWD: cont.Claim.CWD}
-					return nil
-				}
-			}
-			claim = *cont.Claim
-		}
-		claim.Claimer, claim.Failed = nil, reason
-		if err := store.ReplaceResumeClaim(job.ID, claim); err != nil {
-			return err
-		}
-		canceled := *end
-		canceled.Kind, canceled.Reason, canceled.SealedAt = jobs.TurnCanceled, reason, time.Now().UTC()
-		end, current.TurnEnd = &canceled, &canceled
-		current.Status = jobs.StatusCancelled
-		// The result, its archived copy and the index say the same, or a
-		// waiter would still read the parked turn's success.
-		stored, exists, err := readStoredResult(current.ResultPath)
-		if err != nil {
-			return err
-		}
-		if exists {
-			stored.Status, stored.TurnEnd = result.StatusCancelled, end
-			stored.Summary = parkedCanceled(job.ID, reason)
-			if err := WriteJobResult(current.ResultPath, stored); err != nil {
+	err = jobs.Patiently(ctx, func() error {
+		return store.WithTerminalLock(job.ID, false, func() error {
+			current, err := store.Load(job.ID)
+			if err != nil {
 				return err
 			}
-			publishSettled(current, &stored)
-		}
-		return store.Save(current)
+			if end, err = store.DeriveTurnEnd(current); err != nil {
+				return err
+			}
+			if end.Kind != jobs.TurnSuspended {
+				return nil // another cancel closed it
+			}
+			cont, err := store.FindContinuation(current, sessionRefs)
+			if err != nil {
+				return err
+			}
+			if cont.ContinuedBy != nil {
+				next = *cont.ContinuedBy
+				return nil
+			}
+			claim := jobs.ResumeClaim{Session: current.Session(), Turn: job.ID, CWD: current.CWD, ClaimedAt: time.Now().UTC()}
+			if cont.Claim != nil {
+				if cont.Claim.Failed == "" {
+					_, started, err := claimedJob(*cont.Claim)
+					if err != nil {
+						return err
+					}
+					if started || cont.Claim.Claimer != nil && !cont.Claim.Claimer.Gone() {
+						next = jobs.JobRef{ID: cont.Claim.Job, CWD: cont.Claim.CWD}
+						return nil
+					}
+				}
+				claim = *cont.Claim
+			}
+			claim.Claimer, claim.Failed = nil, reason
+			if err := store.ReplaceResumeClaim(job.ID, claim); err != nil {
+				return err
+			}
+			canceled := *end
+			canceled.Kind, canceled.Reason, canceled.SealedAt = jobs.TurnCanceled, reason, time.Now().UTC()
+			end, current.TurnEnd = &canceled, &canceled
+			current.Status = jobs.StatusCancelled
+			// The result, its archived copy and the index say the same, or a
+			// waiter would still read the parked turn's success.
+			stored, exists, err := readStoredResult(current.ResultPath)
+			if err != nil {
+				return err
+			}
+			if exists {
+				stored.Status, stored.TurnEnd = result.StatusCancelled, end
+				stored.Summary = parkedCanceled(job.ID, reason)
+				if err := WriteJobResult(current.ResultPath, stored); err != nil {
+					return err
+				}
+				publishSettled(current, &stored)
+			}
+			return store.Save(current)
+		})
 	})
 	if err != nil {
 		return res, false, err

@@ -258,25 +258,27 @@ func (s Store) ReadInbox(id string, deliver func([]Message) error) error {
 }
 
 func (s Store) ReadInboxContext(ctx context.Context, id string, deliver func([]Message) error) error {
-	return s.WithJobLock(id, func() error {
-		if _, err := s.Load(id); err != nil {
-			return err
-		}
-		m, err := MailboxSnapshotLocked(ctx, s, id)
-		if err != nil {
-			return err
-		}
-		if err := deliver(m.UnreadMessages()); err != nil {
-			return err
-		}
-		if len(m.unread) == 0 {
-			return nil
-		}
-		for _, index := range m.unread {
-			m.state.Entries[index] = inboxEntryState{Read: true}
-		}
-		m.state.advanceRead()
-		return s.writeInboxStateLocked(id, m.state)
+	return Patiently(ctx, func() error {
+		return s.WithJobLock(id, func() error {
+			if _, err := s.Load(id); err != nil {
+				return err
+			}
+			m, err := MailboxSnapshotLocked(ctx, s, id)
+			if err != nil {
+				return err
+			}
+			if err := deliver(m.UnreadMessages()); err != nil {
+				return err
+			}
+			if len(m.unread) == 0 {
+				return nil
+			}
+			for _, index := range m.unread {
+				m.state.Entries[index] = inboxEntryState{Read: true}
+			}
+			m.state.advanceRead()
+			return s.writeInboxStateLocked(id, m.state)
+		})
 	})
 }
 

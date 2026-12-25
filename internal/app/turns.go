@@ -43,6 +43,7 @@ var (
 	followInterval   = 2 * time.Second
 	claimerPatience  = 30 * time.Second
 	claimerPollEvery = time.Second
+	followRetryPause = 2 * time.Second
 )
 
 // ParkRequest registers handles in a turn's wait set: the current turn's
@@ -110,64 +111,66 @@ func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error
 		members[i].Required = !optional[strings.TrimSpace(handles[i].Given)]
 	}
 	receipt := ParkReceipt{JobID: req.JobID}
-	err = req.Store.WithJobLock(req.JobID, func() error {
-		current, err := req.Store.Load(req.JobID)
-		if err != nil {
-			return err
-		}
-		var set jobs.WaitSet
-		if req.Follower {
-			end, err := req.Store.DeriveTurnEnd(current)
+	err = jobs.Patiently(ctx, func() error {
+		return req.Store.WithJobLock(req.JobID, func() error {
+			current, err := req.Store.Load(req.JobID)
 			if err != nil {
 				return err
 			}
-			if end == nil || end.Kind != jobs.TurnSuspended || end.WaitSet == nil {
-				return fmt.Errorf("job %s is not a suspended turn; park --job adds to the wait set of a turn that ended suspended", req.JobID)
-			}
-			if claim, err := req.Store.ReadResumeClaim(req.JobID); err != nil || claim != nil {
+			var set jobs.WaitSet
+			if req.Follower {
+				end, err := req.Store.DeriveTurnEnd(current)
 				if err != nil {
 					return err
 				}
-				return fmt.Errorf("job %s was already resumed as job %s; its wait set is closed", req.JobID, claim.Job)
-			}
-			set = *end.WaitSet
-			receipt.Sealed = true
-			receipt.Added = mergeMembers(&set, members, req.First)
-			sealed := *end
-			sealed.WaitSet = &set
-			current.TurnEnd = &sealed
-			if err := req.Store.WriteWaitSet(req.JobID, set); err != nil {
-				return err
-			}
-			if err := req.Store.Save(current); err != nil {
-				return err
-			}
-		} else {
-			if report, err := req.Store.ReadReport(req.JobID); err != nil || report != nil {
+				if end == nil || end.Kind != jobs.TurnSuspended || end.WaitSet == nil {
+					return fmt.Errorf("job %s is not a suspended turn; park --job adds to the wait set of a turn that ended suspended", req.JobID)
+				}
+				if claim, err := req.Store.ReadResumeClaim(req.JobID); err != nil || claim != nil {
+					if err != nil {
+						return err
+					}
+					return fmt.Errorf("job %s was already resumed as job %s; its wait set is closed", req.JobID, claim.Job)
+				}
+				set = *end.WaitSet
+				receipt.Sealed = true
+				receipt.Added = mergeMembers(&set, members, req.First)
+				sealed := *end
+				sealed.WaitSet = &set
+				current.TurnEnd = &sealed
+				if err := req.Store.WriteWaitSet(req.JobID, set); err != nil {
+					return err
+				}
+				if err := req.Store.Save(current); err != nil {
+					return err
+				}
+			} else {
+				if report, err := req.Store.ReadReport(req.JobID); err != nil || report != nil {
+					if err != nil {
+						return err
+					}
+					return errors.New("this turn already finished with its report; a turn either parks or finishes")
+				}
+				prior, err := req.Store.ReadWaitSet(req.JobID)
 				if err != nil {
 					return err
 				}
-				return errors.New("this turn already finished with its report; a turn either parks or finishes")
+				if prior != nil {
+					set = *prior
+				}
+				receipt.Added = mergeMembers(&set, members, req.First)
+				if err := req.Store.WriteWaitSet(req.JobID, set); err != nil {
+					return err
+				}
 			}
-			prior, err := req.Store.ReadWaitSet(req.JobID)
-			if err != nil {
-				return err
+			receipt.Mode, receipt.Members = set.Mode, set.Members
+			for _, member := range set.Members {
+				if member.Ended {
+					receipt.Ended++
+				}
 			}
-			if prior != nil {
-				set = *prior
-			}
-			receipt.Added = mergeMembers(&set, members, req.First)
-			if err := req.Store.WriteWaitSet(req.JobID, set); err != nil {
-				return err
-			}
-		}
-		receipt.Mode, receipt.Members = set.Mode, set.Members
-		for _, member := range set.Members {
-			if member.Ended {
-				receipt.Ended++
-			}
-		}
-		return nil
+			return nil
+		})
 	})
 	return receipt, err
 }
@@ -238,18 +241,20 @@ func (s *Service) Finish(store jobs.Store, id, path string) (FinishReceipt, erro
 		kind = "report"
 	}
 	receipt := FinishReceipt{JobID: id, Report: jobs.TurnReport{Kind: kind, Path: abs, Text: string(text), At: time.Now().UTC()}}
-	err = store.WithJobLock(id, func() error {
-		set, err := store.ReadWaitSet(id)
-		if err != nil {
-			return err
-		}
-		if set != nil {
-			receipt.Dropped = len(set.Members)
-			if err := store.ClearWaitSet(id); err != nil {
+	err = jobs.Patiently(context.Background(), func() error {
+		return store.WithJobLock(id, func() error {
+			set, err := store.ReadWaitSet(id)
+			if err != nil {
 				return err
 			}
-		}
-		return store.WriteReport(id, receipt.Report)
+			if set != nil {
+				receipt.Dropped = len(set.Members)
+				if err := store.ClearWaitSet(id); err != nil {
+					return err
+				}
+			}
+			return store.WriteReport(id, receipt.Report)
+		})
 	})
 	return receipt, err
 }
@@ -451,13 +456,41 @@ type WaitRequest struct {
 // Follow waits for a job's turn to end and resumes each suspended turn once,
 // when its wait set ends, until a turn ends otherwise: that turn's result is
 // the hand-off. It returns the result with the wait's exit code.
+//
+// A lock another live process holds past the bounded wait ends nothing: the
+// follower tries again, with a growing pause, from the turn it had reached. It
+// is what wakes the job, and a loaded machine stalls a holder for longer.
 func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, int, error) {
+	pause, reached := followRetryPause, req.JobID
+	for {
+		res, code, err := s.follow(ctx, &req)
+		if !errors.Is(err, jobs.ErrLockBusy) || ctx.Err() != nil {
+			return res, code, err
+		}
+		if req.JobID != reached {
+			pause, reached = followRetryPause, req.JobID
+		}
+		if req.Say != nil {
+			req.Say(fmt.Sprintf("peeragent wait: %v; still following job %s, trying again in %s", err, req.JobID, pause))
+		}
+		select {
+		case <-ctx.Done():
+			return res, code, ctx.Err()
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, time.Minute)
+	}
+}
+
+// follow is Follow up to the first busy lock; req names the turn it reached.
+func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, int, error) {
 	say := req.Say
 	if say == nil {
 		say = func(string) {}
 	}
 	id, cwd := req.JobID, req.CWD
 	for {
+		req.JobID, req.CWD = id, cwd
 		res, err := s.awaitTerminal(ctx, JobRequest{CWD: cwd, JobID: id})
 		if err != nil {
 			return res, WaitExitRefused, err

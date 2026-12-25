@@ -13,6 +13,8 @@
 
 **Fixed**
 
+- `peeragent wait` no longer ends because a job's lock is busy for more than five seconds, which on a loaded machine left its parked job asleep. It says so and tries again, from the turn it had reached, for as long as another process holds the lock.
+- `tell`, `say`, `park`, `finish`, `inbox` and `--cancel` keep trying for a busy job lock for 90 seconds instead of five.
 - A finished turn keeps its result when a side record cannot be written or read, as on a full disk. Settling its messages, recording progress or reading its report could each turn it into `interrupted` or `failed`. `metadata.record_warning` names a failed settling.
 - Launches and turn ends no longer probe heavy for commands it never lists, which cost up to two seconds each.
 

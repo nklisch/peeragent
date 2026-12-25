@@ -128,47 +128,49 @@ func (s *Service) tellWithReceipt(ctx context.Context, raw JobRequest, from, tex
 		from = "launcher"
 	}
 	store := jobs.NewStore(req.CWD)
-	err = store.WithJobLock(req.JobID, func() error {
-		job, err := store.Load(req.JobID)
-		if err != nil {
-			return fmt.Errorf("load job %s: %w", req.JobID, err)
-		}
-		session := strings.TrimSpace(job.Session())
-		finished := jobs.IsTerminalStatus(job.Status)
-		if finished {
-			if !allowFinished {
-				return fmt.Errorf("job %s is finished; use --resume %s to continue", job.ID, resumeHint(session))
+	err = jobs.Patiently(ctx, func() error {
+		return store.WithJobLock(req.JobID, func() error {
+			job, err := store.Load(req.JobID)
+			if err != nil {
+				return fmt.Errorf("load job %s: %w", req.JobID, err)
 			}
-			if session == "" {
-				return fmt.Errorf("message not queued: job %s is finished and recorded no agent session to resume", job.ID)
+			session := strings.TrimSpace(job.Session())
+			finished := jobs.IsTerminalStatus(job.Status)
+			if finished {
+				if !allowFinished {
+					return fmt.Errorf("job %s is finished; use --resume %s to continue", job.ID, resumeHint(session))
+				}
+				if session == "" {
+					return fmt.Errorf("message not queued: job %s is finished and recorded no agent session to resume", job.ID)
+				}
 			}
-		}
-		mailbox, err := jobs.MailboxSnapshotLocked(ctx, store, job.ID)
-		if err != nil {
-			return err
-		}
-		support, err := store.MessagingSupport(job, mailbox)
-		if err != nil {
-			return err
-		}
-		if !finished && !support.Enabled && session == "" {
-			return fmt.Errorf("message not queued: job %s has no messaging inbox and no agent session to --resume; wait for its session to be recorded and try again", job.ID)
-		}
-		now := time.Now().UTC()
-		if err := store.AppendMessageLocked(job.ID, "inbox", jobs.Message{Time: now, From: from, Text: text}); err != nil {
-			return err
-		}
-		stats := mailbox.StatsAt(now)
-		if stats.InboxUnread == 0 || (stats.OldestUnreadAt != nil && now.Before(*stats.OldestUnreadAt)) {
-			stats.OldestUnreadAt = &now
-			stats.OldestUnreadAge = "0s"
-		}
-		stats.InboxUnread++
-		if stats.LastMessageAt == nil || now.After(*stats.LastMessageAt) {
-			stats.LastMessageAt = &now
-		}
-		receipt = TellReceipt{JobID: job.ID, Agent: job.Spec.Agent, Status: job.Status, AgentSession: session, MessageStats: stats, MessagingEnabled: support.Enabled, MessagingSource: support.Source, Warning: support.Warning}
-		return nil
+			mailbox, err := jobs.MailboxSnapshotLocked(ctx, store, job.ID)
+			if err != nil {
+				return err
+			}
+			support, err := store.MessagingSupport(job, mailbox)
+			if err != nil {
+				return err
+			}
+			if !finished && !support.Enabled && session == "" {
+				return fmt.Errorf("message not queued: job %s has no messaging inbox and no agent session to --resume; wait for its session to be recorded and try again", job.ID)
+			}
+			now := time.Now().UTC()
+			if err := store.AppendMessageLocked(job.ID, "inbox", jobs.Message{Time: now, From: from, Text: text}); err != nil {
+				return err
+			}
+			stats := mailbox.StatsAt(now)
+			if stats.InboxUnread == 0 || (stats.OldestUnreadAt != nil && now.Before(*stats.OldestUnreadAt)) {
+				stats.OldestUnreadAt = &now
+				stats.OldestUnreadAge = "0s"
+			}
+			stats.InboxUnread++
+			if stats.LastMessageAt == nil || now.After(*stats.LastMessageAt) {
+				stats.LastMessageAt = &now
+			}
+			receipt = TellReceipt{JobID: job.ID, Agent: job.Spec.Agent, Status: job.Status, AgentSession: session, MessageStats: stats, MessagingEnabled: support.Enabled, MessagingSource: support.Source, Warning: support.Warning}
+			return nil
+		})
 	})
 	return receipt, err
 }
@@ -317,50 +319,52 @@ func (s *Service) SayTo(ctx context.Context, raw JobRequest, target, text string
 
 	entry := jobs.Message{Time: time.Now().UTC(), To: dest, Text: messageBody(text), Status: "pending"}
 	refusal, queued := "", ""
-	err = store.WithJobLock(req.JobID, func() error {
-		var err error
-		job, err = store.Load(req.JobID)
-		if err != nil {
-			return fmt.Errorf("load job %s: %w", req.JobID, err)
-		}
-		entry.From = job.Spec.Agent
-		mailbox, err := jobs.MailboxSnapshotLocked(ctx, store, job.ID)
-		if err != nil {
-			return err
-		}
-		entry.ID = fmt.Sprintf("%s-%d", job.ID, len(mailbox.Outbox)+1)
-		var dup SayReceipt
-		dup, refusal = evaluateOutbox(mailbox.Outbox, entry.Time, text, entry.Text, dest, "job")
-		if dup.Status != "" {
-			receipt = dup
-			return nil
-		}
-		if refusal == "" {
-			if target != "" {
-				refusal = targetRefusal
-				queued = targetQueued
-			} else {
-				data, err := os.ReadFile(launcherFile(job))
-				if os.IsNotExist(err) {
-					queued = "no recorded native launcher inbox"
-				} else if err != nil {
-					return fmt.Errorf("read launcher channel: %w", err)
-				} else if err := json.Unmarshal(data, &channel); err != nil {
-					return fmt.Errorf("decode launcher channel: %w", err)
-				} else if channel.withToken(); channel.PeerJob == nil && (channel.ClaudeSocket == "" || channel.ClaudeToken == "") {
-					queued = "launcher has no safe native inbox; terminal input delivery is disabled"
+	err = jobs.Patiently(ctx, func() error {
+		return store.WithJobLock(req.JobID, func() error {
+			var err error
+			job, err = store.Load(req.JobID)
+			if err != nil {
+				return fmt.Errorf("load job %s: %w", req.JobID, err)
+			}
+			entry.From = job.Spec.Agent
+			mailbox, err := jobs.MailboxSnapshotLocked(ctx, store, job.ID)
+			if err != nil {
+				return err
+			}
+			entry.ID = fmt.Sprintf("%s-%d", job.ID, len(mailbox.Outbox)+1)
+			var dup SayReceipt
+			dup, refusal = evaluateOutbox(mailbox.Outbox, entry.Time, text, entry.Text, dest, "job")
+			if dup.Status != "" {
+				receipt = dup
+				return nil
+			}
+			if refusal == "" {
+				if target != "" {
+					refusal = targetRefusal
+					queued = targetQueued
+				} else {
+					data, err := os.ReadFile(launcherFile(job))
+					if os.IsNotExist(err) {
+						queued = "no recorded native launcher inbox"
+					} else if err != nil {
+						return fmt.Errorf("read launcher channel: %w", err)
+					} else if err := json.Unmarshal(data, &channel); err != nil {
+						return fmt.Errorf("decode launcher channel: %w", err)
+					} else if channel.withToken(); channel.PeerJob == nil && (channel.ClaudeSocket == "" || channel.ClaudeToken == "") {
+						queued = "launcher has no safe native inbox; terminal input delivery is disabled"
+					}
 				}
 			}
-		}
-		if refusal != "" {
-			entry.Status = "refused"
-			entry.Reason = refusal
-		} else if queued != "" {
-			entry.Status, entry.Reason = "queued", queued
-		} else {
-			entry.DeliveryAttempted = true
-		}
-		return store.AppendMessageLocked(job.ID, "outbox", entry)
+			if refusal != "" {
+				entry.Status = "refused"
+				entry.Reason = refusal
+			} else if queued != "" {
+				entry.Status, entry.Reason = "queued", queued
+			} else {
+				entry.DeliveryAttempted = true
+			}
+			return store.AppendMessageLocked(job.ID, "outbox", entry)
+		})
 	})
 	if err != nil {
 		return receipt, fmt.Errorf("say: %w; use your handback instead", err)
@@ -400,7 +404,9 @@ func (s *Service) SayTo(ctx context.Context, raw JobRequest, target, text string
 		entry.Status = "sent"
 		entry.Reason = "submitted to Claude Code's inbox; the protocol does not acknowledge acceptance"
 	}
-	err = store.WithJobLock(job.ID, func() error { return store.AppendMessageLocked(job.ID, "outbox", entry) })
+	err = jobs.Patiently(ctx, func() error {
+		return store.WithJobLock(job.ID, func() error { return store.AppendMessageLocked(job.ID, "outbox", entry) })
+	})
 	if err != nil {
 		return receipt, fmt.Errorf("record say outcome: %w; use your handback instead", err)
 	}
