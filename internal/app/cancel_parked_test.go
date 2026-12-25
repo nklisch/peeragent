@@ -26,7 +26,11 @@ func TestCancelClosesAParkedTurn(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the waiting client is a shell script")
 	}
-	if err := os.WriteFile(filepath.Join(heavyDir, "heavy"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+	client := filepath.Join(heavyDir, "heavy")
+	if err := os.Remove(client); err != nil { // the old one may still run
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(client, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	type end struct {

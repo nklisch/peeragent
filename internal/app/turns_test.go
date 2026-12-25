@@ -77,6 +77,7 @@ func suspendedTurn(t *testing.T, _ *Service, cwd string) jobs.Job {
 	if job.TurnEnd == nil || job.TurnEnd.Kind != jobs.TurnSuspended {
 		t.Fatalf("turn end %#v", job.TurnEnd)
 	}
+	t.Cleanup(func() { _ = jobs.CloseContinuation(id) })
 	return job
 }
 
