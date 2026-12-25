@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.42.7
+
+- A job's record no longer holds the token of its launcher's message inbox. `launcher.json` kept a copy of `CLAUDE_CODE_MESSAGING_TOKEN` (`claude_token`), where an agent reading the record could print it. `peeragent say` now takes the token from the private session registry, which keeps one per live Claude Code session. A job that an older version launched loses the field when it ends. This token opens one session's local message inbox; it is not an account's login.
+
 ## v0.42.6
 
 - Claude gateway: `peeragent claude-pool compression on` gzips large requests to Anthropic, as Claude Code itself does on a direct connection. Mostly-text conversations upload about half as much. It is off by default, takes effect with the next request, and stops by itself if Anthropic refuses the encoding. A gateway started by an earlier version needs one restart to know the setting.

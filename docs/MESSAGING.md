@@ -129,9 +129,12 @@ Sent, queued and refused entries are timestamped. Pending reservations and their
 outcomes share an ID; readers fold that journal without rescanning after delivery.
 
 At launch, an identifiable Claude Code launcher records
-`CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN` and
-`CLAUDE_CODE_SESSION_ID` as private `claude_socket`, `claude_token` and
-`claude_session` fields in `launcher.json` (mode 0600). Delivery sends one JSON
+`CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_SESSION_ID` as `claude_socket`
+and `claude_session` in `launcher.json` (mode 0600). The record never holds
+`CLAUDE_CODE_MESSAGING_TOKEN`, the inbox's password: agents read records. `say`
+takes it from the session registry below, which keeps one copy per live
+session. Jobs launched before v0.42.7 have it as `claude_token`; it is dropped
+when they end. Delivery sends one JSON
 auth line and one JSON user line; optional `session_id` binds the latter to the
 captured conversation. The runtime enqueues it separately from its terminal
 editor. A launcher that is itself a peer job instead records its job id and directory

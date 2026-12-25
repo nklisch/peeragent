@@ -279,6 +279,21 @@ func readRegisteredSessionFile(path string) (registeredSession, bool) {
 	return entry, true
 }
 
+// registeredToken is the inbox token of the session on socket, "" when it is
+// not registered. It takes no lock: files are replaced whole, and a sandboxed
+// job may read the registry but not write to it.
+func registeredToken(socket string) string {
+	dir, err := sessionRegistryDir()
+	if err != nil || socket == "" {
+		return ""
+	}
+	entry, ok := readRegisteredSessionFile(filepath.Join(dir, sessionFileName(socket)))
+	if !ok || cleanNonEmptyPath(entry.ClaudeSocket) != cleanNonEmptyPath(socket) {
+		return ""
+	}
+	return entry.ClaudeToken
+}
+
 func socketAcceptsConnection(ctx context.Context, socket string) bool {
 	if strings.TrimSpace(socket) == "" {
 		return false

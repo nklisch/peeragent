@@ -465,6 +465,7 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 	if err != nil {
 		return err
 	}
+	removeErr = errors.Join(removeErr, dropLauncherToken(job))
 	if session != "" {
 		removeErr = errors.Join(removeErr, jobs.IndexSessionJob(session, job.ID, job.CWD))
 	}

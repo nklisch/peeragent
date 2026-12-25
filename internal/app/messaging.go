@@ -19,10 +19,13 @@ import (
 	"github.com/nklisch/peeragent/internal/result"
 )
 
-// LauncherChannel is kept out of public job/result metadata. File mode 0600
-// protects the inbox address and token from other users, not from the trusted owner.
+// LauncherChannel is kept out of public job/result metadata. A job's record
+// names its launcher's inbox but never holds the inbox's token: agents read
+// records. The token stays in the session registry, one file per live session.
 type LauncherChannel struct {
-	ClaudeSocket  string            `json:"claude_socket,omitempty"`
+	ClaudeSocket string `json:"claude_socket,omitempty"`
+	// ClaudeToken is only read, from the record of a job launched before
+	// v0.42.7; FinishJob drops it.
 	ClaudeToken   string            `json:"claude_token,omitempty"`
 	ClaudeSession string            `json:"claude_session,omitempty"`
 	PeerJob       *jobs.InboxSource `json:"peer_job,omitempty"`
@@ -42,7 +45,8 @@ func recordLauncher(job jobs.Job) error {
 	claude := isClaudeCodeEnv()
 	if claude {
 		channel.ClaudeSocket = os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET")
-		channel.ClaudeToken = os.Getenv("CLAUDE_CODE_MESSAGING_TOKEN")
+		// Best effort: without the registry's token a question is queued.
+		_ = RegisterCurrentClaudeSession()
 		channel.ClaudeSession = os.Getenv("CLAUDE_CODE_SESSION_ID")
 	}
 	if channel.ClaudeSocket == "" && channel.PeerJob == nil {
@@ -52,7 +56,44 @@ func recordLauncher(job jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	return jobs.AtomicWriteFile(filepath.Join(filepath.Dir(job.LogPath), "launcher.json"), data, 0o600)
+	return jobs.AtomicWriteFile(launcherFile(job), data, 0o600)
+}
+
+func launcherFile(job jobs.Job) string {
+	return filepath.Join(filepath.Dir(job.LogPath), "launcher.json")
+}
+
+// withToken fills the inbox's token from the session registry, which has the
+// latest one; a token an older record still holds serves only without it.
+func (c *LauncherChannel) withToken() {
+	if token := registeredToken(c.ClaudeSocket); token != "" {
+		c.ClaudeToken = token
+	}
+}
+
+// dropLauncherToken takes the token out of a finished job's record, where
+// versions before v0.42.7 kept it. Everything else in the file stays.
+func dropLauncherToken(job jobs.Job) error {
+	path := launcherFile(job)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if _, held := fields["claude_token"]; !held {
+		return nil
+	}
+	delete(fields, "claude_token")
+	if data, err = json.Marshal(fields); err != nil {
+		return err
+	}
+	return jobs.AtomicWriteFile(path, data, 0o600)
 }
 
 type TellReceipt struct {
@@ -299,14 +340,14 @@ func (s *Service) SayTo(ctx context.Context, raw JobRequest, target, text string
 				refusal = targetRefusal
 				queued = targetQueued
 			} else {
-				data, err := os.ReadFile(filepath.Join(filepath.Dir(job.LogPath), "launcher.json"))
+				data, err := os.ReadFile(launcherFile(job))
 				if os.IsNotExist(err) {
 					queued = "no recorded native launcher inbox"
 				} else if err != nil {
 					return fmt.Errorf("read launcher channel: %w", err)
 				} else if err := json.Unmarshal(data, &channel); err != nil {
 					return fmt.Errorf("decode launcher channel: %w", err)
-				} else if channel.PeerJob == nil && (channel.ClaudeSocket == "" || channel.ClaudeToken == "") {
+				} else if channel.withToken(); channel.PeerJob == nil && (channel.ClaudeSocket == "" || channel.ClaudeToken == "") {
 					queued = "launcher has no safe native inbox; terminal input delivery is disabled"
 				}
 			}

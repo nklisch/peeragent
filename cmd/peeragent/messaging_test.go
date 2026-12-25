@@ -240,6 +240,39 @@ func TestSayLabelBoundsAndConversation(t *testing.T) {
 	if strings.Contains(string(encoded), "nonexistent-fake.socket") {
 		t.Fatal("private address exposed")
 	}
+	// No file of the job's record holds the launcher's token, and no command
+	// prints one an older or damaged record holds.
+	dir := filepath.Dir(job.LogPath)
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		data, _ := os.ReadFile(filepath.Join(dir, file.Name()))
+		if strings.Contains(string(data), "fixture-token") {
+			t.Fatalf("%s holds the launcher's token", file.Name())
+		}
+	}
+	for _, name := range []string{"job.json", "result.json", "launcher.json"} {
+		path := filepath.Join(dir, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		planted := strings.Replace(string(data), "{", `{"claude_token":"planted-token",`, 1)
+		if err := os.WriteFile(path, []byte(planted), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"job", job.ID}, {"job", job.ID, "--text"}, {"wait", job.ID, "--json"}, {"wait", job.ID, "--text"}, {"messages", job.ID}, {"--result", job.ID, "--cwd", root}, {"--status", job.ID, "--cwd", root}, {"list", "--checkout", root}, {"--jobs", "--cwd", root}} {
+		stdout, stderr, _ := messageCLI(t, job, args...)
+		if !strings.Contains(stdout, job.ID) && args[0] != "messages" {
+			t.Fatalf("%v read nothing: %s %s", args, stdout, stderr)
+		}
+		if strings.Contains(stdout+stderr, "planted-token") {
+			t.Fatalf("%v prints a token its record holds", args)
+		}
+	}
 }
 
 func TestSayQueuesWithoutSafeChannel(t *testing.T) {
@@ -577,7 +610,7 @@ func TestMessagingCapacityRetryRetainsChannelAndCarriesInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &channel); err != nil || channel.ClaudeSocket != os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET") || channel.ClaudeToken != "fixture-token" {
+	if err := json.Unmarshal(data, &channel); err != nil || channel.ClaudeSocket != os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET") || channel.ClaudeToken != "" || strings.Contains(string(data), "fixture-token") {
 		t.Fatalf("retry channel %#v %v", channel, err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nklisch/peeragent/internal/jobs"
+	"github.com/nklisch/peeragent/internal/result"
 )
 
 func TestSayUsesImmediatePeerLauncherInbox(t *testing.T) {
@@ -87,5 +88,24 @@ func TestSayUsesImmediatePeerLauncherInbox(t *testing.T) {
 				t.Fatalf("child outbox %#v %v", outbox, err)
 			}
 		})
+	}
+}
+
+func TestAFinishedJobLosesAnOlderRecordsToken(t *testing.T) {
+	cwd := t.TempDir()
+	store := jobs.NewStore(cwd)
+	job, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex"}, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcherFile(job), []byte(`{"claude_socket":"/run/a.sock","claude_token":"old-token","claude_session":"s","pane":"kept"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishJob(store, job, result.Result{Status: result.StatusSuccess}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(launcherFile(job))
+	if err != nil || strings.Contains(string(data), "token") || !strings.Contains(string(data), "/run/a.sock") || !strings.Contains(string(data), "kept") {
+		t.Fatalf("record %s %v", data, err)
 	}
 }

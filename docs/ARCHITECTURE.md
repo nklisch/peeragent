@@ -145,9 +145,10 @@ This enforces the per-job rate limit across concurrent senders without holding
 the lifecycle lock during a socket operation. A crashed sender's pending entry
 reserves its slot until the five-minute window expires.
 
-The launcher captures its native Claude inbox address, child token and session
-in a separate mode-0600 file before starting the worker. Public results never
-include that state. A shared execution context supplies job identity at the
+The launcher captures its native Claude inbox address and session in a separate
+mode-0600 file before starting the worker. The inbox's token stays in the
+session registry, never in a job's record. Public results never include that
+state. A shared execution context supplies job identity at the
 target process boundary, alongside terminal environment filtering; adapters do
 not own mailbox state. The inbox receives auth and user JSON lines with the
 mandatory origin/reply header. Native queueing is separate from terminal input.
