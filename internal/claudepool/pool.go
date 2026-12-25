@@ -148,6 +148,16 @@ func (s Store) MarkCanceled(name string) error {
 
 const interval = 5 * time.Minute
 
+// signInRetry is how often an account marked as needing sign-in is tried with
+// a usage read: a sign-in outage at the provider marks accounts whose login is
+// good. A signed-out account has no login to try.
+const signInRetry = 2 * interval
+
+func (s Store) signInRetryDue(name string, a accountpool.AccountState, now time.Time) bool {
+	return !a.NeedsSignIn.IsZero() && a.NeedsVerification == nil && now.Sub(a.NeedsSignIn) >= signInRetry &&
+		now.Sub(a.QuotaProbedAt) >= signInRetry && !missingLogin(s.ManagedAccountDir(name))
+}
+
 func (s Store) Probe(ctx context.Context, name string) (bool, error) {
 	if !valid(name) {
 		return false, errors.New("invalid label")
@@ -182,7 +192,7 @@ func (s Store) probe(ctx context.Context, name string, force bool) (bool, error)
 		}
 		a := st.Account(name)
 		if !force {
-			if !acc.Enabled || a.SignInBlocked() || a.Cooling(now) || a.UsageWaiting(now) || !a.Probing(now).IsZero() || now.Sub(a.QuotaProbedAt) < interval {
+			if !acc.Enabled || a.SignInBlocked() && !s.signInRetryDue(name, a, now) || a.Cooling(now) || a.UsageWaiting(now) || !a.Probing(now).IsZero() || now.Sub(a.QuotaProbedAt) < interval {
 				return nil, nil
 			}
 		} else {
@@ -291,6 +301,10 @@ func (s Store) probe(ctx context.Context, name string, force bool) (bool, error)
 			a.QuotaProbing, a.QuotaProbingOwner = time.Time{}, ""
 		}
 		a.QuotaProbedAt = finishAt
+		// The read used this login, so a mark older than the read is wrong.
+		if !a.NeedsSignIn.After(now) {
+			a.NeedsSignIn = time.Time{}
+		}
 		st.Accounts[name] = a
 		recordWindows(st, name, windows, accountpool.QuotaFromProbe, finishAt)
 		return nil, nil

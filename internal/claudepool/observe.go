@@ -112,6 +112,10 @@ func observe(status int, h http.Header, now time.Time, family string) observatio
 	return o
 }
 
+// providerFault is an answer about the provider, not about the account that
+// asked: every account would get it, so none is paused or passed over for it.
+func (o observation) providerFault() bool { return o.status >= 500 }
+
 func (o observation) transient() bool {
 	switch o.status {
 	case 429:
@@ -123,7 +127,7 @@ func (o observation) transient() bool {
 }
 
 func (o observation) failover() bool {
-	return o.status == 401 || o.status == 403 || o.status == 429 || o.transient()
+	return o.status == 401 || o.status == 403 || o.status == 429
 }
 
 // Record the provider decision at headers. Commit affinity only after the
@@ -147,6 +151,11 @@ func (g *gateway) record(name string, o observation, now time.Time) error {
 				a.Groups[key] = g
 			}
 		case o.failover():
+			// Requests failing together are one failure: only one that comes
+			// after a pause has ended lengthens the next.
+			if a.Cooling(now) && o.after == 0 {
+				break
+			}
 			a.Streak = min(a.Streak+1, 7)
 			wait := o.after
 			if wait > 0 {

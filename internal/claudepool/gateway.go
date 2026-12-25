@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -23,6 +24,9 @@ const (
 	requestsPerSession = 40
 	requestsPerAccount = 80
 	patience           = 15 * time.Minute
+	// providerPatience is the longest wait a failing provider can ask for
+	// here; a longer one goes to the client, which retries by itself.
+	providerPatience = 30 * time.Second
 )
 
 type gateway struct {
@@ -40,6 +44,8 @@ type gateway struct {
 	// compressTo is the only upstream whose requests may be compressed.
 	compressTo      string
 	compressRefused atomic.Bool
+	// drain is how long a stop waits for the answers already running.
+	drain time.Duration
 }
 
 type timedConn struct{ net.Conn }
@@ -82,7 +88,7 @@ func newGateway(s Store, source string) *gateway {
 			},
 		},
 	}
-	return &gateway{store: s, source: source, upstream: anthropic, compressTo: anthropic, client: client, wait: pause}
+	return &gateway{store: s, source: source, upstream: anthropic, compressTo: anthropic, drain: DrainLimit, client: client, wait: pause}
 }
 
 // Serve is an explicit cutover action. Neither installing the binary nor
@@ -92,9 +98,9 @@ func (s Store) Serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp4", address)
+	ln, err := listen()
 	if err != nil {
-		return busy
+		return err
 	}
 	defer ln.Close()
 	local, err := privateRead(filepath.Join(source, "placeholder_token"))
@@ -111,15 +117,30 @@ func (g *gateway) run(ctx context.Context, ln net.Listener) error {
 		return invalidStore
 	}
 	defer os.Remove(pid)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	defer g.client.CloseIdleConnections()
+	// Requests outlive the order to stop, for as long as drain allows.
+	requests, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
 	server := &http.Server{Handler: g, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: patience, IdleTimeout: 90 * time.Second,
-		MaxHeaderBytes: 64 << 10, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
-	go func() { <-ctx.Done(); _ = server.Close() }()
+		MaxHeaderBytes: 64 << 10, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return requests }}
+	stopping, end := context.WithCancel(ctx)
+	defer end()
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		<-stopping.Done()
+		limit, done := context.WithTimeout(requests, g.drain)
+		defer done()
+		if server.Shutdown(limit) != nil {
+			_ = server.Close()
+		}
+	}()
 	go g.poll(ctx)
-	go g.reportTraffic(ctx)
-	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	go g.reportTraffic(requests)
+	err := server.Serve(ln)
+	end()
+	<-drained
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return errors.New("Claude gateway stopped unexpectedly")
 	}
 	return nil
@@ -130,7 +151,8 @@ func (g *gateway) poll(ctx context.Context) {
 		v, err := g.store.Snapshot(time.Now().UTC())
 		if err == nil {
 			for _, a := range v.Accounts {
-				if a.Enabled && a.SignIn == "signed_in" && a.QuotaProbeDue {
+				retry := a.SignIn != "signed_in" && time.Since(a.SignInSince) >= signInRetry && !missingLogin(g.store.ManagedAccountDir(a.Name))
+				if a.Enabled && a.QuotaProbeDue && (a.SignIn == "signed_in" || retry) {
 					_, _ = g.store.Probe(ctx, a.Name)
 					if !pause(ctx, 2*time.Second) {
 						return
@@ -308,7 +330,7 @@ func (g *gateway) attempt(r *http.Request, name, uuid string, m *message) (*http
 			}
 			o.holds[m.family] = time.Now().UTC().Add(delay)
 		}
-		if attempt == 2 || o.after > patience {
+		if attempt == 2 || o.after > patience || o.providerFault() && o.after > providerPatience {
 			return resp, o
 		}
 		if resp != nil {
@@ -559,12 +581,25 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if resp == nil || o.status < 200 || o.status >= 300 {
 			if resp != nil {
-				resp.Body.Close()
+				defer resp.Body.Close()
+				switch o.status {
+				case 400, 404, 413, 422:
+					passError(w, resp)
+					return
+				}
 			}
 			if o.status < 400 || o.status > 599 {
 				o.status = 502
 			}
-			problem(w, o.status, time.Time{})
+			if !o.providerFault() {
+				problem(w, o.status, time.Time{})
+				return
+			}
+			var until time.Time
+			if o.after > 0 {
+				until = time.Now().Add(o.after)
+			}
+			writeProblem(w, o.status, until, fmt.Sprintf("Anthropic failed or could not be reached (%d); this is not a usage limit and no account is paused for it", o.status))
 			return
 		}
 		msg = message{}
@@ -579,6 +614,24 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+}
+
+// passError hands on the provider's own words about a request it refused.
+// Claude Code reads them: "prompt is too long" is how it knows to compact.
+func passError(w http.ResponseWriter, resp *http.Response) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil || !json.Valid(body) {
+		problem(w, resp.StatusCode, time.Time{})
+		return
+	}
+	for _, k := range []string{"Request-Id", "X-Should-Retry"} {
+		if v := resp.Header.Get(k); v != "" {
+			w.Header().Set(k, v)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
 }
 
 // Once headers are sent there is no path back to the retry loop. Observe

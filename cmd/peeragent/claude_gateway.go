@@ -23,7 +23,10 @@ import (
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
-const gatewayUnit = "peeragent-claude-gateway.service"
+const (
+	gatewayUnit   = "peeragent-claude-gateway.service"
+	gatewaySocket = "peeragent-claude-gateway.socket"
+)
 
 func serveGateway(ctx context.Context, serve func(context.Context) error) error {
 	// Keep the gateway available even if the Codex pool cannot be located.
@@ -92,7 +95,13 @@ func claudeCommand(ctx context.Context, out io.Writer, s claudepool.Store, p *in
 		if runtime.GOOS != "linux" {
 			return errors.New("rollback requires a Linux user service")
 		}
-		if exec.CommandContext(ctx, "systemctl", "--user", "disable", "--now", gatewayUnit).Run() != nil {
+		units := []string{"--user", "disable", "--now", gatewayUnit}
+		if dir, err := userUnitDir(); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, gatewaySocket)); err == nil {
+				units = append(units, gatewaySocket)
+			}
+		}
+		if exec.CommandContext(ctx, "systemctl", units...).Run() != nil {
 			return errors.New("could not stop the peeragent gateway")
 		}
 		if err := s.Restore(ctx); err != nil {
@@ -128,18 +137,31 @@ UMask=0077
 LimitCORE=0
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=%d
 
 [Install]
 WantedBy=default.target
-`, systemdQuote("PEERAGENT_CLAUDE_POOL_DIR="+s.Root))
+`, systemdQuote("PEERAGENT_CLAUDE_POOL_DIR="+s.Root), int((claudepool.DrainLimit + 30*time.Second).Seconds()))
+	// systemd holds the socket, so requests wait through a restart.
+	socket := fmt.Sprintf(`[Unit]
+Description=Socket of the peeragent Claude Messages gateway
+
+[Socket]
+ListenStream=%s
+Backlog=4096
+
+[Install]
+WantedBy=sockets.target
+`, claudepool.Address)
 	if dryRun {
-		fmt.Fprint(out, unit)
+		fmt.Fprint(out, unit+"\n"+socket)
 		return nil
 	}
-	if os.MkdirAll(dir, 0755) != nil || jobs.AtomicWriteFile(filepath.Join(dir, gatewayUnit), []byte(unit), 0644) != nil {
+	if os.MkdirAll(dir, 0755) != nil || jobs.AtomicWriteFile(filepath.Join(dir, gatewayUnit), []byte(unit), 0644) != nil ||
+		jobs.AtomicWriteFile(filepath.Join(dir, gatewaySocket), []byte(socket), 0644) != nil {
 		return errors.New("could not install the Claude gateway unit")
 	}
-	fmt.Fprintln(out, "Installed the Claude gateway unit. Activation is a separate cutover step.")
+	fmt.Fprintln(out, "Installed the Claude gateway unit and its socket. Activation is a separate cutover step.")
 	return nil
 }
 

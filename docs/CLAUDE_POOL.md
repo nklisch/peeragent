@@ -165,12 +165,29 @@ subscriptions that have spent their Fable week, then the earliest model
 reset or weekly reset, then priority. Explicit pins bypass configured
 thresholds but respect full windows and provider holds.
 The gateway honors independent model holds, shared resets and Retry-After.
-Permission failures cool down with increasing delays. A bare rate limit,
-transport failure or transient server error gets up to three attempts on
-one account, with two- and four-second delays extended by Retry-After.
-A wait over 15 minutes moves to another eligible account without retrying
-early. When none can serve, the response reports the earliest known
-recovery. Request bodies are bounded at 128 MiB. Each session can run 40 requests at once, shared by its subagents.
+A 5xx, a 529 (overloaded) or an unreachable provider says nothing about the
+account that met it. The gateway tries that account three times, with two- and
+four-second delays extended by a Retry-After of up to 30 seconds, and then
+hands the status and Retry-After to the client, which retries by itself. No
+account is paused, and no other is tried for it.
+
+A 429 that names a spent window holds the account, or only that model, until
+the window's reset. A 429 that names none gets the same three tries, then
+pauses the account for its Retry-After, or for 30 seconds doubling to 30
+minutes with each failure that comes after a pause has ended; requests that
+fail together count once. A refused permission (403) pauses it the same way.
+The request then goes to the next eligible account. When none can serve, the
+response reports the earliest known recovery.
+
+A 401 that survives one renewal marks the account as needing sign-in. While it
+still has a login, the gateway tries it again with a usage read every ten
+minutes and clears the mark when that succeeds.
+
+For 400, 404, 413 and 422, which concern the request, the provider's own JSON
+error goes to the client unchanged: Claude Code compacts on "prompt is too
+long".
+
+Request bodies are bounded at 128 MiB. Each session can run 40 requests at once, shared by its subagents.
 A full session queues its own requests while other sessions can still start.
 Each subscription serves up to 80 requests across all sessions and models.
 Requests waiting for a slot recheck routing before sending.
@@ -246,3 +263,25 @@ login passed readiness. A fresh Claude Code process received streamed text
 through the gateway using the same settings keys. The reverse move returned
 the rotated grant. Service commands were simulated. Real subscriptions and
 live session reconnection remain checks for the approved switch.
+
+## Restarting
+
+`install-service` writes `peeragent-claude-gateway.service` and
+`peeragent-claude-gateway.socket`. With the socket enabled, systemd holds the
+address: a stopping gateway takes no new request, lets the running answers end
+for up to five minutes, and new requests wait at the socket for the next
+process. Answers still running after five minutes are cut. A gateway installed
+before v0.42.8 listens by itself and cuts its answers when stopped, so the
+change to the socket does so once:
+
+```sh
+peeragent claude-pool install-service
+systemctl --user daemon-reload
+systemctl --user stop peeragent-claude-gateway.service
+systemctl --user enable --now peeragent-claude-gateway.socket
+systemctl --user start peeragent-claude-gateway.service
+```
+
+Afterwards `systemctl --user restart peeragent-claude-gateway.service` is
+enough. To stop the gateway for good, stop the socket too, or the next request
+starts it again.

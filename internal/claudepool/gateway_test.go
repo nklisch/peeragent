@@ -213,9 +213,9 @@ func TestProviderAndRetry(t *testing.T) {
 		want  []string
 		state string
 	}{
-		{"retry", 529, "", []string{"p0", "p0", "p0", "p1"}, "cooling"},
+		{"overloaded", 529, "", []string{"p0", "p0", "p0"}, "ready"},
 		{"rate", 429, "", []string{"p0", "p0", "p0", "p1"}, "cooling"},
-		{"long", 503, "901", []string{"p0", "p1"}, "cooling"},
+		{"long", 503, "901", []string{"p0"}, "ready"},
 		{"permission", 403, "", []string{"p0", "p1"}, "cooling"},
 		{"invalid", 401, "", []string{"p0", "p1"}, "needs_sign_in"},
 		{"week", 429, "3600", []string{"p0", "p1"}, "waiting"},
@@ -244,8 +244,8 @@ func TestProviderAndRetry(t *testing.T) {
 			s := httptest.NewServer(g)
 			defer s.Close()
 			want := 200
-			if tc.code == 400 {
-				want = 400
+			if tc.code == 400 || tc.code >= 500 {
+				want = tc.code
 			}
 			turn(t, s.URL, "opus", "local-test", "", want)
 			var got []string
@@ -255,7 +255,7 @@ func TestProviderAndRetry(t *testing.T) {
 			if !slices.Equal(got, tc.want) {
 				t.Fatal("wrong retry or failover sequence")
 			}
-			if len(tc.want) == 4 && (len(waits) != 2 || <-waits != 2*time.Second || <-waits != 4*time.Second) {
+			if len(tc.want) > 2 && (len(waits) != 2 || <-waits != 2*time.Second || <-waits != 4*time.Second) {
 				t.Fatal("wrong retry delay")
 			}
 			v := f.view(t)
@@ -265,8 +265,8 @@ func TestProviderAndRetry(t *testing.T) {
 			if tc.name == "week" && time.Until(v.Accounts[0].Holds[general]) < 2*time.Hour {
 				t.Fatal("ignored weekly hold")
 			}
-			if tc.name == "long" && time.Until(v.Accounts[0].CooldownUntil) < 890*time.Second {
-				t.Fatal("retried early")
+			if tc.code >= 500 && !v.Accounts[0].CooldownUntil.IsZero() {
+				t.Fatal("paused an account for the provider's failure")
 			}
 			if tc.code == 400 {
 				_, st, err := f.Load()

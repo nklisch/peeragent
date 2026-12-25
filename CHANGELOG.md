@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.42.8
+
+Claude gateway. Each change needs one restart of the gateway.
+
+- An overloaded or failing provider (5xx, 529) no longer pauses an account. Twelve requests meeting one overload used to pause every account for up to 30 minutes, reported as a usage limit. The gateway still tries three times, then hands the status and `Retry-After` to Claude Code. A true usage limit holds its account until the reset, as before.
+- Rate limits met by many requests at once count as one failure, so the pause starts at 30 seconds.
+- The provider's own error text reaches Claude Code for 400, 404, 413 and 422. "prompt is too long" was replaced with "Bad Request", which Claude Code cannot act on.
+- An account marked as needing sign-in is tried again every ten minutes while it still has a login.
+- A stopping gateway lets running answers finish for up to five minutes, and with the new systemd socket unit new requests wait for the next process. `docs/CLAUDE_POOL.md` has the steps to change over.
+
 ## v0.42.7
 
 - A job's record no longer holds the token of its launcher's message inbox. `launcher.json` kept a copy of `CLAUDE_CODE_MESSAGING_TOKEN` (`claude_token`), where an agent reading the record could print it. `peeragent say` now takes the token from the private session registry, which keeps one per live Claude Code session. A job that an older version launched loses the field when it ends. This token opens one session's local message inbox; it is not an account's login.
