@@ -50,6 +50,12 @@ func (s *Service) CancelJob(ctx context.Context, raw JobRequest) (result.Result,
 		return result.Result{}, fmt.Errorf("load async job %q: %w", req.JobID, err)
 	}
 
+	if jobs.IsTerminalStatus(job.Status) {
+		if res, closed, err := s.cancelParkedTurn(ctx, req, store, job); err != nil || closed {
+			return res, err
+		}
+	}
+
 	pid, _ := store.ReadPID(job.ID)
 	pendingHeavy, _ := heavy.Pending(pid, job.Session(), cancelLiveJobsLimit)
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.42.10
+
+**What changes for a caller**
+
+- `peeragent wait` now exits `1`, with `turn_end.kind: "unfinished"`, for a turn that exited normally but did not hand back: its launch declared `--returns KIND` and it ran no `peeragent finish --report`, or heavy jobs it submitted still run. Both used to be `finished`, exit `0`. `turn_end.reason` says which; `status` stays `success`, and a report that was handed back is still in `turn_end.report`.
+- A launch without `--returns` still finishes without a report, exit `0`.
+- `turn_end.live_unknown: true` means heavy did not answer within ten seconds when the turn ended, so an empty `turn_end.unwatched` says nothing. It does not change the exit code.
+- `turn_end.unwatched` and `pending_heavy_steps` list jobs that are placing, preparing, collecting or awaiting their client too, not only queued and running ones.
+
+- `peeragent --cancel JOB ["why"]` ends a parked job: its turn is never resumed, `list --parked` drops it, and its record, `--status` and `--wait` say `cancelled`, with `turn_end.kind: "canceled"` and the reason. It used to answer `success` and change nothing. The answer names the heavy jobs it leaves running. A follower waiting on it exits `1`. For a job already resumed it cancels nothing, exits `1` and names the id that runs now.
+
+**Fixed**
+
+- A finished turn keeps its result when a side record cannot be written or read, as on a full disk. Settling its messages, recording progress or reading its report could each turn it into `interrupted` or `failed`. `metadata.record_warning` names a failed settling.
+- Launches and turn ends no longer probe heavy for commands it never lists, which cost up to two seconds each.
+
 ## v0.42.9
 
 Claude gateway. Needs one restart, which lets running answers finish.

@@ -571,8 +571,9 @@ func waitForJobResult(ctx context.Context, req input.Request) error {
 
 func cancelJob(ctx context.Context, req input.Request) error {
 	res, err := applicationService.CancelJob(ctx, app.JobRequest{
-		CWD:   req.CWD,
-		JobID: req.CancelJobID,
+		CWD:    req.CWD,
+		JobID:  req.CancelJobID,
+		Reason: strings.TrimSpace(req.TaskText),
 	})
 	if err != nil {
 		return err

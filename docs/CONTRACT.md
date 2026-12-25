@@ -256,6 +256,12 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   launches without modifying that claim). Older suspended turns whose session
   went on without a claim still resolve through `continued_by` until no
   pre-claim parked turn remains.
+- `--cancel <job-id> ["why"]` on a parked turn nobody has resumed ends it: under
+  the turn's lock, `turn_end.kind` becomes `canceled` with the reason, and a
+  spent claim in `resume.json` keeps every follower from resuming it. The
+  answer's `status` is `cancelled` and `pending_heavy_steps` names the heavy
+  jobs it leaves running. The session can still be resumed by hand. A turn
+  already resumed is left alone; the error names the job that runs now.
 - `wait --parked` follows every suspended turn no follower has resumed yet.
 - `job <job-id>` reads one job by id: its result (the final message once it
   ended) with `turn_end`, the live `wait_set` and `report` while it runs,

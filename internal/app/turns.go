@@ -523,9 +523,15 @@ func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, i
 		}
 		say(fmt.Sprintf("peeragent wait: job %s suspended on %s (%s); waiting on them", id, describeMembers(*end.WaitSet), end.WaitSet.Mode))
 		waiter := heavyWaiter{dir: workdir, run: runCommand, say: say}
-		ends := waiter.waitMembers(ctx, *end.WaitSet)
+		waiting, stop := waitUntilClaimed(ctx, store, id)
+		ends := waiter.waitMembers(waiting, *end.WaitSet)
+		claimed := claimedMeanwhile(waiting)
+		stop(nil)
 		if ctx.Err() != nil {
 			return res, WaitExitRefused, ctx.Err()
+		}
+		if claimed {
+			continue // resumed or canceled elsewhere: read it again
 		}
 		next, err := s.resumeTurn(ctx, store, job, session, workdir, fresh, resumePrompt(job, end, ends, fresh))
 		if errors.Is(err, jobs.ErrClaimed) {

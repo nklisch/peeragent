@@ -25,6 +25,8 @@ type JobRequest struct {
 	LookupWarning string
 	CWD           string
 	JobID         string
+	// Reason is why a cancel ends a parked turn.
+	Reason string
 }
 
 // JobStatus returns the compact lifecycle state for one repository-local job.
