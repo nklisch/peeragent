@@ -46,6 +46,9 @@ type gateway struct {
 	compressRefused atomic.Bool
 	// drain is how long a stop waits for the answers already running.
 	drain time.Duration
+	// saveEvery is how often an ordinary answer's readings reach the disk;
+	// zero writes each at once.
+	saveEvery time.Duration
 }
 
 type timedConn struct{ net.Conn }
@@ -88,7 +91,7 @@ func newGateway(s Store, source string) *gateway {
 			},
 		},
 	}
-	return &gateway{store: s, source: source, upstream: anthropic, compressTo: anthropic, drain: DrainLimit, client: client, wait: pause}
+	return &gateway{store: s, source: source, upstream: anthropic, compressTo: anthropic, drain: DrainLimit, saveEvery: saveEvery, client: client, wait: pause}
 }
 
 // Serve is an explicit cutover action. Neither installing the binary nor
@@ -137,9 +140,11 @@ func (g *gateway) run(ctx context.Context, ln net.Listener) error {
 	}()
 	go g.poll(ctx)
 	go g.reportTraffic(requests)
+	go g.save(requests)
 	err := server.Serve(ln)
 	end()
 	<-drained
+	g.flush()
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return errors.New("Claude gateway stopped unexpectedly")
 	}

@@ -28,6 +28,7 @@ func (f rehearsal) gateway(t *testing.T, handler http.HandlerFunc) *gateway {
 	t.Cleanup(up.Close)
 	g := newGateway(f.Store, f.source)
 	g.upstream = up.URL
+	g.saveEvery = 0
 	t.Cleanup(g.client.CloseIdleConnections)
 	return g
 }
@@ -438,6 +439,7 @@ func TestProviderDeadlinesAndPartialUpdates(t *testing.T) {
 		t.Fatal("wrong reset")
 	}
 	g := newGateway(f.Store, f.source)
+	g.saveEvery = 0
 	must(t, g.record("blue", o, now))
 	must(t, g.record("blue", observation{status: 200, windows: []accountpool.Window{{ID: "5h", Window: "5h", Fraction: .8}}}, now.Add(time.Minute)))
 	v := f.view(t)

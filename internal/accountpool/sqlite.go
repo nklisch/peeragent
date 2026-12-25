@@ -19,7 +19,14 @@ import (
 )
 
 const database = "pool.sqlite"
-const fullHistory = 7 * 24 * time.Hour
+
+// Readings are kept whole for fullHistory, then the last of each hour until
+// allHistory. The page shows an account's newest 24. Every write reads and syncs
+// parts of this file under the pool's lock, so it has to stay small.
+const (
+	fullHistory = 2 * time.Hour
+	allHistory  = 90 * 24 * time.Hour
+)
 
 // Callers hold pool.lock except for a read-only plan. Keep transactions short
 // and use the default rollback journal so copying a closed database suffices.
@@ -196,11 +203,26 @@ func save(db *sql.DB, now time.Time, quota []byte, history []QuotaHistoryEntry, 
 		}
 		end := now.Add(-fullHistory).Truncate(time.Hour).UnixNano()
 		if start < end {
+			// One hour that holds readings a write: a backlog read through a
+			// cold database at once would hold the pool's lock for minutes.
+			var first sql.NullInt64
+			if err = tx.QueryRow("SELECT min(stamp) FROM history WHERE stamp>=?", start).Scan(&first); err != nil {
+				return err
+			}
+			if first.Valid {
+				start = max(start, time.Unix(0, first.Int64).Truncate(time.Hour).UnixNano())
+				end = min(end, start+int64(time.Hour))
+			}
+		}
+		if start < end {
 			_, err = tx.Exec(`DELETE FROM history WHERE id IN (
     SELECT id FROM (SELECT id,row_number() OVER (
      PARTITION BY account,family,stamp/3600000000000 ORDER BY stamp DESC,id DESC
     ) AS n FROM history WHERE stamp>=? AND stamp<?) WHERE n>1)`, start, end)
 			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec("DELETE FROM history WHERE stamp<?", now.Add(-allHistory).UnixNano()); err != nil {
 				return err
 			}
 			if _, err = tx.Exec("UPDATE current SET compacted=? WHERE id=1", end); err != nil {

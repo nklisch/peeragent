@@ -60,13 +60,15 @@ func (s Store) RegisterWorker(id, attempt string, worker ProcessIdentity) error 
 		if err != nil {
 			return err
 		}
+		if job.Attempt == attempt && job.Worker != nil && sameProcess(*job.Worker, worker) {
+			// Its own registration was first; it may even have finished, and
+			// a quick worker is no failed launch.
+			return nil
+		}
 		if IsTerminalStatus(job.Status) || job.Attempt != attempt {
 			return ErrAttemptSuperseded
 		}
 		if job.Worker != nil {
-			if sameProcess(*job.Worker, worker) {
-				return nil
-			}
 			return ErrAttemptSuperseded
 		}
 		job.Worker = &worker

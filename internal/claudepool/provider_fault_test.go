@@ -56,6 +56,7 @@ func TestAnOverloadPausesNoAccount(t *testing.T) {
 func TestLimitsMetTogetherPauseOnce(t *testing.T) {
 	f := active(t)
 	g := newGateway(f.Store, f.source)
+	g.saveEvery = 0
 	now := time.Now().UTC()
 	for range 12 {
 		must(t, g.record("blue", observation{status: 429}, now))

@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.42.9
+
+Claude gateway. Needs one restart, which lets running answers finish.
+
+- An answer no longer waits for the pool's disk. The gateway used to write and sync its database for each answer before passing on the first word, seconds on a busy disk, and requests queued behind each other's writes. Usage and routing are now kept in memory and written every ten seconds; limits, pauses and sign-in stops are still written at once.
+- `claude-pool status` and other commands no longer time out on `pool.lock` behind the gateway.
+- Usage readings are kept whole for two hours instead of a week, then hourly for 90 days, thinned one hour with each write.
+
+Jobs:
+
+- A worker that finishes before its launcher has noted it no longer turns the launch into a failure.
+
 ## v0.42.8
 
 Claude gateway. Each change needs one restart of the gateway.

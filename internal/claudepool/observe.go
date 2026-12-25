@@ -133,7 +133,11 @@ func (o observation) failover() bool {
 // Record the provider decision at headers. Commit affinity only after the
 // complete reply, and only if no other turn or manual takeover moved it.
 func (g *gateway) record(name string, o observation, now time.Time) error {
-	return g.update(now, func(c *accountpool.Config, st *accountpool.State) {
+	save := func(op change) error { return g.update(now, op) }
+	if o.status >= 200 && o.status < 300 && len(o.holds) == 0 {
+		save = g.later // nothing here stops an account: the answer need not wait
+	}
+	return save(func(c *accountpool.Config, st *accountpool.State) {
 		if !c.Has(name) {
 			return
 		}
@@ -181,7 +185,7 @@ func (g *gateway) record(name string, o observation, now time.Time) error {
 
 func (g *gateway) commit(name, family string, previous map[string]string, automatic bool, session string, started time.Time) error {
 	now := time.Now().UTC()
-	return g.update(now, func(cfg *accountpool.Config, st *accountpool.State) {
+	return g.later(func(cfg *accountpool.Config, st *accountpool.State) {
 		if !cfg.Has(name) {
 			return
 		}

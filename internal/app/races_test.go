@@ -149,6 +149,18 @@ func TestAbandonedStartAndDelayedChild(t *testing.T) {
 	if err := store.RegisterWorker(other.ID, other.Attempt, dead); !errors.Is(err, jobs.ErrAttemptSuperseded) {
 		t.Fatalf("a second worker registered: %v", err)
 	}
+	// A worker that finished before its launcher noted it is no failed launch.
+	finished := other
+	if finished, err = store.Load(other.ID); err != nil {
+		t.Fatal(err)
+	}
+	finished.Status = jobs.StatusComplete
+	if err := store.Save(finished); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterWorker(other.ID, other.Attempt, jobs.SelfIdentity()); err != nil {
+		t.Fatalf("a quick worker: %v", err)
+	}
 	if err := store.RegisterWorker(other.ID, "an-older-attempt", jobs.SelfIdentity()); !errors.Is(err, jobs.ErrAttemptSuperseded) {
 		t.Fatalf("a superseded attempt registered: %v", err)
 	}
