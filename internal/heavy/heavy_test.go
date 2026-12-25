@@ -11,31 +11,12 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) {
 	if os.Getenv("PEERAGENT_FAKE_HEAVY") == "1" {
-		if path := os.Getenv("FAKE_HEAVY_CALL_LOG"); path != "" {
-			file, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
-			if file != nil {
-				fmt.Fprintln(file, strings.Join(os.Args[1:], " "))
-				file.Close()
-			}
-		}
 		switch strings.Join(os.Args[1:], " ") {
-		case "--help":
-			if os.Getenv("FAKE_HEAVY_LEGACY") != "1" {
-				fmt.Print("usage: heavy {ls,whoami} ...")
-			} else {
-				fmt.Print("usage: heavy [options] command ...")
-			}
-			os.Exit(0)
-		case "whoami":
-			fmt.Print(os.Getenv("FAKE_HEAVY_OWNER"))
-			os.Exit(0)
-		case "ls --json":
-			fmt.Print(os.Getenv("FAKE_HEAVY_JOBS"))
-			os.Exit(0)
 		case "receive":
 			fmt.Print(os.Getenv("HEAVY_PARENT_SESSIONS"))
 			os.Exit(0)
@@ -67,21 +48,19 @@ func fakeHeavy(t *testing.T) string {
 
 func TestLaunchLineageEnvironmentReceived(t *testing.T) {
 	path := fakeHeavy(t)
-	for _, tc := range []struct{ name, whoami, heavy, codex, inherited, want string }{
-		{"whoami", "launcher", "fallback", "thread", "ancestor", "ancestor:launcher"},
-		{"heavy session", "", "fallback", "thread", "", "fallback"},
-		{"codex thread", "", "", "thread", "ancestor", "ancestor:thread"},
-		{"none", "", "", "", "ancestor", "ancestor"},
+	for _, tc := range []struct{ name, heavy, codex, inherited, want string }{
+		{"heavy session", "fallback", "thread", "", "fallback"},
+		{"codex thread", "", "thread", "ancestor", "ancestor:thread"},
+		{"none", "", "", "ancestor", "ancestor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("FAKE_HEAVY_OWNER", tc.whoami)
 			t.Setenv("HEAVY_SESSION", tc.heavy)
 			t.Setenv("CODEX_THREAD_ID", tc.codex)
 			t.Setenv("HEAVY_PARENT_SESSIONS", tc.inherited)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			t.Setenv("CLAUDE_SESSION_ID", "")
 			cmd := exec.Command(path, "receive")
-			cmd.Env = LaunchEnvironment(os.Environ(), t.TempDir())
+			cmd.Env = LaunchEnvironment(os.Environ())
 			data, err := cmd.Output()
 			if err != nil || string(data) != tc.want {
 				t.Fatalf("received %q, %v; want %q", data, err, tc.want)
@@ -94,7 +73,6 @@ func TestLaunchLineageEnvironmentReceived(t *testing.T) {
 // fails and the lineage comes from the environment in the client's own order.
 func TestLaunchLineageFromClaudeSession(t *testing.T) {
 	path := fakeHeavy(t)
-	t.Setenv("FAKE_HEAVY_LEGACY", "1")
 	for _, tc := range []struct{ name, heavy, codex, claudeCode, claude, inherited, want string }{
 		{"claude code session", "", "", "launcher", "", "", "launcher"},
 		{"claude session", "", "", "", "older", "", "older"},
@@ -111,7 +89,7 @@ func TestLaunchLineageFromClaudeSession(t *testing.T) {
 			t.Setenv("CLAUDE_CODE_SESSION_ID", tc.claudeCode)
 			t.Setenv("CLAUDE_SESSION_ID", tc.claude)
 			t.Setenv("HEAVY_PARENT_SESSIONS", tc.inherited)
-			env := LaunchEnvironment(os.Environ(), t.TempDir())
+			env := LaunchEnvironment(os.Environ())
 			cmd := exec.Command(path, "receive")
 			cmd.Env = env
 			data, err := cmd.Output()
@@ -135,50 +113,64 @@ func TestLaunchLineageFromClaudeSession(t *testing.T) {
 func TestMissingHeavyLineageFallback(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HEAVY_SESSION", "session")
-	env := LaunchEnvironment([]string{"HEAVY_SESSION=session", "OTHER=kept"}, t.TempDir())
+	env := LaunchEnvironment([]string{"HEAVY_SESSION=session", "OTHER=kept"})
 	if !reflect.DeepEqual(env, []string{"HEAVY_SESSION=session", "OTHER=kept", "HEAVY_PARENT_SESSIONS=session"}) {
 		t.Fatal(env)
 	}
-	if got := LaunchEnvironment([]string{"OTHER=kept"}, t.TempDir()); !reflect.DeepEqual(got, []string{"OTHER=kept"}) {
+	if got := LaunchEnvironment([]string{"OTHER=kept"}); !reflect.DeepEqual(got, []string{"OTHER=kept"}) {
 		t.Fatal(got)
 	}
 }
 
-func TestPendingFakeHeavyAncestryAndOwners(t *testing.T) {
-	fakeHeavy(t)
-	data := fmt.Sprintf(`{"jobs":[
+func serve(t *testing.T, answer http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewServer(answer)
+	t.Cleanup(server.Close)
+	t.Setenv("HEAVYD_DASHBOARD", server.URL)
+}
+
+func TestPendingAncestryOwnersAndStates(t *testing.T) {
+	serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"queued":[
  {"id":"descendant","pid":%d,"state":"queued","argv":["go","test","./..."]},
+ {"id":"direct-owner","state":"placing","owner":"target","command":"go build"}],
+ "running":[
  {"id":"owned","state":"running","owners":["ancestor","target"],"command":"cargo build"},
- {"id":"direct-owner","state":"queued","owner":"target","command":"go build"},
+ {"id":"collecting","state":"collecting","owner":"target","command":"capture"},
  {"id":"finished","state":"succeeded","owner":"target"},
- {"id":"other","state":"running","owner":"someone-else","cwd":%q}
- ]}`, os.Getpid(), t.TempDir())
-	t.Setenv("FAKE_HEAVY_JOBS", data)
-	got := Pending(t.TempDir(), os.Getppid(), "target")
-	want := []Step{{"descendant", "queued", "go test ./..."}, {"owned", "running", "cargo build"}, {"direct-owner", "queued", "go build"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %#v, want %#v", got, want)
+ {"id":"other","state":"running","owner":"someone-else"}]}`, os.Getpid())
+	})
+	got, known := Pending(os.Getppid(), "target", 10*time.Second)
+	want := []Step{{"descendant", "queued", "go test ./..."}, {"direct-owner", "placing", "go build"}, {"owned", "running", "cargo build"}, {"collecting", "collecting", "capture"}}
+	if !known || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v (known %v), want %#v", got, known, want)
 	}
 }
 
-func TestDashboardFallbackAndAbsentIntegration(t *testing.T) {
-	fakeHeavy(t)
-	t.Setenv("FAKE_HEAVY_JOBS", "old client: unsupported command")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/overview" {
-			t.Errorf("path %q", r.URL.Path)
-		}
-		fmt.Fprint(w, `{"queued":[{"id":"queue","state":"queued","owner":"session","command":"build"}],"running":[]}`)
-	}))
-	t.Setenv("HEAVYD_DASHBOARD", server.URL+"/api/overview")
-	got := Pending(t.TempDir(), 0, "session")
-	if len(got) != 1 || got[0].Job != "queue" {
-		t.Fatalf("got %#v", got)
-	}
-	server.Close()
-	t.Setenv("PATH", t.TempDir())
-	if got := Pending(t.TempDir(), os.Getpid(), "session"); len(got) != 0 {
-		t.Fatal(got)
+// No answer from an installed heavy is not an empty list.
+func TestPendingTellsNoneFromNoAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		installed bool
+		answer    http.HandlerFunc
+		known     bool
+	}{
+		{"nothing live", true, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"queued":[],"running":[]}`) }, true},
+		{"slow", true, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, false},
+		{"failing", true, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }, false},
+		{"no heavy here", false, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.installed {
+				fakeHeavy(t)
+			} else {
+				t.Setenv("PATH", t.TempDir())
+			}
+			serve(t, tc.answer)
+			if got, known := Pending(0, "session", 300*time.Millisecond); len(got) != 0 || known != tc.known {
+				t.Fatalf("%v known %v, want %v", got, known, tc.known)
+			}
+		})
 	}
 }
 
@@ -200,25 +192,5 @@ func TestDecodeOverview(t *testing.T) {
 		if !ok || len(list) != 1 || list[0].ID != "a" {
 			t.Fatal(input, list, ok)
 		}
-	}
-}
-
-func TestLegacyHeavyNeverSubmitsManagementCommands(t *testing.T) {
-	fakeHeavy(t)
-	t.Setenv("FAKE_HEAVY_LEGACY", "1")
-	t.Setenv("HEAVY_SESSION", "fallback")
-	log := filepath.Join(t.TempDir(), "calls")
-	t.Setenv("FAKE_HEAVY_CALL_LOG", log)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{}`) }))
-	defer server.Close()
-	t.Setenv("HEAVYD_DASHBOARD", server.URL)
-	env := LaunchEnvironment(os.Environ(), t.TempDir())
-	if !strings.Contains(strings.Join(env, "\n"), "HEAVY_PARENT_SESSIONS=") {
-		t.Fatal("fallback missing")
-	}
-	Pending(t.TempDir(), 0, "")
-	data, err := os.ReadFile(log)
-	if err != nil || string(data) != "--help\n--help\n" {
-		t.Fatalf("legacy commands: %q %v", data, err)
 	}
 }

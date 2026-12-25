@@ -500,7 +500,7 @@ func (l ProcessLauncher) start(executable string, job jobs.Job) (*processWorker,
 	}
 	cmd := command(executable, args...)
 	cmd.Dir = job.CWD
-	cmd.Env = heavy.LaunchEnvironment(cmd.Environ(), job.CWD)
+	cmd.Env = heavy.LaunchEnvironment(cmd.Environ())
 	logFile, err := os.OpenFile(job.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err

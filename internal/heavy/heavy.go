@@ -3,7 +3,6 @@
 package heavy
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,36 +18,7 @@ type Step struct {
 	Command string `json:"command"`
 }
 
-func run(cwd string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "heavy", args...)
-	cmd.Dir = cwd
-	return cmd.Output()
-}
-
-// Older heavy clients treat unknown subcommands as workloads. Probe help first
-// so an optional observation never accidentally submits `ls` or `whoami`.
-func supports(cwd, command string) bool {
-	data, err := run(cwd, "--help")
-	if err != nil {
-		return false
-	}
-	words := strings.FieldsFunc(string(data), func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_' || r == '-')
-	})
-	for _, word := range words {
-		if word == command {
-			return true
-		}
-	}
-	return false
-}
-
-// LaunchEnvironment appends this launcher to the inherited control lineage.
-// The target keeps its own owner identity; ancestors gain permission to manage
-// its delegated heavy jobs without replacing that identity.
-func LaunchEnvironment(env []string, cwd string) []string {
+func LaunchEnvironment(env []string) []string {
 	get := func(key string) string {
 		for _, entry := range env {
 			name, value, _ := strings.Cut(entry, "=")
@@ -58,20 +28,12 @@ func LaunchEnvironment(env []string, cwd string) []string {
 		}
 		return ""
 	}
+	// The heavy client's own owner order.
 	owner := ""
-	if supports(cwd, "whoami") {
-		if data, err := run(cwd, "whoami"); err == nil {
-			owner = strings.TrimSpace(string(data))
-		}
-	}
-	// The heavy client's own owner order. Current clients do not list their
-	// management commands in --help, so the probe above finds no whoami and
-	// this order is what names a launching Claude session.
 	for _, key := range []string{"HEAVY_SESSION", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"} {
-		if owner != "" {
+		if owner = get(key); owner != "" {
 			break
 		}
-		owner = get(key)
 	}
 	if owner == "" {
 		return env
@@ -118,47 +80,52 @@ func decode(data []byte) ([]job, bool) {
 	return append(append(overview.Jobs, overview.Queued...), overview.Running...), true
 }
 
-func snapshot(cwd string) []job {
-	if supports(cwd, "ls") {
-		if data, err := run(cwd, "ls", "--json"); err == nil {
-			if list, ok := decode(data); ok {
-				return list
-			}
+// liveStates are the states of a heavy job that has not ended.
+var liveStates = map[string]bool{"queued": true, "placing": true, "preparing": true, "running": true, "collecting": true, "awaiting_client": true}
+
+// Live says whether a heavy job in this state has not ended.
+func Live(state string) bool { return liveStates[state] }
+
+// snapshot reads heavy's overview. known is false when heavy is installed and
+// gave no usable answer within limit; a machine without heavy has no jobs.
+func snapshot(limit time.Duration) (list []job, known bool) {
+	defer func() {
+		if !known {
+			_, err := exec.LookPath("heavy")
+			known = err != nil
 		}
-	}
+	}()
 	url := os.Getenv("HEAVYD_DASHBOARD")
 	if url == "" {
 		url = "http://127.0.0.1:8473/api/overview"
 	}
-	client := &http.Client{Timeout: time.Second}
+	client := &http.Client{Timeout: limit}
 	response, err := client.Get(url)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil
+		return nil, false
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<20))
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	list, _ := decode(data)
-	return list
+	return decode(data)
 }
 
-// Pending matches live process ancestry or the target's recorded session. Never
-// match by directory alone: several unrelated jobs can share a worktree.
-func Pending(cwd string, rootPID int, session string) []Step {
-	list := snapshot(cwd)
+// Pending lists the live heavy jobs that rootPID's processes or session own.
+// known is false when heavy did not answer: no steps then means nothing.
+func Pending(rootPID int, session string, limit time.Duration) (pending []Step, known bool) {
+	list, known := snapshot(limit)
 	if len(list) == 0 {
-		return nil
+		return nil, known
 	}
 	processes := processSnapshot()
-	var pending []Step
 	seen := map[string]bool{}
 	for _, item := range list {
-		if item.State != "queued" && item.State != "running" {
+		if !Live(item.State) {
 			continue
 		}
 		owned := descended(item.PID, rootPID, processes)
@@ -185,7 +152,7 @@ func Pending(cwd string, rootPID int, session string) []Step {
 		}
 		pending = append(pending, Step{Job: id, State: item.State, Command: command})
 	}
-	return pending
+	return pending, known
 }
 
 type process struct{ parent, session int }

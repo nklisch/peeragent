@@ -97,7 +97,9 @@ type Metadata struct {
 	FinalReceived   bool       `json:"final_received,omitempty"`
 	IndexWarning    string     `json:"index_warning,omitempty"`
 	ResumeWarning   string     `json:"resume_warning,omitempty"`
-	CapacityRetries int        `json:"capacity_retries,omitempty"`
+	// RecordWarning says which side record of the run could not be written.
+	RecordWarning   string `json:"record_warning,omitempty"`
+	CapacityRetries int    `json:"capacity_retries,omitempty"`
 	// UsageResetsAt is when a usage_limited stop's quota resets, when the
 	// target named it; an orchestrator marks the source down until then.
 	UsageResetsAt *time.Time `json:"usage_resets_at,omitempty"`

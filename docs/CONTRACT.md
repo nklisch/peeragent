@@ -168,10 +168,13 @@ Options:
 
 ## Turns
 
-A job is one turn of an agent session. A turn ends in one of five kinds, sealed
+A job is one turn of an agent session. A turn ends in one of six kinds, sealed
 into `turn_end` with the result: `suspended` (it parked on jobs it waits on),
-`finished` (it handed back, with the report it declared when it did), `canceled`,
-`limited` (a usage, capacity, output or sign-in stop) or `failed`. A follower
+`finished` (it handed back, with the report it declared when it did),
+`unfinished` (its agent exited normally but handed back no report of the kind
+its launch declared with `--returns`, or left heavy jobs it submitted still
+running; `turn_end.reason` says which, and a report it did hand back is kept),
+`canceled`, `limited` (a usage, capacity, output or sign-in stop) or `failed`. A follower
 acts on the kind alone; no report text is parsed.
 
 ```text
@@ -200,7 +203,10 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   its first member's end. Parking again adds to the set. The turn then ends; its
   worker seals the set into `turn_end` with the result.
 - The sealed end lists in `turn_end.unwatched` the live heavy jobs the turn
-  submitted that its set leaves out. Nothing resumes or cancels on them; the
+  submitted that its set leaves out, in any state that has not ended.
+  `turn_end.live_unknown: true` means heavy is installed and did not answer
+  within ten seconds, so an empty list says nothing; it does not change the
+  kind. Nothing resumes or cancels on them; the
   follower adds one with `park --job <job-id> <handle>` while the turn is
   unresumed, or leaves it.
 - `finish --report <file>`, inside a peer turn, keeps the report's text (at most
@@ -231,7 +237,7 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   try is a new job, claimed in the failed job's `resume.json`, so any number of
   followers try it once. This holds for Codex and Antigravity. A policy refusal
   and a resume that moved to another account are not tried again.
-  Exits `0` when the last turn finished, `1` when it failed, was canceled or
+  Exits `0` when the last turn finished, `1` when it ended unfinished, failed, was canceled or
   was limited, and `4` when a resume could not start. Progress goes to stderr;
   the hand-off's result (with `turn_end`) to stdout.
 - A suspended turn whose folder no longer exists is refused with exit `4`;
@@ -1097,7 +1103,8 @@ spaces. Relative directories resolve against the caller's directory.
 - `4`: Async job lookup failed.
 - `5`: `--wait` or `--wait-any` returned a job that ended with messages to it
   unread. The result is printed as usual; only the exit code differs.
-- `peeragent wait` exits `0` when the last turn finished, `1` when it failed,
+- `peeragent wait` exits `0` when the last turn finished, `1` when it ended
+  unfinished, failed,
   was canceled or was limited, and `4` when a resume could not start.
 - `6`: `--wait`, `--wait-any` or `--result` returned a job that ended with its
   record folder gone (most often its worktree removed) and no final result

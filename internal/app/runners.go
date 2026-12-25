@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
+	"github.com/nklisch/peeragent/internal/heavy"
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
@@ -106,7 +107,7 @@ func (a heavyAnswer) ended() bool {
 	case "ended", "lost", "stalled":
 		return true
 	case "":
-		return a.State != "" && !heavyLiveStates[a.State]
+		return a.State != "" && !heavy.Live(a.State)
 	default:
 		return false
 	}
@@ -136,9 +137,6 @@ func (a heavyAnswer) summary(optional bool) string {
 	}
 	return line
 }
-
-// heavyLiveStates are the states of a heavy job that has not ended.
-var heavyLiveStates = map[string]bool{"queued": true, "placing": true, "preparing": true, "running": true, "collecting": true, "awaiting_client": true}
 
 var currentScopeUnit = executil.CurrentScopeUnit
 

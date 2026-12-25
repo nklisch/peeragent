@@ -103,7 +103,8 @@ Usage:
   peeragent wait <job-id> [--fresh-in DIR] | wait --parked
                                   Follow a job to its hand-off: each suspended turn is resumed
                                   once when its wait set ends. Exits 0 finished, 1 failed,
-                                  canceled or limited, 4 a resume could not start (a removed
+                                  canceled, limited or unfinished (no declared report, or
+                                  jobs it submitted still run), 4 a resume could not start (a removed
                                   folder: --fresh-in DIR continues it as a new conversation
                                   there with its task and pending mail). Run it in the
                                   background and let its exit wake you.
@@ -677,7 +678,9 @@ func runAsyncJob(req input.Request) error {
 		delegation.ResumeOf = current.ResumeOf
 		res, execResult, execErr := applicationService.DelegateWithExecution(ctx, delegation)
 		if err := carried.Acknowledge(execResult, execErr); err != nil {
-			return err
+			// The turn ran: its result is written whatever its mail says.
+			res.Metadata.RecordWarning = "settle the turn's messages: " + err.Error()
+			fmt.Fprintln(os.Stderr, "peeragent: "+res.Metadata.RecordWarning)
 		}
 		res.Metadata.JobID = job.ID
 		res.Metadata.CapacityRetries = attempt

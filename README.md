@@ -894,7 +894,7 @@ ends its turn;
 follows the new job, until a turn hands back. A turn that names its report with
 `peeragent finish --report <file>` hands it back in `turn_end.report`, of the
 kind the launch declared with `--returns`. `wait` exits `0` finished, `1`
-failed, canceled or limited, and `4` when a resume could not start (a removed
+unfinished (no declared report, or its heavy jobs still run), failed, canceled or limited, and `4` when a resume could not start (a removed
 folder: `--fresh-in <dir>` continues the turn as a new conversation there).
 Any number of followers resume a turn once. `peeragent job <job-id>` reads one
 job's record and `peeragent list --session S | --checkout DIR | --parked` a

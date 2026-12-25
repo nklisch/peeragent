@@ -18,9 +18,12 @@ import (
 const (
 	TurnSuspended = "suspended"
 	TurnFinished  = "finished"
-	TurnCanceled  = "canceled"
-	TurnLimited   = "limited"
-	TurnFailed    = "failed"
+	// TurnUnfinished is a normal exit that is no hand-back: the report its
+	// launch declared is missing, or jobs it submitted still run.
+	TurnUnfinished = "unfinished"
+	TurnCanceled   = "canceled"
+	TurnLimited    = "limited"
+	TurnFailed     = "failed"
 )
 
 // Wait set modes: resume when every required member has ended, or at the first
@@ -102,7 +105,12 @@ type TurnEnd struct {
 	Report    *TurnReport `json:"report,omitempty"`
 	WaitSet   *WaitSet    `json:"wait_set,omitempty"`
 	Unwatched []LiveJob   `json:"unwatched,omitempty"`
-	SealedAt  time.Time   `json:"sealed_at"`
+	// LiveUnknown says heavy did not answer when the turn ended, so an empty
+	// Unwatched does not mean that nothing runs.
+	LiveUnknown bool `json:"live_unknown,omitempty"`
+	// Reason says why an unfinished turn is not a hand-back.
+	Reason   string    `json:"reason,omitempty"`
+	SealedAt time.Time `json:"sealed_at"`
 }
 
 // ResumeClaim is the one resume of a suspended turn: the session and the
@@ -409,12 +417,13 @@ func (s Store) DeriveTurnEnd(job Job) (*TurnEnd, error) {
 	if err != nil {
 		return nil, err
 	}
-	return EndOfTurn(job.Status, set, report, job.UpdatedAt), nil
+	return EndOfTurn(job.Status, job.Spec.Returns, set, report, job.UpdatedAt), nil
 }
 
 // EndOfTurn names a turn's end from its terminal status and what it registered.
 // A turn that parked and then finished is finished: finish drops the set.
-func EndOfTurn(status Status, set *WaitSet, report *TurnReport, at time.Time) *TurnEnd {
+// returns is the kind of report its launch declared, if any.
+func EndOfTurn(status Status, returns string, set *WaitSet, report *TurnReport, at time.Time) *TurnEnd {
 	end := &TurnEnd{Report: report, SealedAt: at.UTC()}
 	switch status {
 	case StatusComplete:
@@ -423,6 +432,9 @@ func EndOfTurn(status Status, set *WaitSet, report *TurnReport, at time.Time) *T
 			end.WaitSet = set
 		} else {
 			end.Kind = TurnFinished
+			if returns != "" && report == nil {
+				end.unfinished("it handed back no " + returns + " report (peeragent finish --report)")
+			}
 		}
 	case StatusCancelled:
 		end.Kind = TurnCanceled
@@ -436,6 +448,32 @@ func EndOfTurn(status Status, set *WaitSet, report *TurnReport, at time.Time) *T
 		end.WaitSet = set
 	}
 	return end
+}
+
+func (e *TurnEnd) unfinished(reason string) {
+	if e.Kind != TurnFinished && e.Kind != TurnUnfinished {
+		return
+	}
+	e.Kind = TurnUnfinished
+	if e.Reason != "" {
+		reason = e.Reason + "; " + reason
+	}
+	e.Reason = reason
+}
+
+// LeaveLive records the live jobs the turn left outside its wait set; known is
+// false when their runner did not answer. A turn whose own work still runs did
+// not finish.
+func (e *TurnEnd) LeaveLive(set *WaitSet, live []LiveJob, known bool) {
+	e.Unwatched, e.LiveUnknown = UnwatchedJobs(set, live), !known
+	if n := len(e.Unwatched); n > 0 {
+		e.unfinished(fmt.Sprintf("%d job(s) it submitted still run", n))
+	}
+}
+
+// Unread records that what the turn registered could not be read.
+func (e *TurnEnd) Unread(err error) {
+	e.unfinished("its record could not be read: " + err.Error())
 }
 
 // UnwatchedJobs are the live jobs the turn submitted that its wait set leaves out.

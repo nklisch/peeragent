@@ -381,6 +381,13 @@ func JobStatusFromResult(status result.Status) jobs.Status {
 	}
 }
 
+// liveJobsLimit is how long a turn's end waits for heavy's list of live jobs;
+// a cancellation, which someone waits on, gives it less.
+const (
+	liveJobsLimit       = 10 * time.Second
+	cancelLiveJobsLimit = 2 * time.Second
+)
+
 // FinishJob commits a natural child result using the same lock and terminal
 // conflict rules as cancellation. It remains an application operation even
 // though the child-run CLI is the adapter that invokes it.
@@ -398,7 +405,8 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 	if session == "" {
 		session = job.Session()
 	}
-	res.PendingHeavySteps = heavy.Pending(job.CWD, pid, session)
+	liveKnown := true
+	res.PendingHeavySteps, liveKnown = heavy.Pending(pid, session, liveJobsLimit)
 	targetStatus := JobStatusFromResult(res.Status)
 	recordMissing := false
 	var sealed *jobs.TurnEnd
@@ -430,20 +438,18 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 		setResultJobMetadata(&res, current)
 		// Seal the turn with its result: what it parked on or finished with,
 		// and the live jobs it submitted outside its wait set.
-		set, err := store.ReadWaitSet(job.ID)
-		if err != nil {
-			return err
+		// A side record that cannot be read never costs the turn its result.
+		set, setErr := store.ReadWaitSet(job.ID)
+		report, reportErr := store.ReadReport(job.ID)
+		sealed = jobs.EndOfTurn(targetStatus, current.Spec.Returns, set, report, time.Now())
+		if err := errors.Join(setErr, reportErr); err != nil {
+			sealed.Unread(err)
 		}
-		report, err := store.ReadReport(job.ID)
-		if err != nil {
-			return err
-		}
-		sealed = jobs.EndOfTurn(targetStatus, set, report, time.Now())
 		var live []jobs.LiveJob
 		for _, step := range res.PendingHeavySteps {
 			live = append(live, jobs.LiveJob{Kind: RunnerHeavy, Job: step.Job, State: step.State, Command: step.Command})
 		}
-		sealed.Unwatched = jobs.UnwatchedJobs(set, live)
+		sealed.LeaveLive(set, live, liveKnown)
 		res.TurnEnd, current.TurnEnd = sealed, sealed
 		if err := WriteJobResult(current.ResultPath, res); err != nil {
 			return err

@@ -51,7 +51,7 @@ func (s *Service) CancelJob(ctx context.Context, raw JobRequest) (result.Result,
 	}
 
 	pid, _ := store.ReadPID(job.ID)
-	pendingHeavy := heavy.Pending(job.CWD, pid, job.Session())
+	pendingHeavy, _ := heavy.Pending(pid, job.Session(), cancelLiveJobsLimit)
 
 	var (
 		cancelResult       result.Result

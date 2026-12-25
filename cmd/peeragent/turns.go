@@ -226,7 +226,14 @@ func printTurn(out *os.File, res result.Result) {
 		}
 		return
 	}
-	fmt.Fprintf(out, "Turn end: %s\n", end.Kind)
+	if end.Reason != "" {
+		fmt.Fprintf(out, "Turn end: %s: %s\n", end.Kind, end.Reason)
+	} else {
+		fmt.Fprintf(out, "Turn end: %s\n", end.Kind)
+	}
+	if end.LiveUnknown {
+		fmt.Fprintln(out, "Live jobs: unknown, heavy did not answer when the turn ended")
+	}
 	if end.Kind == jobs.TurnSuspended {
 		fmt.Fprintf(out, "Waits on: %s (%s)\n", membersText(end), end.WaitSet.Mode)
 	}

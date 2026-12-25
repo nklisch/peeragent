@@ -24,11 +24,15 @@ import (
 // target's own `peeragent inbox`, whose output the target may stop reading
 // while its own writes to the worker are not read. Progress is what a status
 // read shows while the job runs; the terminal result is written regardless.
+// For the same reason a record that cannot be written at all, on a full disk
+// for one, is told on the worker's stderr and never ends the run.
 type ProgressRecorder struct {
 	store jobs.Store
 	id    string
 	mu    sync.Mutex
 	kept  *executil.Progress
+	// said is the last failure told, so a full disk is told once.
+	said string
 }
 
 func NewProgressRecorder(store jobs.Store, id string) *ProgressRecorder {
@@ -43,12 +47,16 @@ func (r *ProgressRecorder) Record(progress executil.Progress) error {
 		progress = foldProgress(*r.kept, progress)
 	}
 	err := RecordJobProgress(r.store, r.id, progress)
-	if errors.Is(err, jobs.ErrLockBusy) {
-		r.kept = &progress
+	if err == nil {
+		r.kept = nil
 		return nil
 	}
-	r.kept = nil
-	return err
+	r.kept = &progress
+	if !errors.Is(err, jobs.ErrLockBusy) && err.Error() != r.said {
+		r.said = err.Error()
+		fmt.Fprintln(os.Stderr, "peeragent: could not record progress, the run goes on: "+r.said)
+	}
+	return nil
 }
 
 // foldProgress is the newer observation, with what it leaves unsaid taken from

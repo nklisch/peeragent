@@ -542,6 +542,9 @@ func TestFollowerKeepsOneResumeThroughBusyPool(t *testing.T) {
 		launches++
 		res, _, _ := worker.DelegateWithExecution(context.Background(), input.Delegation{Agent: job.Spec.Agent, CWD: cwd, Resume: job.Session(), ResumeOf: job.ResumeOf})
 		res.Metadata.Version = "worker-version"
+		if err := jobs.NewStore(cwd).WriteReport(job.ID, jobs.TurnReport{Kind: "handoff", Text: "done", At: time.Now()}); err != nil {
+			return err
+		}
 		return FinishJob(jobs.NewStore(cwd), job, res)
 	}}
 	service := NewService(Options{Launcher: launcher})
