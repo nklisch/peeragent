@@ -183,7 +183,7 @@ esac
 		t.Fatal(err)
 	}
 
-	srv, err := New(Options{Store: agypool.Store{Root: filepath.Join(dir, "agy")}, ClaudeStore: &store}, testPort)
+	srv, err := New(Options{Store: agypool.New(filepath.Join(dir, "agy")), ClaudeStore: &store}, testPort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestRefreshCodexHandler(t *testing.T) {
 	_, record := fakecodex.Install(t)
 	// Finding 17: Fixed synthetic identity before Add so Refresh keeps the plan intact.
 	t.Setenv("FAKE_CODEX_EMAIL", "blue@example.invalid")
-	s := codexpool.Store{Root: t.TempDir()}
+	s := codexpool.New(t.TempDir())
 	if _, err := s.Add(t.Context(), codexpool.SignInIO{}, codexpool.AddOptions{Name: "blue"}); err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestRefreshCodexHandler(t *testing.T) {
 	}
 
 	srv, err := New(Options{
-		Store:      agypool.Store{Root: t.TempDir()},
+		Store:      agypool.New(t.TempDir()),
 		CodexStore: &s,
 		CodexProbe: s.ProbeQuota,
 	}, testPort)

@@ -13,7 +13,7 @@ import (
 )
 
 func TestStoreUpdatesUnderTheLockLoseNothing(t *testing.T) {
-	store := Store{Root: t.TempDir()}
+	store := New(t.TempDir())
 	const n = 12
 	names := make([]string, n)
 	if err := store.Update(t0, func(cfg *Config, _ *State) ([]Event, error) {
@@ -69,7 +69,7 @@ func TestStoreUpdatesUnderTheLockLoseNothing(t *testing.T) {
 }
 
 func TestEventsKeepTheLastFiveHundred(t *testing.T) {
-	store := Store{Root: t.TempDir()}
+	store := New(t.TempDir())
 	for i := range 3 {
 		if err := store.Update(t0, func(*Config, *State) ([]Event, error) {
 			var events []Event
@@ -95,7 +95,7 @@ func TestPrepareMakesThePrivateFolderAndLinksTheUserConfig(t *testing.T) {
 	if err := os.MkdirAll(userConfig, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	store := Store{Root: filepath.Join(t.TempDir(), "pool")}
+	store := New(filepath.Join(t.TempDir(), "pool"))
 	for range 2 {
 		if err := store.Prepare("main"); err != nil {
 			t.Fatal(err)
@@ -152,7 +152,7 @@ func TestAnAccountIsCommittedWithItsState(t *testing.T) {
 		})
 	}
 	for _, failing := range []string{"pool.json", "state.json"} {
-		store := Store{Root: t.TempDir()}
+		store := New(t.TempDir())
 		blocker := filepath.Join(store.Root, failing)
 		if err := add(store, blocker); err == nil {
 			t.Fatalf("%s: the update succeeded", failing)
@@ -171,7 +171,7 @@ func TestAnAccountIsCommittedWithItsState(t *testing.T) {
 			t.Fatalf("%s: stray state %+v", failing, st.Accounts)
 		}
 	}
-	store := Store{Root: t.TempDir()}
+	store := New(t.TempDir())
 	if err := add(store, ""); err != nil {
 		t.Fatal(err)
 	}

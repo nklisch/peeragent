@@ -18,7 +18,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestNotificationsAreToldOncePerEvent(t *testing.T) {
-	store := Store{Root: t.TempDir()}
+	store := New(t.TempDir())
 	record := func(events ...Event) {
 		t.Helper()
 		if err := store.Update(t0, func(cfg *Config, _ *State) ([]Event, error) {

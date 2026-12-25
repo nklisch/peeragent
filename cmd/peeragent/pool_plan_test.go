@@ -13,7 +13,7 @@ import (
 )
 
 func TestPoolStatusAndPlanOutput(t *testing.T) {
-	store := agypool.Store{Root: t.TempDir()}
+	store := agypool.New(t.TempDir())
 	now := time.Now().UTC().Truncate(time.Minute)
 	if err := store.Update(now, func(cfg *agypool.Config, st *agypool.State) ([]agypool.Event, error) {
 		cfg.Accounts = []agypool.Account{
@@ -93,7 +93,7 @@ func TestPoolStatusAndPlanOutput(t *testing.T) {
 		}
 	}
 	var planBuf bytes.Buffer
-	if err := poolPlan(&planBuf, agypool.Store{Root: roDir}, false, true); err != nil {
+	if err := poolPlan(&planBuf, agypool.New(roDir), false, true); err != nil {
 		t.Fatal(err)
 	}
 	planText := planBuf.String()

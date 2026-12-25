@@ -25,7 +25,7 @@ const database = "pool.sqlite"
 // parts of this file under the pool's lock, so it has to stay small.
 const (
 	fullHistory = 2 * time.Hour
-	allHistory  = 90 * 24 * time.Hour
+	allHistory  = 14 * 24 * time.Hour
 )
 
 // Callers hold pool.lock except for a read-only plan. Keep transactions short

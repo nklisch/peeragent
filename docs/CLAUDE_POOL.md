@@ -201,7 +201,7 @@ and the account that served apply here at once and are written together every
 ten seconds, or with the next urgent write; a crash loses only those. A limit,
 a pause or a sign-in stop is written before its request goes on. A change by
 another process is seen on the next request. The pool keeps every written
-reading for two hours, then the last of each hour for 90 days. Each attempt still
+reading for two hours, then the last of each hour for 14 days. Each attempt still
 reads the current Claude Code login. The gateway only rewrites the account
 identity inside message metadata and preserves the rest of the prompt.
 

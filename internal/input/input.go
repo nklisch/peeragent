@@ -226,6 +226,9 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 	if controlRequest {
 		delegation.TaskText = ""
 	}
+	if parsed.cancelJobID != "" {
+		delegation.TaskText = strings.TrimSpace(taskText) // why it is canceled
+	}
 
 	return Request{
 		NoPreamble:             delegation.NoPreamble,

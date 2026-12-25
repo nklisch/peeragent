@@ -19,8 +19,8 @@ import (
 
 func TestPoolPageShowsCodexAccountsAndThresholdsAndManualReset(t *testing.T) {
 	root := t.TempDir()
-	agyStore := agypool.Store{Root: filepath.Join(root, "agy-pool")}
-	codexStore := codexpool.Store{Root: filepath.Join(root, "codex-pool")}
+	agyStore := agypool.New(filepath.Join(root, "agy-pool"))
+	codexStore := codexpool.New(filepath.Join(root, "codex-pool"))
 	now := time.Now().UTC()
 
 	if err := agyStore.Update(now, func(cfg *agypool.Config, _ *agypool.State) ([]agypool.Event, error) {
@@ -137,8 +137,8 @@ func codexSignInPage(t *testing.T) (srv *Server, gate string) {
 	root := t.TempDir()
 	gate = filepath.Join(root, "finish-sign-in")
 	t.Setenv(fakecodex.GateEnv, gate)
-	agyStore := agypool.Store{Root: filepath.Join(root, "agy-pool")}
-	codexStore := codexpool.Store{Root: filepath.Join(root, "codex-pool")}
+	agyStore := agypool.New(filepath.Join(root, "agy-pool"))
+	codexStore := codexpool.New(filepath.Join(root, "codex-pool"))
 	now := time.Now().UTC()
 	if err := codexStore.Update(now, func(cfg *codexpool.Config, st *codexpool.State) ([]codexpool.Event, error) {
 		cfg.Accounts = []codexpool.Account{{Name: "work", Enabled: true, Automatic: true}, {Name: "spare", Priority: 1, Enabled: true, Automatic: true}}
@@ -259,11 +259,11 @@ func TestCodexBrowserSignInIsDefaultAndOneAtATime(t *testing.T) {
 
 func TestPlanResetAndRefreshOnPage(t *testing.T) {
 	fakecodex.Install(t)
-	s := codexpool.Store{Root: t.TempDir()}
+	s := codexpool.New(t.TempDir())
 	if _, err := s.Add(t.Context(), codexpool.SignInIO{}, codexpool.AddOptions{Name: "blue"}); err != nil {
 		t.Fatal(err)
 	}
-	page, err := New(Options{Store: agypool.Store{Root: t.TempDir()}, CodexStore: &s}, testPort)
+	page, err := New(Options{Store: agypool.New(t.TempDir()), CodexStore: &s}, testPort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,13 +302,13 @@ func TestScheduledResetOnServerRestartWithoutBrowser(t *testing.T) {
 	fakecodex.Install(t)
 	t.Setenv("FAKE_CODEX_EMAIL", "blue@example.invalid")
 	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
-	s := codexpool.Store{Root: t.TempDir()}
+	s := codexpool.New(t.TempDir())
 	if _, err := s.Add(t.Context(), codexpool.SignInIO{}, codexpool.AddOptions{Name: "blue"}); err != nil {
 		t.Fatal(err)
 	}
 	newServer := func() *Server {
-		store := codexpool.Store{Root: s.Root}
-		page, err := New(Options{Store: agypool.Store{Root: t.TempDir()}, CodexStore: &store}, testPort)
+		store := codexpool.New(s.Root)
+		page, err := New(Options{Store: agypool.New(t.TempDir()), CodexStore: &store}, testPort)
 		if err != nil {
 			t.Fatal(err)
 		}

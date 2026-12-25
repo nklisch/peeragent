@@ -263,8 +263,10 @@ func (s Store) CreateWithID(id, cwd string, spec ExecSpec, prompt string) (Job, 
 				return Job{}, fmt.Errorf("record linked worktree: %w", err)
 			}
 		}
-		if err := pruneRecords(s.records, now); err != nil {
-			return Job{}, fmt.Errorf("prune job records: %w", err)
+		if pruneDue("records") {
+			if err := pruneRecords(s.records, now); err != nil {
+				return Job{}, fmt.Errorf("prune job records: %w", err)
+			}
 		}
 	}
 	dir := filepath.Join(s.Root, id)

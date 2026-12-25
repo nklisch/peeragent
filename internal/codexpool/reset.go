@@ -14,7 +14,7 @@ import (
 // Serialize consent changes and redemptions across workers and the page.
 // Never hold pool.lock over a Codex request.
 func (s Store) withResets(fn func() error) error {
-	return s.Wait.Lock(s.base().Path("resets.lock"), fn)
+	return s.Wait.Lock(s.Store.Path("resets.lock"), fn)
 }
 
 func (s Store) PlanReset(name, id string, planned bool) error {
@@ -74,7 +74,7 @@ type claimReason struct {
 }
 
 func (s Store) consume(ctx context.Context, name, id string, reason claimReason) (string, error) {
-	if err := s.base().Require(name); err != nil {
+	if err := s.Store.Require(name); err != nil {
 		return "", err
 	}
 	if (reason.job != nil || reason.scheduled) && strings.TrimSpace(id) == "" {

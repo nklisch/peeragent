@@ -45,6 +45,20 @@ func TestArchivedResultsExpireAndPruneOnlyOwnedSnapshots(t *testing.T) {
 	if err := ArchiveResult(newID, []byte(`{"status":"failed"}`)); err != nil {
 		t.Fatal(err)
 	}
+	// Looked for once a day: the first write above took today's look.
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("looked twice in a day: %v", err)
+	}
+	root, err := stateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(root, "index", "pruned-results"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := ArchiveResult(newID, []byte(`{"status":"failed"}`)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("expired snapshot retained: %v", err)
 	}

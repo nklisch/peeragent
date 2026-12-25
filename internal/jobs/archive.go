@@ -9,7 +9,24 @@ import (
 	"time"
 )
 
-const resultRetention = 30 * 24 * time.Hour
+const resultRetention = 14 * 24 * time.Hour
+
+// pruneEvery is how often old entries of one kind are looked for: a look reads
+// every entry's date, thousands of them, and nothing is due sooner than a day.
+const pruneEvery = 24 * time.Hour
+
+// pruneDue says a look at old entries of kind is due, and notes it as taken.
+func pruneDue(kind string) bool {
+	root, err := stateRoot()
+	if err != nil {
+		return false
+	}
+	mark := filepath.Join(root, "index", "pruned-"+kind)
+	if info, err := os.Stat(mark); err == nil && time.Since(info.ModTime()) < pruneEvery {
+		return false
+	}
+	return writeIndexFile(mark, nil) == nil
+}
 
 // VisitUnindexedArchives promotes legacy snapshots only when no compact job
 // metadata exists. Read at most the newest metadata-retention budget, one
@@ -99,6 +116,9 @@ func ArchiveResult(id string, content []byte) error {
 	}
 	if err := writeIndexFile(path, content); err != nil {
 		return err
+	}
+	if !pruneDue("results") {
+		return nil
 	}
 	return pruneArchivedResults(filepath.Dir(path), time.Now().Add(-resultRetention))
 }

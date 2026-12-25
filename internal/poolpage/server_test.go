@@ -66,7 +66,7 @@ func newPage(t *testing.T, script fakeagy.Script, names ...string) *page {
 	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(root, "state"))
 	t.Setenv("HOME", root)
 	record := fakeagy.Use(t, root, script)
-	store := agypool.Store{Root: filepath.Join(root, "pool")}
+	store := agypool.New(filepath.Join(root, "pool"))
 	for i, name := range names {
 		if err := store.Prepare(name); err != nil {
 			t.Fatal(err)
@@ -376,7 +376,7 @@ func TestWriteThePageFixture(t *testing.T) {
 		t.Skip("PEERAGENT_PAGE_FIXTURE_DIR names where to write the fixture")
 	}
 	t.Setenv("HOME", t.TempDir())
-	mixedPool(t, agypool.Store{Root: dir}, time.Now().UTC())
+	mixedPool(t, agypool.New(dir), time.Now().UTC())
 }
 
 func TestThePageViewShowsEachAccountsState(t *testing.T) {

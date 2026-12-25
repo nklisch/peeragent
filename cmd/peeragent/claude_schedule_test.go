@@ -44,7 +44,7 @@ func TestGatewayScheduledReset(t *testing.T) {
 	fakecodex.Install(t)
 	root := t.TempDir()
 	t.Setenv(codexpool.RootEnv, root)
-	store := codexpool.Store{Root: root}
+	store := codexpool.New(root)
 	if _, err := store.Add(t.Context(), codexpool.SignInIO{}, codexpool.AddOptions{Name: "blue"}); err != nil {
 		t.Fatal(err)
 	}

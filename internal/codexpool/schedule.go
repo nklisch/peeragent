@@ -81,7 +81,7 @@ func (s Store) runResetSchedule(ctx context.Context, logger func(string, ...any)
 		logger = log.Printf
 	}
 	for ctx.Err() == nil {
-		err := jobs.TryWithFileLock(s.base().Path("schedule.lock"), func() error {
+		err := jobs.TryWithFileLock(s.Store.Path("schedule.lock"), func() error {
 			return s.watchResetSchedule(ctx)
 		})
 		// A missing pool has nothing scheduled. Try again if it appears.
@@ -101,7 +101,7 @@ const scheduleCheckInterval = 2 * time.Second
 // Configuration changes replace pool.json atomically. Check only its
 // identity between deadlines, without locking the pool or opening SQLite.
 func (s Store) watchResetSchedule(ctx context.Context) error {
-	path := s.base().Path("pool.json")
+	path := s.Store.Path("pool.json")
 	started := s.now()
 	var previous os.FileInfo
 	var next time.Time

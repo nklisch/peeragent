@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -180,19 +181,34 @@ func (r *pooledRun) attempt(ctx context.Context, pool Accounts, account accountp
 	}
 }
 
+// didWork says the run did something a second run would repeat. Codex names its
+// actions by item type and adds new ones, so everything counts but the turn's
+// own bookkeeping, what the model thought, and its words (FinalMessage).
 func didWork(res Result) bool {
 	if strings.TrimSpace(res.FinalMessage) != "" {
 		return true
 	}
 	for _, line := range strings.Split(res.RawStdout, "\n") {
-		if strings.Contains(line, `"command_execution"`) ||
-			strings.Contains(line, `"file_change"`) ||
-			strings.Contains(line, `"patch_apply"`) ||
-			strings.Contains(line, `"mcp_tool_call"`) ||
-			strings.Contains(line, `"web_search"`) ||
-			strings.Contains(line, `"turn.completed"`) {
-			return true
+		var event struct {
+			Type string `json:"type"`
+			Item struct {
+				Type string `json:"type"`
+			} `json:"item"`
 		}
+		if json.Unmarshal([]byte(line), &event) != nil || event.Type == "" {
+			continue
+		}
+		switch event.Type {
+		case "thread.started", "turn.started", "turn.failed", "error":
+			continue
+		}
+		if strings.HasPrefix(event.Type, "item.") {
+			switch event.Item.Type {
+			case "", "agent_message", "reasoning", "user_message", "error":
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }

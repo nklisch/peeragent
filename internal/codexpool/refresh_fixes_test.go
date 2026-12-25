@@ -72,7 +72,7 @@ func TestFirstReadAfterEnsureAdopted(t *testing.T) {
 				}
 			}
 			t.Setenv("CODEX_HOME", defaultHome)
-			s := Store{Root: t.TempDir()}
+			s := New(t.TempDir())
 			adopted, err := s.EnsureAdopted()
 			if err != nil || !adopted {
 				t.Fatalf("EnsureAdopted: adopted=%v err=%v", adopted, err)
@@ -206,7 +206,7 @@ func TestCanceledOrRateLimitedReadPreservesSpentRouting(t *testing.T) {
 func TestRateLimitBackoffHonoredWithoutCoolingJobs(t *testing.T) {
 	_, record := fakecodex.Install(t)
 	t.Setenv("FAKE_CODEX_EMAIL", "wait@example.invalid")
-	s := Store{Root: t.TempDir()}
+	s := New(t.TempDir())
 	if _, err := s.Add(t.Context(), SignInIO{}, AddOptions{Name: "primary"}); err != nil {
 		t.Fatal(err)
 	}
@@ -327,8 +327,8 @@ func TestCrossProcessUsageSerialization(t *testing.T) {
 	_, record := fakecodex.Install(t)
 	t.Setenv("FAKE_CODEX_EMAIL", "cross@example.invalid")
 	root := t.TempDir()
-	pageStore := Store{Root: root}
-	workerStore := Store{Root: root}
+	pageStore := New(root)
+	workerStore := New(root)
 	if _, err := pageStore.Add(t.Context(), SignInIO{}, AddOptions{Name: "primary"}); err != nil {
 		t.Fatal(err)
 	}

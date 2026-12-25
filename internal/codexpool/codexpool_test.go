@@ -55,7 +55,7 @@ func readCalls(t *testing.T, recordPath string) []struct {
 
 func TestAddCreatesHomeAndRunsCodexLogin(t *testing.T) {
 	_, record := fakecodex.Install(t)
-	store := Store{Root: t.TempDir()}
+	store := New(t.TempDir())
 
 	var out bytes.Buffer
 	res, err := store.Add(context.Background(), SignInIO{Output: &out}, AddOptions{Name: "work"})
@@ -111,7 +111,7 @@ func TestAdoptExistingSingleSignInAndPreserveOnRemove(t *testing.T) {
 	}
 	t.Setenv("CODEX_HOME", existing)
 
-	store := Store{Root: t.TempDir()}
+	store := New(t.TempDir())
 	adopted, err := store.EnsureAdopted()
 	if err != nil || !adopted {
 		t.Fatalf("EnsureAdopted = (%v, %v), want (true, nil)", adopted, err)
@@ -143,7 +143,7 @@ func TestAdoptExistingSingleSignInAndPreserveOnRemove(t *testing.T) {
 
 func TestClaimResetOnlyOnExplicitCall(t *testing.T) {
 	_, record := fakecodex.Install(t)
-	store := Store{Root: t.TempDir()}
+	store := New(t.TempDir())
 	if _, err := store.Add(context.Background(), SignInIO{}, AddOptions{Name: "a"}); err != nil {
 		t.Fatal(err)
 	}

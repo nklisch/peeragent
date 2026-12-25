@@ -252,6 +252,12 @@ func pruneRecords(root string, now time.Time) error {
 			if err != nil || job.ID != id || !IsTerminalStatus(job.Status) || !job.UpdatedAt.Before(now.Add(-age)) {
 				continue
 			}
+			// A parked turn nobody resumed or canceled is still wanted.
+			if end, err := store.DeriveTurnEnd(job); err != nil || end != nil && end.Kind == TurnSuspended {
+				if claim, err := store.ReadResumeClaim(id); err != nil || claim == nil {
+					continue
+				}
+			}
 			if err := os.RemoveAll(path); err != nil {
 				return err
 			}

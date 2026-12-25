@@ -17,7 +17,7 @@ func resetPool(t *testing.T) Store {
 	t.Helper()
 	fakecodex.Install(t)
 	t.Setenv("FAKE_CODEX_EMAIL", "sample@example.invalid")
-	s := Store{Root: t.TempDir()}
+	s := New(t.TempDir())
 	if _, err := s.Add(context.Background(), SignInIO{}, AddOptions{Name: "primary"}); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestPlannedCreditAtAccountStop(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			port := JobPort{Store: Store{Root: s.Root}}
+			port := JobPort{Store: New(s.Root)}
 			target, refusal, err := port.Next(ctx, accountpool.Ask{Job: "job-7", Model: "luna", Tried: []string{"primary"}})
 			if err != nil {
 				t.Fatal(err)
@@ -330,7 +330,7 @@ func TestScheduledReset(t *testing.T) {
 			if err := s.ScheduleReset("primary", "rc_2", true, at); err != nil {
 				t.Fatal(err)
 			}
-			s = Store{Root: s.Root}
+			s = New(s.Root)
 			check := func(want string) {
 				t.Helper()
 				if err := s.RunDueResets(ctx, started); err != nil {

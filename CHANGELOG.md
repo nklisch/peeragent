@@ -7,6 +7,12 @@
 - A second `peeragent wait` on one job waits as long as the first is resuming it. It used to give up after 30 seconds with "no job".
 - `peeragent say` finds a launching session that was restarted, by its session id. A slow or canceled probe no longer drops a session from the registry. A turn resumed from outside a Claude session keeps its launcher.
 - An agent whose job was canceled while it started no longer starts.
+- `--cancel JOB "why"` records the reason. v0.42.10 dropped it.
+- Job records, kept results and the job index go after 14 days instead of 30, looked for once a day instead of at every start and end. A parked job nobody resumed or canceled is kept. `PEERAGENT_JOB_RETENTION` still sets the age of records.
+- The Claude gateway keeps hourly usage readings for 14 days instead of 90.
+- A message reserved by a worker that died is no longer hidden when another process gets the same process number.
+- A Codex resume counts as begun after any action, one peeragent does not know included, so it is not sent twice.
+- A release is refused when its number is not the source's version. v0.42.4's programs report 0.42.3.
 
 ## v0.42.10
 

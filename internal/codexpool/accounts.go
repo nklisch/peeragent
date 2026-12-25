@@ -138,12 +138,12 @@ func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInRes
 	if err != nil {
 		return result, err
 	}
-	stopRenew, currentRes := s.base().StartReservationHeartbeat(res, quotaLimits.Probing)
+	stopRenew, currentRes := s.Store.StartReservationHeartbeat(res, quotaLimits.Probing)
 	released := false
 	defer func() {
 		stopRenew()
 		if !released {
-			_ = s.base().ReleaseReservation(currentRes())
+			_ = s.Store.ReleaseReservation(currentRes())
 		}
 	}()
 	if err := s.Prepare(name); err != nil {
@@ -204,14 +204,14 @@ func (s Store) Test(ctx context.Context, name string) (Outcome, error) {
 	released := false
 	defer func() {
 		if !released {
-			_ = s.base().ReleaseReservation(res)
+			_ = s.Store.ReleaseReservation(res)
 		}
 	}()
 	probeCtx, cancel := context.WithTimeout(ctx, quotaLimits.Probe)
 	defer cancel()
 	probed, _ := probeCodex(probeCtx, dir)
 	if ctx.Err() != nil || probed.Outcome.Kind == accountpool.KindInterrupted {
-		if err := s.base().ReleaseReservation(res); err != nil {
+		if err := s.Store.ReleaseReservation(res); err != nil {
 			return Outcome{}, err
 		}
 		released = true
@@ -272,7 +272,7 @@ func (s Store) reserveUsage(name string, lease time.Duration, check func(cfg *Co
 			return nil, fmt.Errorf("%w for %s", errUsageBusy, name)
 		}
 		*st, res = accountpool.ReserveProbe(*st, name, s.now().Add(lease))
-		dir = s.base().AccountDirFor(*cfg, name)
+		dir = s.Store.AccountDirFor(*cfg, name)
 		return nil, nil
 	})
 	return res, dir, err
@@ -353,7 +353,7 @@ func (s Store) refreshOrReuse(ctx context.Context, name, source string) (*Readin
 				return nil, nil
 			}
 			*st, res = accountpool.ReserveProbe(*st, name, s.now().Add(quotaLimits.Probing))
-			dir = s.base().AccountDirFor(*cfg, name)
+			dir = s.Store.AccountDirFor(*cfg, name)
 			return nil, nil
 		})
 		if err != nil {
@@ -508,7 +508,7 @@ func (s Store) ProbeQuota(ctx context.Context, name string) (bool, error) {
 			return nil, nil
 		}
 		*st, res = accountpool.ReserveProbe(*st, name, s.now().Add(quotaLimits.Probing))
-		dir = s.base().AccountDirFor(*cfg, name)
+		dir = s.Store.AccountDirFor(*cfg, name)
 		return nil, nil
 	})
 	if err != nil || res.IsZero() {
@@ -552,7 +552,7 @@ func (s Store) ProbeQuotaFor(ctx context.Context, name string, groups []string) 
 		}
 		var claimed bool
 		if *st, res, claimed = accountpool.ClaimProbe(Spec, *st, name, groups, s.now()); claimed {
-			accountDir = s.base().AccountDirFor(*cfg, name)
+			accountDir = s.Store.AccountDirFor(*cfg, name)
 		}
 		return nil, nil
 	})
@@ -564,7 +564,7 @@ func (s Store) ProbeQuotaFor(ctx context.Context, name string, groups []string) 
 		end = limit
 	}
 	if time.Until(end) <= 0 {
-		return false, s.base().ReleaseReservation(res)
+		return false, s.Store.ReleaseReservation(res)
 	}
 	probeCtx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
@@ -576,7 +576,7 @@ func (s Store) readUsage(ctx context.Context, name, dir, source string, res acco
 	began := s.now()
 	probed, _ := probeCodex(ctx, dir)
 	if ctx.Err() != nil || probed.Outcome.Kind == accountpool.KindInterrupted {
-		if err := s.base().ReleaseReservation(res); err != nil {
+		if err := s.Store.ReleaseReservation(res); err != nil {
 			return nil, err
 		}
 		if ctx.Err() != nil {
@@ -672,19 +672,19 @@ func (s Store) RefreshAfterJob(ctx context.Context, name string) *Readings {
 // SetEnabled enables or disables an account.
 func (s Store) SetEnabled(name string, enabled bool) (string, error) {
 	_, _ = s.EnsureAdopted()
-	return s.base().SetEnabled(name, enabled)
+	return s.Store.SetEnabled(name, enabled)
 }
 
 // SetPriority sets an account's priority.
 func (s Store) SetPriority(name string, priority int) (string, error) {
 	_, _ = s.EnsureAdopted()
-	return s.base().SetPriority(name, priority)
+	return s.Store.SetPriority(name, priority)
 }
 
 // SetThresholds updates an account's per-window usage limits.
 func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 	_, _ = s.EnsureAdopted()
-	return s.base().SetThresholds(name, patch)
+	return s.Store.SetThresholds(name, patch)
 }
 
 // Remove takes name out of the pool and deletes its pool-managed folder. If
@@ -692,18 +692,18 @@ func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
 // is left untouched and externalHome is true.
 func (s Store) Remove(name string) (externalHome bool, err error) {
 	_, _ = s.EnsureAdopted()
-	return s.base().Remove(name)
+	return s.Store.Remove(name)
 }
 
 // Snapshot returns the pool's status at now (after ensuring any existing
 // default sign-in is adopted).
 func (s Store) Snapshot(now time.Time) (Status, error) {
 	_, _ = s.EnsureAdopted()
-	status, err := s.base().Snapshot(now)
+	status, err := s.Store.Snapshot(now)
 	if err != nil {
 		return status, err
 	}
-	events, err := s.base().RecentEvents(100)
+	events, err := s.Store.RecentEvents(100)
 	for _, e := range events {
 		if e.Kind == EventReset {
 			status.ResetEvents = append(status.ResetEvents, e)
@@ -722,7 +722,7 @@ type JobPort struct {
 
 func (p JobPort) base() accountpool.JobPort {
 	return accountpool.JobPort{
-		Store:    p.Store.base(),
+		Store:    p.Store.Store,
 		OnChoose: p.OnChoose,
 		Probe:    p.Probe,
 		Now:      p.Now,

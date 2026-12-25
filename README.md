@@ -1013,7 +1013,7 @@ folder that cannot hold records leaves a job outside Git in the directory's own
 
 After worktree removal, use `--status ID`, `--jobs` from the repository, or
 `--jobs --all` from anywhere. Each Git launch removes terminal record folders
-older than 30 days across the store. Set `PEERAGENT_JOB_RETENTION` to a positive
+older than 14 days across the store. Set `PEERAGENT_JOB_RETENTION` to a positive
 Go duration such as `168h` to change that age. Repository cleanup should leave
 the state directory alone and wait for any checkout-local jobs to finish.
 
@@ -1038,21 +1038,21 @@ controlled with `--cwd`.
 A terminal result is also copied to `index/results/` so `--result`, `--wait`,
 `--status`, and `--cancel` can return it by id after its worktree is removed.
 These snapshots contain only result JSON; prompt files and raw log files are
-not copied. Snapshots expire after 30 days, and archiving a new result removes
+not copied. Snapshots expire after 14 days, and archiving a new result removes
 expired snapshots. Repository job folders keep their existing lifetime.
 Snapshots are a fallback for missing repository state; corrupt or unreadable
 local state still reports its error. Clearing the index also clears these copies.
 Jobs with neither retained metadata nor a full result snapshot need their
 repository-local files.
 
-Job metadata survives worktree removal in the per-user index for 30 days, up to
+Job metadata survives worktree removal in the per-user index for 14 days, up to
 10,000 entries, with summaries capped at 600 Unicode characters. `--jobs --all`
 keeps those jobs discoverable, including their session, model, effort and finish
 time. When no full result archive remains, `--status` and `--result` return the
 indexed summary and mark `metadata.indexed_only: true`. Resume with
 `--resume <agent-session> --cwd <existing-replacement-worktree>` to keep the
 saved model, effort and access mode without recreating the removed directory or its old mailbox.
-Full result archives retain their separate 30-day lifetime and take precedence;
+Full result archives retain their separate 14-day lifetime and take precedence;
 older archives are promoted into compact metadata during listing or resumption.
 
 Each new job records its worker PID, process start time, and boot id when the
@@ -1244,7 +1244,7 @@ then set `PEERAGENT_BIN` to the installed binary. For source checkouts,
 Job ids from indexed launches work from any directory. If lookup fails, check
 whether the per-user index was cleared; use `--cwd` for an unindexed job whose
 repository state remains. Removed worktrees require retained metadata or a result archive; a job with
-neither still needs its original files. Metadata is retained for 30 days, up
+neither still needs its original files. Metadata is retained for 14 days, up
 to 10,000 entries. Use `--jobs --all` to recover a retained session ID.
 
 ### Gemini permissions and autonomy

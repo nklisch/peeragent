@@ -21,6 +21,14 @@ if [ -z "$VERSION" ]; then
   exit 2
 fi
 
+# The binaries report the source's version: a tag on another commit would
+# publish one release under another's number.
+SOURCE=$(awk -F'"' '/^const Version = / { print $2; exit }' "$ROOT/internal/version/version.go")
+if [ "$SOURCE" != "$VERSION" ]; then
+  echo "release $VERSION refused: this source is version $SOURCE" >&2
+  exit 2
+fi
+
 OUT="$ROOT/dist/release"
 BUILD="$OUT/build"
 rm -rf "$OUT"

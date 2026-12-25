@@ -321,7 +321,7 @@ folder that cannot hold records leaves a job outside Git in the directory's own
 
 After worktree removal, use `--status ID`, `--jobs` from the repository, or
 `--jobs --all` from anywhere. Each Git launch removes terminal record folders
-older than 30 days across the store. Set `PEERAGENT_JOB_RETENTION` to a positive
+older than 14 days across the store. Set `PEERAGENT_JOB_RETENTION` to a positive
 Go duration such as `168h` to change that age. Repository cleanup should leave
 the state directory alone and wait for any checkout-local jobs to finish.
 

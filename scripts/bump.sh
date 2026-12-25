@@ -173,8 +173,8 @@ git tag "v$VERSION"
 if [ "$PUSH" -eq 1 ]; then
   branch=$(git rev-parse --abbrev-ref HEAD)
   echo "==> pushing $branch and v$VERSION"
-  git push origin "$branch"
-  git push origin "v$VERSION"
+  # Both or neither: a tag must never stand on a commit main refused.
+  git push --atomic origin "$branch" "v$VERSION"
 else
   echo "==> --no-push set; skipping git push"
 fi

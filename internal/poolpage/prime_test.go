@@ -21,7 +21,7 @@ import (
 // and failed priming jobs. Uses a throwaway job index (PEERAGENT_STATE_DIR).
 func TestServerPrimerAndPoolViewShowStagger(t *testing.T) {
 	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
-	store := agypool.Store{Root: t.TempDir()}
+	store := agypool.New(t.TempDir())
 	base := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	slot := base.Add(agypool.WeekLength / 2) // 84h for 2 accounts
 

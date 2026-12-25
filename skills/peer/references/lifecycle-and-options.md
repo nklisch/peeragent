@@ -86,7 +86,7 @@ ZAI provider and retry.
   (separate per linked worktree). Outside Git, jobs use `.peeragent/jobs/` in
   the target directory. Controls, messaging, listings, resumes, and indexed
   lookups find both locations and leave records in their original folders.
-- Compact job metadata is retained in the per-user index for 30 days (up to
+- Compact job metadata is retained in the per-user index for 14 days (up to
   10,000 entries, summaries capped at 600 Unicode characters). Removed-worktree
   jobs stay discoverable through `--jobs --all` and return compact fallbacks on
   `--status` and `--result` with `metadata.indexed_only: true` and
@@ -106,5 +106,5 @@ ZAI provider and retry.
   Both forms inherit the session's latest effort and access mode. Override these
   with `--effort` and `--full-access` or `--sandbox`. Use `--cwd` to change the
   working directory, for example when the original worktree was removed.
-- Full terminal result JSON keeps its separate 30-day archive and takes
+- Full terminal result JSON keeps its separate 14-day archive and takes
   precedence over the compact fallback.

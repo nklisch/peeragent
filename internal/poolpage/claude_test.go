@@ -38,7 +38,7 @@ func TestClaudeOverviewAndDetails(t *testing.T) {
 	if err = store.KeepReadings("blue", accountpool.Readings{Groups: map[string]accountpool.GroupQuota{"claude": {Windows: windows}}}, "probe", now); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Options{Store: agypool.Store{Root: filepath.Join(dir, "agy")}, ClaudeStore: &store}, 4319)
+	srv, err := New(Options{Store: agypool.New(filepath.Join(dir, "agy")), ClaudeStore: &store}, 4319)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestClaudeRenewalsPagePrivacyAndErrors(t *testing.T) {
 	}
 
 	srv, err := New(Options{
-		Store:       agypool.Store{Root: filepath.Join(dir, "agy")},
+		Store:       agypool.New(filepath.Join(dir, "agy")),
 		ClaudeStore: &store,
 		Now:         func() time.Time { return now },
 	}, 4319)
@@ -253,7 +253,7 @@ func TestClaudeSavedResetsAreNotedOnThePage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Options{Store: agypool.Store{Root: filepath.Join(dir, "agy")}, ClaudeStore: &store}, 4319)
+	srv, err := New(Options{Store: agypool.New(filepath.Join(dir, "agy")), ClaudeStore: &store}, 4319)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestClaudeAccountOpenEndpoint(t *testing.T) {
 
 	var opened []string
 	srv, err := New(Options{
-		Store:       agypool.Store{Root: filepath.Join(dir, "agy")},
+		Store:       agypool.New(filepath.Join(dir, "agy")),
 		ClaudeStore: &store,
 		ClaudeOpen: func(account string) (claudepool.OpenTarget, error) {
 			opened = append(opened, account)
@@ -342,7 +342,7 @@ func TestClaudeAccountOpenEndpoint(t *testing.T) {
 	// Missing browser error is surfaced cleanly through the default OpenAccount path.
 	t.Setenv(browserprofile.EnvBrowser, filepath.Join(dir, "no-such-browser"))
 	srvDefault, err := New(Options{
-		Store:       agypool.Store{Root: filepath.Join(dir, "agy")},
+		Store:       agypool.New(filepath.Join(dir, "agy")),
 		ClaudeStore: &store,
 	}, 4319)
 	if err != nil {
@@ -363,7 +363,7 @@ func TestClaudeSplitControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Options{Store: agypool.Store{Root: filepath.Join(dir, "agy")}, ClaudeStore: &store}, 4319)
+	srv, err := New(Options{Store: agypool.New(filepath.Join(dir, "agy")), ClaudeStore: &store}, 4319)
 	if err != nil {
 		t.Fatal(err)
 	}

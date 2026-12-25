@@ -21,7 +21,7 @@ var _ gemini.Accounts = JobPort{}
 
 func (p JobPort) base() accountpool.JobPort {
 	return accountpool.JobPort{
-		Store:    p.Store.base(),
+		Store:    p.Store.Store,
 		OnChoose: p.OnChoose,
 		Probe:    p.Probe,
 		Now:      p.Now,

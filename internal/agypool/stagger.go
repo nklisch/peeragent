@@ -13,8 +13,3 @@ const WeekLength = accountpool.WeekLength
 func PlanGroup(cfg Config, st State, group string, now time.Time) SlotPlan {
 	return accountpool.PlanGroup(Spec, cfg, st, group, now)
 }
-
-// PlanGroupMinHold computes the hold-minimising slot plan for comparison.
-func PlanGroupMinHold(cfg Config, st State, group string, now time.Time) SlotPlan {
-	return accountpool.PlanGroupMinHold(Spec, cfg, st, group, now)
-}

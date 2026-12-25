@@ -31,7 +31,7 @@ func poolEnvironment(t *testing.T, script fakeagy.Script, names ...string) (stri
 	t.Helper()
 	cwd, record := fakeAgyEnvironment(t, script)
 	t.Setenv("SSH_CONNECTION", "")
-	store := agypool.Store{Root: filepath.Join(cwd, "agy-pool")}
+	store := agypool.New(filepath.Join(cwd, "agy-pool"))
 	t.Setenv(agypool.RootEnv, store.Root)
 	// The desktop's notifier stays quiet for throwaway pools.
 	if err := store.Update(time.Now(), func(cfg *agypool.Config, _ *agypool.State) ([]agypool.Event, error) {

@@ -669,7 +669,7 @@ folder that cannot hold records leaves a job outside Git in the directory's own
 
 After worktree removal, use `--status ID`, `--jobs` from the repository, or
 `--jobs --all` from anywhere. Each Git launch removes terminal record folders
-older than 30 days across the store. Set `PEERAGENT_JOB_RETENTION` to a positive
+older than 14 days across the store. Set `PEERAGENT_JOB_RETENTION` to a positive
 Go duration such as `168h` to change that age. Repository cleanup should leave
 the state directory alone and wait for any checkout-local jobs to finish.
 
@@ -684,9 +684,9 @@ Index read errors explain the `--cwd` override; index write errors report
 `metadata.index_warning` and allow execution to continue. An explicit `--cwd`
 is searched first; if the job is absent and indexed elsewhere, the indexed folder
 is used with `metadata.lookup_warning` naming both paths. Final result JSON is also archived under `index/results/` for
-30 days. `--result`, `--wait`, single-job `--status`, and `--cancel` use this copy
+14 days. `--result`, `--wait`, single-job `--status`, and `--cancel` use this copy
 when repository job metadata is absent, including after the worktree is removed.
-Archives expire after 30 days; every archive write prunes older snapshots.
+Archives expire after 14 days; every archive write prunes older snapshots.
 Prompt files and raw log files are not copied, and repository job folders keep
 their existing lifetime. Jobs with neither a retained snapshot nor indexed metadata need their original
 files. When full result archives are unavailable, `--status` and `--result`
@@ -1194,9 +1194,9 @@ in `index/session-launch-locks/` and hold a launcher boot/PID/start identity for
 job index preserves metadata independently of the original worktree. Snapshots
 are updated at launch, when worker identity or a session is learned, and on completion. Summaries
 are capped at 600 Unicode characters. Launch/completion prune entries older
-than 30 days and retain at most 10,000, newest updates first; live progress does
+than 14 days and retain at most 10,000, newest updates first; live progress does
 not scan the index to prune it. Full terminal snapshots in `index/results/`
-keep their separate 30-day lifetime and existing contents. Listing or resuming
+keep their separate 14-day lifetime and existing contents. Listing or resuming
 promotes older terminal archives into metadata, skipping complete snapshots
 already represented there. Older snapshots without explicit times use the job
 ID timestamp for creation and the archive file modification time for completion.

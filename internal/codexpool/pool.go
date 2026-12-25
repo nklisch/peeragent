@@ -164,15 +164,10 @@ var Spec = &accountpool.Spec{
 }
 
 // Store keeps the Codex account pool's files under Root.
-type Store struct {
-	Root string
-	// Wait is how long this store's callers wait for a busy pool.
-	Wait accountpool.LockWait
-}
+type Store struct{ accountpool.Store }
 
-func (s Store) base() accountpool.Store {
-	return accountpool.Store{Root: s.Root, Spec: Spec, Wait: s.Wait}
-}
+// New is the pool whose files are under root.
+func New(root string) Store { return Store{accountpool.Store{Root: root, Spec: Spec}} }
 
 // DefaultRoot is <user config dir>/peeragent/codex-pool, or RootEnv.
 func DefaultRoot() (string, error) { return accountpool.DefaultRoot(Spec) }
@@ -180,7 +175,7 @@ func DefaultRoot() (string, error) { return accountpool.DefaultRoot(Spec) }
 // Open returns the store at the default root.
 func Open() (Store, error) {
 	root, err := DefaultRoot()
-	return Store{Root: root}, err
+	return New(root), err
 }
 
 // ForLaunch is the store as a job launching under ctx uses it: it waits out a
@@ -204,11 +199,6 @@ func Choose(cfg Config, st State, req Request, now time.Time) Decision {
 	return accountpool.Choose(Spec, cfg, st, req, now)
 }
 
-// Take applies a decision to st.
-func Take(st State, model string, decision Decision, job string, now time.Time) (State, []Event) {
-	return accountpool.Take(Spec, st, model, decision, job, now)
-}
-
 // Observe records how an attempt on account ended.
 func Observe(st State, name, model string, outcome Outcome, job string, now time.Time) (State, []Event) {
 	return accountpool.Observe(Spec, st, name, model, outcome, job, now)
@@ -227,16 +217,6 @@ func PlanGroup(cfg Config, st State, group string, now time.Time) SlotPlan {
 	return accountpool.PlanGroup(Spec, cfg, st, group, now)
 }
 
-// PlanGroupMinHold computes the hold-minimising slot plan for comparison.
-func PlanGroupMinHold(cfg Config, st State, group string, now time.Time) SlotPlan {
-	return accountpool.PlanGroupMinHold(Spec, cfg, st, group, now)
-}
-
-// View builds the pool status at now.
-func View(cfg Config, st State, running map[string][]RunningJob, now time.Time) Status {
-	return accountpool.View(Spec, cfg, st, running, now)
-}
-
 // RunningJobs reads the job index for running Codex jobs that name a pool
 // account and whose worker is alive.
 func RunningJobs() (map[string][]RunningJob, error) {
@@ -248,48 +228,9 @@ func RunningJobs() (map[string][]RunningJob, error) {
 func (s Store) AccountDir(name string) string {
 	cfg, _, err := s.LoadReadOnly()
 	if err == nil {
-		return s.base().AccountDirFor(cfg, name)
+		return s.Store.AccountDirFor(cfg, name)
 	}
-	return s.base().ManagedAccountDir(name)
-}
-
-// ManagedAccountDir returns the pool-managed folder path for name.
-func (s Store) ManagedAccountDir(name string) string { return s.base().ManagedAccountDir(name) }
-
-// Load reads one consistent view of the pool.
-func (s Store) Load() (Config, State, error) { return s.base().Load() }
-
-// LoadReadOnly reads pool files without creating pool.lock.
-func (s Store) LoadReadOnly() (Config, State, error) { return s.base().LoadReadOnly() }
-
-// Configured reports whether the pool has any account.
-func (s Store) Configured() (bool, error) { return s.base().Configured() }
-
-// Update changes the pool under pool.lock.
-func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, error)) error {
-	return s.base().Update(now, fn)
-}
-
-// Events returns recent events, oldest first.
-func (s Store) Events() ([]Event, error) { return s.base().Events() }
-
-// QuotaHistory returns recorded quota readings, oldest first.
-func (s Store) QuotaHistory() ([]QuotaHistoryEntry, error) { return s.base().QuotaHistory() }
-
-// PrimeNext runs due weekly priming for group.
-func (s Store) PrimeNext(
-	ctx context.Context,
-	group string,
-	nowFn func() time.Time,
-	probeFn func(ctx context.Context, account string, groups []string) (bool, error),
-	runFn func(ctx context.Context, account, group string) error,
-) (account string, ran bool, err error) {
-	return s.base().PrimeNext(ctx, group, nowFn, probeFn, runFn)
-}
-
-// RunPrimeJob runs one priming job as an ordinary pinned peeragent CLI job.
-func (s Store) RunPrimeJob(ctx context.Context, exe, account, group string) error {
-	return s.base().RunPrimeJob(ctx, exe, account, group)
+	return s.Store.ManagedAccountDir(name)
 }
 
 // DefaultCodexHome returns the user's default Codex home ($CODEX_HOME if set,
@@ -315,7 +256,7 @@ func DefaultCodexHome() string {
 // copied and active Codex sessions continue undisturbed. Once pool.json exists,
 // EnsureAdopted is a no-op, so removing the adopted account will not re-add it.
 func (s Store) EnsureAdopted() (bool, error) {
-	poolPath := s.base().Path("pool.json")
+	poolPath := s.Store.Path("pool.json")
 	if _, err := os.Stat(poolPath); err == nil {
 		return false, nil
 	}
@@ -402,14 +343,8 @@ func (s Store) Prepare(name string) error {
 
 // PrepareNew allocates a staging directory for a new account before sign-in.
 func (s Store) PrepareNew() (string, error) {
-	return s.base().PrepareNewDir(s.prepareDir)
+	return s.Store.PrepareNewDir(s.prepareDir)
 }
-
-// Adopt renames a staging directory to accounts/<name>.
-func (s Store) Adopt(dir, name string) error { return s.base().Adopt(dir, name) }
-
-// Discard removes an unused staging directory.
-func (s Store) Discard(dir string) error { return s.base().Discard(dir) }
 
 // sharedUserFolders are read-mostly config directories from ~/.codex linked
 // into pool-managed account homes so every Codex account sees the designer's
@@ -477,9 +412,3 @@ func (s Store) now() time.Time { return time.Now().UTC() }
 
 // Ensure unused imports never creep in.
 var _ = bytes.TrimSpace
-
-func (s Store) RecentHistory(name string) ([]QuotaHistoryEntry, error) {
-	return s.base().RecentHistory(name)
-}
-
-func (s Store) RecentEvents(n int) ([]Event, error) { return s.base().RecentEvents(n) }

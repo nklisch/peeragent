@@ -261,6 +261,9 @@ func PruneJobIndex() error {
 	if err != nil {
 		return err
 	}
+	if !pruneDue("jobs") {
+		return nil
+	}
 	return pruneJobIndex(filepath.Dir(path), time.Now().Add(-resultRetention), maxIndexedJobs)
 }
 

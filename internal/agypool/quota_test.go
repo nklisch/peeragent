@@ -247,7 +247,7 @@ func TestQuotaReadsKeepToTheirRates(t *testing.T) {
 // poolWith makes a store with accounts a and b.
 func poolWith(t *testing.T) Store {
 	t.Helper()
-	store := Store{Root: t.TempDir()}
+	store := New(t.TempDir())
 	if err := store.Update(time.Now(), func(cfg *Config, _ *State) ([]Event, error) {
 		*cfg = Config{Accounts: []Account{{Name: "a", Enabled: true, Automatic: true}, {Name: "b", Priority: 1, Enabled: true, Automatic: true}}}
 		return nil, nil

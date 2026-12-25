@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"time"
 
 	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/gemini"
@@ -22,15 +21,10 @@ import (
 const RootEnv = "PEERAGENT_AGY_POOL_DIR"
 
 // Store keeps the Antigravity pool's files under Root.
-type Store struct {
-	Root string
-	// Wait is how long this store's callers wait for a busy pool.
-	Wait accountpool.LockWait
-}
+type Store struct{ accountpool.Store }
 
-func (s Store) base() accountpool.Store {
-	return accountpool.Store{Root: s.Root, Spec: Spec, Wait: s.Wait}
-}
+// New is the pool whose files are under root.
+func New(root string) Store { return Store{accountpool.Store{Root: root, Spec: Spec}} }
 
 // DefaultRoot is <user config dir>/peeragent/agy-pool, or RootEnv.
 func DefaultRoot() (string, error) { return accountpool.DefaultRoot(Spec) }
@@ -38,7 +32,7 @@ func DefaultRoot() (string, error) { return accountpool.DefaultRoot(Spec) }
 // Open returns the store at the default root.
 func Open() (Store, error) {
 	root, err := DefaultRoot()
-	return Store{Root: root}, err
+	return New(root), err
 }
 
 // ForLaunch is the store as a job launching under ctx uses it: it waits out a
@@ -49,27 +43,7 @@ func (s Store) ForLaunch(ctx context.Context) Store {
 }
 
 // AccountDir is the account's folder, passed to agy as --gemini-dir.
-func (s Store) AccountDir(name string) string { return s.base().ManagedAccountDir(name) }
-
-// Load reads one consistent view of the pool.
-func (s Store) Load() (Config, State, error) { return s.base().Load() }
-
-// LoadReadOnly reads pool files without taking pool.lock.
-func (s Store) LoadReadOnly() (Config, State, error) { return s.base().LoadReadOnly() }
-
-// Configured reports whether the pool has any account.
-func (s Store) Configured() (bool, error) { return s.base().Configured() }
-
-// Update changes the pool under pool.lock.
-func (s Store) Update(now time.Time, fn func(cfg *Config, st *State) ([]Event, error)) error {
-	return s.base().Update(now, fn)
-}
-
-// Events returns the recent events, oldest first.
-func (s Store) Events() ([]Event, error) { return s.base().Events() }
-
-// QuotaHistory returns the recorded quota readings, oldest first.
-func (s Store) QuotaHistory() ([]QuotaHistoryEntry, error) { return s.base().QuotaHistory() }
+func (s Store) AccountDir(name string) string { return s.Store.ManagedAccountDir(name) }
 
 // Prepare makes the account's folder ready for agy.
 func (s Store) Prepare(name string) error {
@@ -81,14 +55,8 @@ func (s Store) Prepare(name string) error {
 
 // PrepareNew makes a folder for an account not yet named.
 func (s Store) PrepareNew() (string, error) {
-	return s.base().PrepareNewDir(s.prepareDir)
+	return s.Store.PrepareNewDir(s.prepareDir)
 }
-
-// Adopt makes a folder from PrepareNew the named account's folder.
-func (s Store) Adopt(dir, name string) error { return s.base().Adopt(dir, name) }
-
-// Discard deletes a folder from PrepareNew.
-func (s Store) Discard(dir string) error { return s.base().Discard(dir) }
 
 func (s Store) prepareDir(dir string) error {
 	for _, folder := range []string{s.Root, filepath.Dir(dir), dir, filepath.Join(dir, gemini.AppDataDir)} {
@@ -167,8 +135,3 @@ func removeAccountDir(dir string) error {
 	}
 	return os.RemoveAll(dir)
 }
-func (s Store) RecentHistory(name string) ([]QuotaHistoryEntry, error) {
-	return s.base().RecentHistory(name)
-}
-
-func (s Store) RecentEvents(n int) ([]Event, error) { return s.base().RecentEvents(n) }

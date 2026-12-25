@@ -407,7 +407,7 @@ func (s Store) runProbe(ctx context.Context, name string, res accountpool.Reserv
 		end = limit
 	}
 	if time.Until(end) <= 0 {
-		if err := s.base().ReleaseReservation(res); err != nil {
+		if err := s.Store.ReleaseReservation(res); err != nil {
 			return probeResult{}, err
 		}
 		return probeResult{}, errProbeExpired
@@ -426,7 +426,7 @@ func (s Store) runProbe(ctx context.Context, name string, res accountpool.Reserv
 	s.noteUnreadable(readErr, name, s.now())
 	// agy is stopped: release our reservation if we still own it.
 	if ctx.Err() != nil {
-		if err := s.base().ReleaseReservation(res); err != nil {
+		if err := s.Store.ReleaseReservation(res); err != nil {
 			return probeResult{}, err
 		}
 		return probeResult{outcome: outcome}, ctx.Err()

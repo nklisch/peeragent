@@ -138,7 +138,7 @@ func codexPoolEnv(t *testing.T) (cwd, record string, store codexpool.Store) {
 	if err := os.WriteFile(filepath.Join(bin, name), content, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	store = codexpool.Store{Root: filepath.Join(root, "codex-pool")}
+	store = codexpool.New(filepath.Join(root, "codex-pool"))
 	record = filepath.Join(root, "codex-calls.jsonl")
 	t.Setenv("PEERAGENT_STATE_DIR", filepath.Join(root, "state"))
 	t.Setenv("PEERAGENT_CODEX_POOL_DIR", store.Root)

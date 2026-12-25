@@ -14,3 +14,13 @@ func TestClaudeCompressionTakesOnOrOff(t *testing.T) {
 		}
 	}
 }
+
+func TestCancelKeepsItsReason(t *testing.T) {
+	id := "20261225T050354Z-57bbfef6"
+	for want, argv := range map[string][]string{"given away": {"--cancel", id, "given away", "--cwd", "/tmp"}, "": {"--cancel", id, "--cwd", "/tmp"}} {
+		req, err := Parse(argv, nil, fixedCWD)
+		if err != nil || req.CancelJobID != id || req.TaskText != want {
+			t.Errorf("%v: %q %v", argv, req.TaskText, err)
+		}
+	}
+}

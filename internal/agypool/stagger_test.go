@@ -666,7 +666,7 @@ func TestRecentQuotaHistoryAndLoadReadOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ro := Store{Root: roDir}
+	ro := New(roDir)
 	cfg, st, err := ro.LoadReadOnly()
 	if err != nil || len(cfg.Accounts) != 2 || st.Accounts["a"].Groups[gemini.QuotaGroupGemini].Quota == nil {
 		t.Fatalf("LoadReadOnly: cfg=%+v st=%+v err=%v", cfg, st, err)

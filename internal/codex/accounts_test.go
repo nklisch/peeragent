@@ -117,3 +117,18 @@ func TestParseUsageReset(t *testing.T) {
 		t.Fatal("expected false when no time present")
 	}
 }
+
+func TestAnyActionCountsAsWork(t *testing.T) {
+	for line, want := range map[string]bool{
+		`{"type":"item.started","item":{"type":"command_execution"}}`:        true,
+		`{"type":"item.completed","item":{"type":"an_action_of_next_year"}}`: true,
+		`{"type":"turn.completed"}`:                                          true,
+		`{"type":"thread.started"}` + "\n" + `{"type":"turn.started"}`:       false,
+		`{"type":"item.completed","item":{"type":"reasoning"}}`:              false,
+		`{"type":"error","message":"stream error"}` + "\n" + `not json`:      false,
+	} {
+		if got := didWork(Result{RawStdout: line}); got != want {
+			t.Errorf("%s: %v", line, got)
+		}
+	}
+}

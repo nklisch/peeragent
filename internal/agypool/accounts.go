@@ -108,12 +108,12 @@ func (s Store) SignIn(ctx context.Context, name string, via SignInIO) (SignInRes
 	if err != nil {
 		return result, err
 	}
-	stopRenew, currentRes := s.base().StartReservationHeartbeat(res, quotaLimits.probing)
+	stopRenew, currentRes := s.Store.StartReservationHeartbeat(res, quotaLimits.probing)
 	released := false
 	defer func() {
 		stopRenew()
 		if !released {
-			_ = s.base().ReleaseReservation(currentRes())
+			_ = s.Store.ReleaseReservation(currentRes())
 		}
 	}()
 	if err := s.Prepare(name); err != nil {
@@ -179,7 +179,7 @@ func (s Store) Test(ctx context.Context, name string) (gemini.Outcome, error) {
 	released := false
 	defer func() {
 		if !released {
-			_ = s.base().ReleaseReservation(res)
+			_ = s.Store.ReleaseReservation(res)
 		}
 	}()
 	end := res.Until.Add(-quotaLimits.stop)
@@ -187,7 +187,7 @@ func (s Store) Test(ctx context.Context, name string) (gemini.Outcome, error) {
 		end = limit
 	}
 	if time.Until(end) <= 0 {
-		if err := s.base().ReleaseReservation(res); err != nil {
+		if err := s.Store.ReleaseReservation(res); err != nil {
 			return gemini.Outcome{}, err
 		}
 		released = true
@@ -197,7 +197,7 @@ func (s Store) Test(ctx context.Context, name string) (gemini.Outcome, error) {
 	defer cancel()
 	outcome, readings := s.test(testCtx, s.AccountDir(name))
 	if ctx.Err() != nil {
-		if err := s.base().ReleaseReservation(res); err != nil {
+		if err := s.Store.ReleaseReservation(res); err != nil {
 			return gemini.Outcome{}, err
 		}
 		released = true
@@ -310,28 +310,8 @@ func ProbeError(name string, outcome gemini.Outcome) error {
 	return fmt.Errorf("testing %s failed: %s", name, message)
 }
 
-// SetEnabled lets jobs choose the account, or stops them choosing it.
-func (s Store) SetEnabled(name string, enabled bool) (string, error) {
-	return s.base().SetEnabled(name, enabled)
-}
-
-// SetPriority sets the account's priority.
-func (s Store) SetPriority(name string, priority int) (string, error) {
-	return s.base().SetPriority(name, priority)
-}
-
-// SetThresholds updates the account's per-window usage limits.
-func (s Store) SetThresholds(name string, patch Thresholds) (string, error) {
-	return s.base().SetThresholds(name, patch)
-}
-
 // Remove takes the account out of the pool and deletes its folder.
 func (s Store) Remove(name string) error {
-	_, err := s.base().Remove(name)
+	_, err := s.Store.Remove(name)
 	return err
-}
-
-// Snapshot is the pool's status at now, with the jobs running on it.
-func (s Store) Snapshot(now time.Time) (Status, error) {
-	return s.base().Snapshot(now)
 }

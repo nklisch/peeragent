@@ -22,8 +22,10 @@ const (
 // worker writes its terminal record; mailbox readers recover from that record
 // or from its recorded process exiting, without signalling any process.
 type InboxAttempt struct {
-	ID   string `json:"id"`
-	PID  int    `json:"pid"`
+	ID string `json:"id"`
+	// Another process can have the number of a worker that died: the start
+	// tells them apart. Attempts of releases before v0.42.11 have none.
+	ProcessIdentity
 	Path string `json:"path"`
 }
 type inboxAttemptRecord struct {
@@ -50,7 +52,7 @@ func BeginInboxAttempt(job Job) (InboxAttempt, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return InboxAttempt{}, err
 	}
-	attempt := InboxAttempt{ID: id, PID: os.Getpid(), Path: filepath.Join(dir, id+".json")}
+	attempt := InboxAttempt{ID: id, ProcessIdentity: SelfIdentity(), Path: filepath.Join(dir, id+".json")}
 	return attempt, writeInboxAttempt(attempt, InboxAttemptRunning)
 }
 
@@ -86,7 +88,7 @@ func readInboxAttempt(attempt InboxAttempt) (InboxAttemptStatus, error) {
 }
 
 func inboxAttemptOutcome(attempt InboxAttempt) (InboxAttemptStatus, error) {
-	return resolveInboxAttempt(attempt, ProcessExists)
+	return resolveInboxAttempt(attempt, func(int) bool { return !attempt.Gone() })
 }
 
 func resolveInboxAttempt(attempt InboxAttempt, processExists func(int) bool) (InboxAttemptStatus, error) {

@@ -12,7 +12,7 @@ import (
 // The job index and the job's own record can take seconds on a busy machine,
 // so neither is touched while other launches wait for the pool.
 func TestSlowStepsLeaveThePoolFree(t *testing.T) {
-	store := Store{Root: t.TempDir()}
+	store := New(t.TempDir())
 	if err := store.Update(time.Now(), func(cfg *Config, _ *State) ([]Event, error) {
 		cfg.Accounts = []Account{{Name: "a", Enabled: true, Automatic: true}}
 		return nil, nil
@@ -21,7 +21,7 @@ func TestSlowStepsLeaveThePoolFree(t *testing.T) {
 	}
 	free := map[string]int{}
 	check := func(step string) {
-		if err := jobs.TryWithFileLock(store.base().Path("pool.lock"), func() error { return nil }); err != nil {
+		if err := jobs.TryWithFileLock(store.Path("pool.lock"), func() error { return nil }); err != nil {
 			t.Errorf("%s under the pool's lock: %v", step, err)
 		}
 		free[step]++
