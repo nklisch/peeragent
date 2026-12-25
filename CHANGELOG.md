@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.42.11
+
+- The id a launch printed keeps working after its job parked and was resumed. `peeragent tell` and `--cancel` go to the job's newest turn and say which one that is. Messages used to stay on the first id, and `--cancel` changed nothing. `--cancel` on a job whose newest turn has ended answers with that turn's result, exit `0`, and "nothing was canceled" in `metadata.lookup_warning`. `--wait`, `--wait-any`, `--status` and `--result` still read exactly the id they are given.
+- `list --parked` says who follows each parked turn and since when, or that no follower is recorded. JSON rows and `peeragent job` carry `followers` and `waits_on`.
+- A second `peeragent wait` on one job waits as long as the first is resuming it. It used to give up after 30 seconds with "no job".
+- `peeragent say` finds a launching session that was restarted, by its session id. A slow or canceled probe no longer drops a session from the registry. A turn resumed from outside a Claude session keeps its launcher.
+- An agent whose job was canceled while it started no longer starts.
+
 ## v0.42.10
 
 **What changes for a caller**

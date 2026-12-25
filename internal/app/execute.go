@@ -302,8 +302,13 @@ func jobScopeRecorder(jobID, cwd string) func(unit, guard string) error {
 	return func(unit, guard string) error {
 		err := store.WithJobLockBlocking(jobID, func() error {
 			job, err := store.Load(jobID)
-			if err != nil || jobs.IsTerminalStatus(job.Status) {
+			if err != nil {
 				return err
+			}
+			if jobs.IsTerminalStatus(job.Status) {
+				// Canceled while its agent started: a scope nobody noted
+				// would outlive the cancel.
+				return fmt.Errorf("job %s has ended (%s); its agent does not start", jobID, job.Status)
 			}
 			if unit != "" {
 				job.Scope = unit

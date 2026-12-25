@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -279,33 +280,48 @@ func readRegisteredSessionFile(path string) (registeredSession, bool) {
 	return entry, true
 }
 
-// registeredToken is the inbox token of the session on socket, "" when it is
-// not registered. It takes no lock: files are replaced whole, and a sandboxed
-// job may read the registry but not write to it.
-func registeredToken(socket string) string {
+// registeredLauncher is the registered session with this id, else the one on
+// this socket. It takes no lock: files are replaced whole, and a sandboxed job
+// may read the registry but not write to it.
+func registeredLauncher(sessionID, socket string) (registeredSession, bool) {
 	dir, err := sessionRegistryDir()
-	if err != nil || socket == "" {
-		return ""
+	if err != nil {
+		return registeredSession{}, false
+	}
+	if sessionID != "" {
+		var latest registeredSession
+		paths, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		for _, path := range paths {
+			entry, ok := readRegisteredSessionFile(path)
+			if ok && entry.SessionID == sessionID && entry.LastSeenAt.After(latest.LastSeenAt) {
+				latest = entry
+			}
+		}
+		if latest.ClaudeSocket != "" {
+			return latest, true
+		}
+	}
+	if socket == "" {
+		return registeredSession{}, false
 	}
 	entry, ok := readRegisteredSessionFile(filepath.Join(dir, sessionFileName(socket)))
-	if !ok || cleanNonEmptyPath(entry.ClaudeSocket) != cleanNonEmptyPath(socket) {
-		return ""
-	}
-	return entry.ClaudeToken
+	return entry, ok && cleanNonEmptyPath(entry.ClaudeSocket) == cleanNonEmptyPath(socket)
 }
 
-func socketAcceptsConnection(ctx context.Context, socket string) bool {
+// socketGone says no session listens on socket any more: it is refused or does
+// not exist. A slow machine's timeout or a canceled command proves nothing.
+func socketGone(ctx context.Context, socket string) bool {
 	if strings.TrimSpace(socket) == "" {
-		return false
+		return true
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, sessionProbeTimeout)
 	defer cancel()
 	conn, err := (&net.Dialer{Timeout: sessionProbeTimeout}).DialContext(probeCtx, "unix", socket)
-	if err != nil {
+	if err == nil {
+		_ = conn.Close()
 		return false
 	}
-	_ = conn.Close()
-	return true
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, fs.ErrNotExist)
 }
 
 type storedSessionFile struct {
@@ -351,7 +367,7 @@ func readLiveSessions(ctx context.Context) ([]registeredSession, error) {
 	var live []registeredSession
 	var dead []storedSessionFile
 	for _, item := range snapshot {
-		if item.entry.ClaudeSocket == "" || item.entry.ClaudeToken == "" || !socketAcceptsConnection(ctx, item.entry.ClaudeSocket) {
+		if item.entry.ClaudeSocket == "" || item.entry.ClaudeToken == "" || socketGone(ctx, item.entry.ClaudeSocket) {
 			dead = append(dead, item)
 			continue
 		}
@@ -392,7 +408,7 @@ func pruneDeadSessions(dir string, dead []storedSessionFile) error {
 }
 
 func dropSessionIfDead(ctx context.Context, entry registeredSession) {
-	if socketAcceptsConnection(ctx, entry.ClaudeSocket) {
+	if !socketGone(ctx, entry.ClaudeSocket) {
 		return
 	}
 	dir, err := sessionRegistryDir()

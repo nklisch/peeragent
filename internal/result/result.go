@@ -64,6 +64,10 @@ type Result struct {
 	// session went on without its resume claim (resumed by hand): the turn
 	// counts as resumed, and no follower resumes it again.
 	ContinuedBy *jobs.JobRef `json:"continued_by,omitempty"`
+	// Followers are the living followers noted on a parked turn nobody has
+	// resumed, an empty list when none is; WaitsOn is what it waits on.
+	Followers *[]jobs.Follower  `json:"followers,omitempty"`
+	WaitsOn   []jobs.WaitMember `json:"waits_on,omitempty"`
 	// KeyReused says a launch's caller key already named this job, so no
 	// second turn started.
 	KeyReused bool `json:"key_reused,omitempty"`

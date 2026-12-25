@@ -200,9 +200,26 @@ func writeTurnResults(req input.Request, results []result.Result) error {
 			fmt.Printf("%s resume failed (%s) in %s: %s\n", res.Metadata.JobID, res.Resume.Job, res.Metadata.CWD, res.Resume.Failed)
 			continue
 		}
-		fmt.Printf("%s suspended on %s (%s), in %s\n", res.Metadata.JobID, membersText(res.TurnEnd), res.TurnEnd.WaitSet.Mode, res.Metadata.CWD)
+		fmt.Printf("%s suspended on %s (%s), in %s; %s\n", res.Metadata.JobID, membersText(res.TurnEnd), res.TurnEnd.WaitSet.Mode, res.Metadata.CWD, followersText(res))
 	}
 	return nil
+}
+
+// followersText says who will resume a parked turn. A follower of a release
+// before v0.42.11 leaves no note, so none noted is not nobody.
+func followersText(res result.Result) string {
+	if res.Followers == nil || len(*res.Followers) == 0 {
+		return "no follower recorded: peeragent wait " + res.Metadata.JobID + " goes on with it, peeragent --cancel " + res.Metadata.JobID + " ends it"
+	}
+	var parts []string
+	for _, f := range *res.Followers {
+		who := fmt.Sprintf("process %d", f.PID)
+		if f.Session != "" {
+			who = f.Session + " (" + who + ")"
+		}
+		parts = append(parts, who+" since "+f.Since.Local().Format("Jan 2 15:04"))
+	}
+	return "followed by " + strings.Join(parts, ", ")
 }
 
 func membersText(end *jobs.TurnEnd) string {

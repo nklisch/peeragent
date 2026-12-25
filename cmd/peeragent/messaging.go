@@ -140,6 +140,9 @@ func runMessageCommand(ctx context.Context, req input.Request) error {
 		if err != nil {
 			return err
 		}
+		if receipt.Asked != "" {
+			fmt.Fprintf(os.Stderr, "job %s goes on as job %s; the message went there\n", receipt.Asked, receipt.JobID)
+		}
 		if jobs.IsTerminalStatus(receipt.Status) {
 			_, err = fmt.Fprintf(os.Stdout, "queued for the session's next resume (%s) on job %s (%s, %s); %s\n", receipt.AgentSession, receipt.JobID, receipt.Agent, receipt.Status, receipt.UnreadSummary())
 			return err

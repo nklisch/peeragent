@@ -49,6 +49,18 @@ func recordLauncher(job jobs.Job) error {
 		_ = RegisterCurrentClaudeSession()
 		channel.ClaudeSession = os.Getenv("CLAUDE_CODE_SESSION_ID")
 	}
+	if channel.ClaudeSocket == "" && channel.PeerJob == nil && job.ResumeOf != nil {
+		// Followed from outside a Claude session: its questions still go to
+		// whoever launched the turn it resumes.
+		var earlier LauncherChannel
+		prior := jobs.NewStore(job.ResumeOf.CWD)
+		if turn, err := prior.Load(job.ResumeOf.ID); err == nil {
+			if data, err := os.ReadFile(launcherFile(turn)); err == nil && json.Unmarshal(data, &earlier) == nil {
+				earlier.ClaudeToken = ""
+				channel = earlier
+			}
+		}
+	}
 	if channel.ClaudeSocket == "" && channel.PeerJob == nil {
 		return nil
 	}
@@ -63,11 +75,12 @@ func launcherFile(job jobs.Job) string {
 	return filepath.Join(filepath.Dir(job.LogPath), "launcher.json")
 }
 
-// withToken fills the inbox's token from the session registry, which has the
-// latest one; a token an older record still holds serves only without it.
+// withToken fills the inbox's address and token from the session registry,
+// which has the latest: a restarted session keeps its id under a new socket. A
+// token an older record still holds serves only without it.
 func (c *LauncherChannel) withToken() {
-	if token := registeredToken(c.ClaudeSocket); token != "" {
-		c.ClaudeToken = token
+	if entry, ok := registeredLauncher(c.ClaudeSession, c.ClaudeSocket); ok {
+		c.ClaudeSocket, c.ClaudeToken = entry.ClaudeSocket, entry.ClaudeToken
 	}
 }
 
@@ -105,6 +118,8 @@ type TellReceipt struct {
 	MessagingSource  string
 	MessagingEnabled bool
 	Warning          string
+	// Asked is the id the caller gave when the message went to a later turn.
+	Asked string
 }
 
 func (s *Service) Tell(ctx context.Context, raw JobRequest, from, text string) error {
@@ -116,7 +131,35 @@ func (s *Service) TellWithReceipt(ctx context.Context, raw JobRequest, from, tex
 	return s.tellWithReceipt(ctx, raw, from, text, true)
 }
 
-func (s *Service) tellWithReceipt(ctx context.Context, raw JobRequest, from, text string, allowFinished bool) (receipt TellReceipt, err error) {
+var errTurnMoved = errors.New("the turn was resumed meanwhile")
+
+// tellWithReceipt queues a message for the newest turn of the job named. A
+// resume claims its turn under the lock the message is written under, so the
+// message is either carried by the resume or goes to the turn after it.
+func (s *Service) tellWithReceipt(ctx context.Context, raw JobRequest, from, text string, allowFinished bool) (TellReceipt, error) {
+	req, err := s.normalizeJobRequest(ctx, raw)
+	if err != nil {
+		return TellReceipt{}, err
+	}
+	for {
+		_, job, claim, err := newestTurn(ctx, jobs.JobRef{ID: req.JobID, CWD: req.CWD})
+		var pending *claimPendingError
+		if err != nil && !errors.As(err, &pending) {
+			return TellReceipt{}, fmt.Errorf("load job %s: %w", req.JobID, err)
+		}
+		// A resume still to come carries what its turn's inbox holds.
+		receipt, err := s.tellTurn(ctx, JobRequest{CWD: job.CWD, JobID: job.ID}, claim, from, text, allowFinished || pending != nil)
+		if errors.Is(err, errTurnMoved) {
+			continue
+		}
+		if job.ID != req.JobID {
+			receipt.Asked = req.JobID
+		}
+		return receipt, err
+	}
+}
+
+func (s *Service) tellTurn(ctx context.Context, raw JobRequest, reachedWith *jobs.ResumeClaim, from, text string, allowFinished bool) (receipt TellReceipt, err error) {
 	req, err := s.normalizeJobRequest(ctx, raw)
 	if err != nil {
 		return receipt, err
@@ -133,6 +176,11 @@ func (s *Service) tellWithReceipt(ctx context.Context, raw JobRequest, from, tex
 			job, err := store.Load(req.JobID)
 			if err != nil {
 				return fmt.Errorf("load job %s: %w", req.JobID, err)
+			}
+			if claim, err := store.ReadResumeClaim(job.ID); err != nil {
+				return err
+			} else if !sameClaim(claim, reachedWith) {
+				return errTurnMoved
 			}
 			session := strings.TrimSpace(job.Session())
 			finished := jobs.IsTerminalStatus(job.Status)

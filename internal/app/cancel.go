@@ -28,11 +28,11 @@ type ProcessController interface {
 
 type processController struct{}
 
-// CancelJob atomically chooses cancellation or the already-persisted terminal
+// cancelTurn atomically chooses cancellation or the already-persisted terminal
 // winner, then performs best-effort process cleanup. The lock protects the
 // result.json/job.json transition; cleanup happens after the lock so it cannot
 // block a completion writer and is independent of ctx cancellation.
-func (s *Service) CancelJob(ctx context.Context, raw JobRequest) (result.Result, error) {
+func (s *Service) cancelTurn(ctx context.Context, raw JobRequest) (result.Result, error) {
 	req, err := s.normalizeJobRequest(ctx, raw)
 	if err != nil {
 		return result.Result{}, err
@@ -48,12 +48,6 @@ func (s *Service) CancelJob(ctx context.Context, raw JobRequest) (result.Result,
 			return archivedJobResult(req, err)
 		}
 		return result.Result{}, fmt.Errorf("load async job %q: %w", req.JobID, err)
-	}
-
-	if jobs.IsTerminalStatus(job.Status) {
-		if res, closed, err := s.cancelParkedTurn(ctx, req, store, job); err != nil || closed {
-			return res, err
-		}
 	}
 
 	pid, _ := store.ReadPID(job.ID)

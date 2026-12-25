@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -250,10 +251,12 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 	case job.Status == jobs.StatusAuthRequired || job.Status == jobs.StatusInterrupted:
 		record.Summary = result.RecoverySummary(job.Spec.Agent, ResultStatusFromJob(string(job.Status)), job.Session())
 	}
+	var parked *jobs.TurnEnd
 	if end, err := jobStore.DeriveTurnEnd(job); err != nil {
 		return stop("turn end", err)
 	} else if end != nil {
 		record.TurnEnd = end.Kind
+		parked = end
 	}
 	if record.TurnEnd == jobs.TurnSuspended {
 		cont, err := jobStore.FindContinuation(job, sessionRefs)
@@ -261,6 +264,10 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 			return stop("continuation", err)
 		}
 		record.ResumedBy = cont.JobID()
+		if record.ResumedBy == "" {
+			followers := jobs.FollowersIn(filepath.Dir(job.LogPath))
+			record.Followers, record.WaitsOn = &followers, waitsOn(parked)
+		}
 	}
 	mailbox, err := jobs.MailboxSnapshot(ctx, jobStore, job.ID)
 	if err != nil {

@@ -199,7 +199,8 @@ Flags:
   --resume-unread <job-id>        Resume a finished job's session (async) with the
                                   messages it never read as its prompt.
   --wait-any <job-id>...          Print the first terminal job; validate all ids first.
-  --cancel <job-id>               Best-effort cancel a background job.
+  --cancel <job-id> ["why"]       End a background job at its newest turn, running or parked;
+                                  a parked turn is never resumed. Any id of the job will do.
   --json | --text                 Output format (default --json); --text takes no value.
   -h, --help                      Show this help.
   --                              Treat all following arguments as task text, including ambiguous command-like text.

@@ -260,8 +260,24 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   the turn's lock, `turn_end.kind` becomes `canceled` with the reason, and a
   spent claim in `resume.json` keeps every follower from resuming it. The
   answer's `status` is `cancelled` and `pending_heavy_steps` names the heavy
-  jobs it leaves running. The session can still be resumed by hand. A turn
-  already resumed is left alone; the error names the job that runs now.
+  jobs it leaves running. The session can still be resumed by hand. A resume
+  that failed before its turn began and would be tried again is ended the same
+  way.
+- **Any id of a job reaches its newest turn.** `tell` and `--cancel` walk the
+  resume claims from the id given. `tell` names the turn reached on stderr;
+  `--cancel` answers for that turn, with `metadata.job_id` its id and
+  `metadata.lookup_warning` saying so. If the newest turn has already ended,
+  `--cancel` answers with its result, exit `0`, and the warning "nothing was
+  canceled". A resume claimed but not created yet is waited for up to 30
+  seconds; past that `--cancel` exits `1` naming both ids, and `tell` leaves
+  the message where the resume picks it up. `--wait`, `--wait-any`, `--status`
+  and `--result` still read exactly the turn they are given.
+- A parked turn nobody has resumed carries `followers` in `job`, `list` and
+  `--jobs` rows: each living `peeragent wait` on it as `{pid, session, since}`,
+  an empty list when none is noted. Followers of releases before v0.42.11 leave
+  no note, so an empty list is not proof that nobody follows. `waits_on` lists
+  its wait set beside it. A second follower waits for as long as the first
+  lives.
 - `wait --parked` follows every suspended turn no follower has resumed yet.
 - `job <job-id>` reads one job by id: its result (the final message once it
   ended) with `turn_end`, the live `wait_set` and `report` while it runs,

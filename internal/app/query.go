@@ -469,6 +469,10 @@ func (r *queryRun) observe(dir string) (QueryRow, bool) {
 	if obs.Claim != nil || row.TurnEnd == jobs.TurnSuspended {
 		cont, _ := jobs.FindContinuationWithClaim(job, obs.Claim, r.sessionIndex)
 		row.ResumedBy = cont.JobID()
+		if row.ResumedBy == "" && row.TurnEnd == jobs.TurnSuspended {
+			followers := jobs.FollowersIn(dir)
+			row.Followers, row.WaitsOn = &followers, waitsOn(obs.TurnEnd)
+		}
 	}
 	if obs.Messages != nil {
 		row.MessageStats = *obs.Messages

@@ -37,8 +37,8 @@ const defaultResumeRetryCapacity = 3
 // naming the limit, since a report is read by an orchestrator, not archived.
 const maxReportBytes = 256 << 10
 
-// How often a follower reads a running turn, and how long it waits on a
-// claimer still starting the resume it claimed.
+// How often a follower reads a running turn, and how long tell and --cancel
+// wait on a claimer still creating the resume it claimed.
 var (
 	followInterval   = 2 * time.Second
 	claimerPatience  = 30 * time.Second
@@ -282,10 +282,21 @@ func TurnRecord(res *result.Result, store jobs.Store, job jobs.Job) error {
 			return err
 		}
 		res.Resume, res.ContinuedBy = cont.Claim, cont.ContinuedBy
+		if cont.JobID() == "" || cont.Claim != nil && cont.Claim.Failed != "" {
+			followers := jobs.FollowersIn(filepath.Dir(job.LogPath))
+			res.Followers, res.WaitsOn = &followers, waitsOn(end)
+		}
 	} else if res.Resume, err = store.ReadResumeClaim(job.ID); err != nil {
 		return err
 	}
 	return nil
+}
+
+func waitsOn(end *jobs.TurnEnd) []jobs.WaitMember {
+	if end.WaitSet == nil {
+		return nil
+	}
+	return end.WaitSet.Members
 }
 
 // JobRecord is one job's whole record by id: its result (the final message
@@ -556,10 +567,15 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		}
 		say(fmt.Sprintf("peeragent wait: job %s suspended on %s (%s); waiting on them", id, describeMembers(*end.WaitSet), end.WaitSet.Mode))
 		waiter := heavyWaiter{dir: workdir, run: runCommand, say: say}
+		leave, err := store.RecordFollower(id, CurrentClaudeSessionName())
+		if err != nil {
+			say("peeragent wait: could not note this follower, waiting all the same: " + err.Error())
+		}
 		waiting, stop := waitUntilClaimed(ctx, store, id)
 		ends := waiter.waitMembers(waiting, *end.WaitSet)
 		claimed := claimedMeanwhile(waiting)
 		stop(nil)
+		leave()
 		if ctx.Err() != nil {
 			return res, WaitExitRefused, ctx.Err()
 		}
@@ -791,7 +807,7 @@ func (s *Service) followClaim(ctx context.Context, store jobs.Store, job jobs.Jo
 	if claim.Failed != "" {
 		return "", fmt.Errorf("job %s's resume (job %s) could not start: %s", job.ID, claim.Job, claim.Failed)
 	}
-	deadline := time.Now().Add(claimerPatience)
+	told := false
 	for {
 		next, started, err := claimedJob(claim)
 		if err != nil {
@@ -802,7 +818,11 @@ func (s *Service) followClaim(ctx context.Context, store jobs.Store, job jobs.Jo
 			return claim.Job, nil
 		}
 		claimerLive := claim.Claimer != nil && !claim.Claimer.Gone()
-		if claimerLive && time.Now().Before(deadline) {
+		if claimerLive {
+			if !told {
+				told = true
+				say(fmt.Sprintf("peeragent wait: process %d is resuming job %s as job %s; waiting for it", claim.Claimer.PID, job.ID, claim.Job))
+			}
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
@@ -813,9 +833,6 @@ func (s *Service) followClaim(ctx context.Context, store jobs.Store, job jobs.Jo
 				return "", err // Follow rereads the released or replaced claim.
 			}
 			continue
-		}
-		if claimerLive {
-			return claim.Job, nil // still starting after the patience: follow it as recorded
 		}
 		if next == nil {
 			say(fmt.Sprintf("peeragent wait: job %s's resume claim names job %s, which its claimer never created; claiming it again", job.ID, claim.Job))

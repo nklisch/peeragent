@@ -100,6 +100,16 @@ func claimSuspendedTurn(delegation *input.Delegation, previous []jobs.Job) (*job
 		conflict bool
 	)
 	err = turnStore.WithJobLock(latest.ID, func() error {
+		// A cancel may have ended the turn since it was read.
+		current, err := turnStore.Load(latest.ID)
+		if err != nil {
+			return err
+		}
+		if end, err := turnStore.DeriveTurnEnd(current); err != nil {
+			return err
+		} else if end == nil || end.Kind != jobs.TurnSuspended {
+			return fmt.Errorf("job %s was canceled while this resume started; run it again to resume its session anyway", latest.ID)
+		}
 		existing, err := turnStore.ReadResumeClaim(latest.ID)
 		if err != nil {
 			return err

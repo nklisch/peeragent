@@ -267,7 +267,8 @@ Other controls:
   return JSONL or a `--text` table with live `last_event_at` and message
   preview (`agent.log` streams live events for both Codex and Gemini/`agy`).
 - `--result <job-id>` — fetch current or final result.
-- `--cancel <job-id>` — best-effort cancel.
+- `--cancel <job-id> ["why"]` — end the job at its newest turn, running or parked; any id of the job will do.
+  Cancel a parked job when its work goes to someone else, or a later `wait` resumes it.
 - `--version` — print running binary version.
 
 Job IDs resolve from any directory through the per-user index; `--cwd` is an

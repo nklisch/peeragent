@@ -46,6 +46,10 @@ type JobStatus struct {
 	// job that resumed it when it suspended.
 	TurnEnd   string `json:"turn_end,omitempty"`
 	ResumedBy string `json:"resumed_by,omitempty"`
+	// Followers and WaitsOn stand on a parked turn nobody has resumed, as in
+	// Result.
+	Followers *[]jobs.Follower  `json:"followers,omitempty"`
+	WaitsOn   []jobs.WaitMember `json:"waits_on,omitempty"`
 }
 
 func FormatJobStatuses(records []JobStatus) string {

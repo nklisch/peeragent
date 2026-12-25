@@ -133,7 +133,9 @@ At launch, an identifiable Claude Code launcher records
 and `claude_session` in `launcher.json` (mode 0600). The record never holds
 `CLAUDE_CODE_MESSAGING_TOKEN`, the inbox's password: agents read records. `say`
 takes it from the session registry below, which keeps one copy per live
-session. Jobs launched before v0.42.7 have it as `claude_token`; it is dropped
+session, found by session id first: a restarted session keeps its id under a
+new socket. A resumed turn launched outside a Claude session keeps the launcher
+of the turn it resumes. Jobs launched before v0.42.7 have it as `claude_token`; it is dropped
 when they end. Delivery sends one JSON
 auth line and one JSON user line; optional `session_id` binds the latter to the
 captured conversation. The runtime enqueues it separately from its terminal
@@ -172,7 +174,8 @@ falling back to `CLAUDE_CODE_SESSION_ID`.
 
 When the registry is read (`peeragent sessions` or `peeragent say --to`), each
 entry's Unix socket is probed with a short connect-and-close; entries whose
-sockets no longer accept connections are removed from disk. `peeragent sessions`
+socket is refused or gone are removed from disk. A timeout or a canceled command
+removes nothing. `peeragent sessions`
 (text table or `--json` JSON Lines) prints each live session's name, session id
 and last-seen time and never prints tokens or socket paths.
 
