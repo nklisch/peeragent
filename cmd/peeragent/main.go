@@ -94,23 +94,25 @@ Usage:
   peeragent park <handle>... [--first] [--optional <handle>]...
                                   Inside a peer turn: register what this turn waits on, then
                                   end the turn; it is resumed once when they end. A handle is
-                                  heavy's: heavy:JOB_ID (as its receipt prints), a job number,
-                                  exit file or pid:PID, checked with heavy now; one already
-                                  ended counts at once. --first resumes at the first to end.
+                                  heavy's (heavy:JOB_ID, a job number, exit file or pid:PID)
+                                  or wait:FOLDER (a folder with wait.json and
+                                  <revision>/result). One already ended counts at once.
+                                  --first resumes at the first to end.
   peeragent park --job <job-id> <handle>...
-                                  A follower adds live jobs a suspended turn left outside its
-                                  wait set (its end lists them) before the resume.
+                                  A follower adds live jobs or waits a suspended turn left
+                                  outside its wait set before the resume.
   peeragent finish --report <file>
                                   Inside a peer turn: hand back this report, of the kind the
                                   launch declared with --returns; drops any wait set.
   peeragent wait <job-id> [--fresh-in DIR] | wait --parked
                                   Follow a job to its hand-off: each suspended turn is resumed
-                                  once when its wait set ends. Exits 0 finished, 1 failed,
-                                  canceled, limited or unfinished (no declared report, or
-                                  jobs it submitted still run), 4 a resume could not start (a removed
-                                  folder: --fresh-in DIR continues it as a new conversation
-                                  there with its task and pending mail). Run it in the
-                                  background and let its exit wake you.
+                                  once when its wait set ends. Jobs launched with --returns are
+                                  followed by a per-job user service from launch to report, and
+                                  peeragent wait only listens beside it. Exits 0 finished, 1
+                                  failed, canceled, limited or unfinished (no declared report,
+                                  or jobs it submitted still run), 4 a resume could not start
+                                  (a removed folder: --fresh-in DIR continues it as a new
+                                  conversation there with its task and pending mail).
   peeragent sessions [--json | --text]
                                   List live registered Claude Code orchestrators by name
                                   with when each was last seen (never prints tokens).
@@ -194,7 +196,9 @@ Flags:
   --jobs                         List jobs in the selected directory; --json prints JSON Lines (one object per line).
   --all                          With --jobs, include indexed directories and retained metadata.
   --version                      Print the running version.
-  --status <job-id>...            One job: existing result; several: JSONL or --text table.
+  --status <job-id>...            One job: existing result; several: JSONL or --text table
+                                  (a job that cannot be read reports its error in its row while
+                                  the others answer).
   --result <job-id>               Print a job result, or its retained indexed summary.
   --wait <job-id>                 Wait for and print one turn's terminal result, without
                                   resuming it (peeragent wait follows it); exits 5 when the
@@ -234,7 +238,7 @@ func isWorkerArgs(args []string) bool {
 		if arg == "--" {
 			return false
 		}
-		if arg == "--job-run" {
+		if arg == "--job-run" || arg == "--follow-job" {
 			return true
 		}
 	}
@@ -335,6 +339,9 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 	}
 	if req.JobRunID != "" {
 		return runAsyncJob(req)
+	}
+	if req.FollowJobID != "" {
+		return followJobService(ctx, req)
 	}
 	if len(req.WaitAnyJobs) > 0 {
 		return waitForAnyJobResult(ctx, req)

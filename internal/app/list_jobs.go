@@ -122,7 +122,7 @@ func (s *Service) ListJobs(ctx context.Context, cwd string, all bool) ([]result.
 			}
 		}
 	}
-	records, err := s.jobStatusesWithResolver(ctx, requests, true, metadata, resolver, listOK, onDisk)
+	records, err := s.jobStatusesWithResolver(ctx, requests, statusListing, metadata, resolver, listOK, onDisk)
 	if err != nil {
 		return nil, err
 	}

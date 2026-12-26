@@ -155,3 +155,56 @@ func TestMultipleStatusJSONAndText(t *testing.T) {
 		t.Fatalf("table: %v %s", err, out)
 	}
 }
+
+func TestMultipleStatusReportsErrorForUnreadableAndAnswersOthers(t *testing.T) {
+	fakeCodexEnvironment(t)
+	good1 := indexedTestJob(t, t.TempDir())
+	corrupt := indexedTestJob(t, t.TempDir())
+	good2 := indexedTestJob(t, t.TempDir())
+	terminalTestJob(t, good1, result.StatusSuccess)
+	terminalTestJob(t, good2, result.StatusSuccess)
+	if err := os.WriteFile(corrupt.LogPath[:len(corrupt.LogPath)-len("agent.log")]+"job.json", []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missingID := "20000101T000000Z-00000000"
+
+	cmd := exec.Command(os.Args[0], "--status", good1.ID, missingID, corrupt.ID, good2.ID)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("multi status failed: %v\n%s", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 JSONL rows, got %d:\n%s", len(lines), out)
+	}
+	var rows [4]result.JobStatus
+	for i, line := range lines {
+		if err := json.Unmarshal([]byte(line), &rows[i]); err != nil {
+			t.Fatalf("line %d: %v (%s)", i, err, line)
+		}
+	}
+	if rows[0].JobID != good1.ID || rows[0].Status != result.StatusSuccess || rows[0].ReadError != "" {
+		t.Fatalf("row 0: %+v", rows[0])
+	}
+	if rows[1].JobID != missingID || rows[1].Status != result.StatusNotFound || rows[1].ReadError == "" {
+		t.Fatalf("row 1: %+v", rows[1])
+	}
+	if rows[2].JobID != corrupt.ID || rows[2].Status != result.StatusUnreadable || rows[2].ReadError == "" {
+		t.Fatalf("row 2: %+v", rows[2])
+	}
+	if rows[3].JobID != good2.ID || rows[3].Status != result.StatusSuccess || rows[3].ReadError != "" {
+		t.Fatalf("row 3: %+v", rows[3])
+	}
+
+	textCmd := exec.Command(os.Args[0], "--text", "--status", good1.ID, missingID, corrupt.ID, good2.ID)
+	textOut, err := textCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("multi status --text: %v\n%s", err, textOut)
+	}
+	text := string(textOut)
+	for _, want := range []string{good1.ID, missingID, corrupt.ID, good2.ID, "not_found", "unreadable", "could not read:"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("text table missing %q:\n%s", want, text)
+		}
+	}
+}

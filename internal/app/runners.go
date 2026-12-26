@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
@@ -17,37 +18,43 @@ import (
 	"github.com/nklisch/peeragent/internal/jobs"
 )
 
-// RunnerHeavy is the owner of everything a turn can wait on: every machine's
-// jobs run in heavy, a Steam Deck run included (`heavy --machine steamdeck`).
-// heavy checks a handle when a turn parks on it and waits on it when the turn's
-// follower resumes it; a handle is never parsed from a report and no command
-// comes from one. A member keeps its owner kind so the record says whose
-// handle it is.
+// RunnerHeavy is the owner of compute jobs: every machine's jobs run in heavy,
+// a Steam Deck run included (`heavy --machine steamdeck`). heavy checks a
+// handle when a turn parks on it and waits on it when the turn's follower
+// resumes it; a handle is never parsed from a report and no command comes from
+// one. A member keeps its owner kind so the record says whose handle it is.
 const RunnerHeavy = "heavy"
 
-// RunnerHandle is one handle as a turn typed it, and the handle heavy takes.
+// RunnerHandle is one handle as a turn typed it, and the handle its owner takes.
 type RunnerHandle struct {
 	Kind   string
 	Handle string
 	Given  string
 }
 
-// ParseRunnerHandle reads one of heavy's handle forms: `heavy:JOB_ID`, as
-// heavy's receipt prints it inside a peer turn, or a job number, `#N`, a job
-// id, `pid:PID` or an exit file. Any other `kind:` prefix is refused.
+// ParseRunnerHandle reads heavy's handle forms (`heavy:JOB_ID`, a job number,
+// `#N`, a job id, `pid:PID` or an exit file) and `wait:FOLDER` (a folder with
+// wait.json and <revision>/result). Any other `kind:` prefix is refused.
 func ParseRunnerHandle(raw string) (RunnerHandle, error) {
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		return RunnerHandle{}, errors.New("an empty handle")
 	}
 	if kind, rest, ok := strings.Cut(text, ":"); ok && kind != "pid" && !strings.ContainsAny(kind, "/.~") {
-		if kind != RunnerHeavy {
-			return RunnerHandle{}, fmt.Errorf("handle %q is not a heavy job: park takes heavy's handles (heavy:JOB_ID, a job number, an exit file or pid:PID); a Steam Deck run is a heavy job too (heavy --machine steamdeck)", raw)
+		switch kind {
+		case RunnerHeavy:
+			if strings.TrimSpace(rest) == "" {
+				return RunnerHandle{}, fmt.Errorf("handle %q names no job after heavy:", raw)
+			}
+			return RunnerHandle{Kind: RunnerHeavy, Handle: strings.TrimSpace(rest), Given: text}, nil
+		case RunnerWait:
+			if strings.TrimSpace(rest) == "" {
+				return RunnerHandle{}, fmt.Errorf("handle %q names no folder after wait:", raw)
+			}
+			return RunnerHandle{Kind: RunnerWait, Handle: strings.TrimSpace(rest), Given: text}, nil
+		default:
+			return RunnerHandle{}, fmt.Errorf("handle %q is not a supported wait handle: park takes heavy's handles (heavy:JOB_ID, a job number, an exit file or pid:PID) or wait:FOLDER; a Steam Deck run is a heavy job too (heavy --machine steamdeck)", raw)
 		}
-		if strings.TrimSpace(rest) == "" {
-			return RunnerHandle{}, fmt.Errorf("handle %q names no job after heavy:", raw)
-		}
-		return RunnerHandle{Kind: RunnerHeavy, Handle: strings.TrimSpace(rest), Given: text}, nil
 	}
 	return RunnerHandle{Kind: RunnerHeavy, Handle: strings.TrimPrefix(text, "#"), Given: text}, nil
 }
@@ -149,12 +156,26 @@ func CheckHandles(ctx context.Context, dir string, handles []RunnerHandle) ([]jo
 
 func checkHandlesForScope(ctx context.Context, dir string, handles []RunnerHandle, selfScope string) ([]jobs.WaitMember, error) {
 	members := make([]jobs.WaitMember, len(handles))
+	if len(handles) == 0 {
+		return members, nil
+	}
+	var heavyIdx []int
 	args := []string{"wait", "--all", "--longest", "1s", "--json"}
 	for i, handle := range handles {
-		members[i] = jobs.WaitMember{Kind: RunnerHeavy, Handle: handle.Handle, Required: true}
-		args = append(args, handle.Handle)
+		switch handle.Kind {
+		case RunnerWait:
+			member, err := checkWaitMember(dir, handle)
+			if err != nil {
+				return nil, err
+			}
+			members[i] = member
+		default:
+			members[i] = jobs.WaitMember{Kind: RunnerHeavy, Handle: handle.Handle, Required: true}
+			heavyIdx = append(heavyIdx, i)
+			args = append(args, handle.Handle)
+		}
 	}
-	if len(handles) == 0 {
+	if len(heavyIdx) == 0 {
 		return members, nil
 	}
 	code, out, errText := runCommand(ctx, dir, "heavy", args...)
@@ -166,11 +187,12 @@ func checkHandlesForScope(ctx context.Context, dir string, handles []RunnerHandl
 		return nil, fmt.Errorf("heavy wait gave no JSON answer (exit %d): %s", code, firstLine(errText+out))
 	}
 	selfUnit := executil.ScopeUnitName(selfScope)
-	for i, handle := range handles {
-		if i >= len(parsed.Handles) {
+	for pos, idx := range heavyIdx {
+		handle := handles[idx]
+		if pos >= len(parsed.Handles) {
 			break
 		}
-		answer := parsed.Handles[i]
+		answer := parsed.Handles[pos]
 		for _, each := range parsed.Handles {
 			if each.Handle == handle.Handle {
 				answer = each
@@ -181,14 +203,14 @@ func checkHandlesForScope(ctx context.Context, dir string, handles []RunnerHandl
 			return nil, fmt.Errorf("handle %s's heavy client sits in this turn's own scope (%s) and would die when this turn ends; submit it with `heavy --detach` so it leaves the turn's scope, or wait for it inside this turn if heavy runs it directly", handle.Given, selfUnit)
 		}
 		if answer.Job != nil {
-			members[i].Handle = fmt.Sprint(*answer.Job)
+			members[idx].Handle = fmt.Sprint(*answer.Job)
 		}
-		if handle.Given != members[i].Handle {
-			members[i].Given = handle.Given
+		if handle.Given != members[idx].Handle {
+			members[idx].Given = handle.Given
 		}
-		members[i].JobID = answer.JobID
-		members[i].State = answer.State
-		members[i].Ended = answer.ended()
+		members[idx].JobID = answer.JobID
+		members[idx].State = answer.State
+		members[idx].Ended = answer.ended()
 	}
 	return members, nil
 }
@@ -262,14 +284,30 @@ func (w *heavyWaiter) slice(ctx context.Context, members []jobs.WaitMember, firs
 	return answers
 }
 
-// WaitMembers keeps each result once heavy reports it. The wait command's
+// WaitMembers keeps each result once its owner reports it. The wait command's
 // own exit says nothing about an individual job's exit.
 func WaitMembers(ctx context.Context, dir string, set jobs.WaitSet) []string {
 	w := heavyWaiter{dir: dir, run: runCommand}
-	return w.waitMembers(ctx, set)
+	return w.waitMembersWithOutcome(ctx, set).Lines
 }
 
 func (w *heavyWaiter) waitMembers(ctx context.Context, set jobs.WaitSet) []string {
+	return w.waitMembersWithOutcome(ctx, set).Lines
+}
+
+type waitPollHit struct {
+	rev string
+	res parsedWaitResult
+}
+
+func waitPollEvery() time.Duration {
+	if followInterval > 0 && followInterval < time.Second {
+		return followInterval
+	}
+	return time.Second
+}
+
+func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitSet) waitOutcome {
 	first := set.Mode == jobs.WaitFirst
 	var waited, optional []jobs.WaitMember
 	for _, member := range set.Members {
@@ -282,25 +320,122 @@ func (w *heavyWaiter) waitMembers(ctx context.Context, set jobs.WaitSet) []strin
 	if len(waited) == 0 {
 		waited, optional = set.Members, nil
 	}
-	results := w.waitForEnds(ctx, waited, first)
-	if ctx.Err() != nil {
-		return nil
-	}
-	var lines []string
+	var heavyWaited, waitWaited []jobs.WaitMember
 	for _, m := range waited {
-		if a, ok := results[m.Handle]; ok {
-			lines = append(lines, a.summary(false))
+		if m.Kind == RunnerWait {
+			waitWaited = append(waitWaited, m)
+		} else {
+			heavyWaited = append(heavyWaited, m)
 		}
 	}
-	if len(optional) > 0 {
-		answers := w.slice(ctx, optional, false, time.Second)
-		for _, m := range optional {
-			if a, ok := answers[m.Handle]; ok {
-				lines = append(lines, a.summary(true))
+	var heavyResults map[string]heavyAnswer
+	var waitResults map[string]waitPollHit
+	if first && len(heavyWaited) > 0 && len(waitWaited) > 0 {
+		raceCtx, raceCancel := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			got := w.waitForEnds(raceCtx, heavyWaited, true)
+			for _, a := range got {
+				if a.ended() {
+					heavyResults = got
+					raceCancel()
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			got := waitForWaitFiles(raceCtx, waitWaited, true)
+			if len(got) > 0 {
+				waitResults = got
+				raceCancel()
+			}
+		}()
+		wg.Wait()
+		raceCancel()
+	} else {
+		if len(heavyWaited) > 0 {
+			heavyResults = w.waitForEnds(ctx, heavyWaited, first)
+		}
+		if ctx.Err() == nil && len(waitWaited) > 0 {
+			waitResults = waitForWaitFiles(ctx, waitWaited, first)
+		}
+	}
+	if ctx.Err() != nil {
+		return waitOutcome{}
+	}
+	outcome := waitOutcome{WaitRevs: map[string]string{}}
+	for _, m := range waited {
+		if m.Kind == RunnerWait {
+			if hit, ok := waitResults[m.Handle]; ok {
+				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, hit.res, true, false))
+				outcome.WaitRevs[m.Handle] = hit.rev
+			} else if first {
+				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, parsedWaitResult{}, false, false))
+			}
+			continue
+		}
+		if a, ok := heavyResults[m.Handle]; ok {
+			outcome.Lines = append(outcome.Lines, a.summary(false))
+			if a.ended() {
+				outcome.NonWaitEnded = true
 			}
 		}
 	}
-	return lines
+	if len(optional) > 0 {
+		var optHeavy []jobs.WaitMember
+		for _, m := range optional {
+			if m.Kind != RunnerWait {
+				optHeavy = append(optHeavy, m)
+			}
+		}
+		var heavyOpt map[string]heavyAnswer
+		if len(optHeavy) > 0 {
+			heavyOpt = w.slice(ctx, optHeavy, false, time.Second)
+		}
+		for _, m := range optional {
+			if m.Kind == RunnerWait {
+				_, res, ended := pollWaitMember(m.Handle)
+				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, res, ended, true))
+				continue
+			}
+			if a, ok := heavyOpt[m.Handle]; ok {
+				outcome.Lines = append(outcome.Lines, a.summary(true))
+			}
+		}
+	}
+	return outcome
+}
+
+// waitForWaitFiles waits until every member (all) or any member (first) has a
+// non-withdrawn result for its wait.json's current revision simultaneously.
+func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first bool) map[string]waitPollHit {
+	hits := make(map[string]waitPollHit, len(pending))
+	for {
+		clear(hits)
+		allEnded := true
+		for _, m := range pending {
+			rev, res, ended := pollWaitMember(m.Handle)
+			if ended {
+				hits[m.Handle] = waitPollHit{rev: rev, res: res}
+				if first {
+					return hits
+				}
+			} else {
+				allEnded = false
+			}
+		}
+		if !first && allEnded {
+			return hits
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(waitPollEvery()):
+		}
+	}
 }
 
 func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember, first bool) map[string]heavyAnswer {

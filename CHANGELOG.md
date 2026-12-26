@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.42.14
+
+- `peeragent park` now takes `wait:FOLDER` handles mixed freely with heavy handles. peeragent reads only `wait.json` (which must exist as the turn parks) and `<revision>/result`, includes the result's lines in the resume prompt, and ignores withdrawn results and results older than `wait.json`'s current revision (rechecking under the turn's lock before claiming the one resume).
+- Async jobs launched with a declared report (`--returns KIND`) are followed on Linux by a transient systemd user service named `peeragent-follow-<job-id>.service` in `peerworkers.slice`, from launch to hand-off, outliving session restarts. `peeragent wait <job-id>` only listens while that service is active, and running one by hand beside it changes nothing.
+- Multi-job `--status JOB...` reports `not_found` or `unreadable` with `read_error` on any job it cannot read while answering for the others, instead of aborting the whole call.
+- `peeragent say --to NAME` now delivers to an existing standalone agent mailbox (one somebody has read with `inbox --as` or written with `tell`/`say --as`) when `NAME` is no live Claude session, and hints `peeragent tell --as NAME` when no session or mailbox exists yet.
+- The resume prompt now states that where two messages disagree, the later one holds.
+
 ## v0.42.13
 
 - `peeragent wait` counts a job that is added to a parked turn while it already waits. It used to resume the turn when the jobs it knew of had ended, with the added one still running.

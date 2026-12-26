@@ -26,6 +26,7 @@ type Options struct {
 	Executor          TargetExecutor
 	Launcher          JobLauncher
 	BlockingLauncher  BlockingJobLauncher
+	Follower          FollowerManager
 	Executable        func() (string, error)
 	WorkingDirectory  func() (string, error)
 	ProcessController ProcessController
@@ -35,6 +36,7 @@ type Service struct {
 	executor          TargetExecutor
 	launcher          JobLauncher
 	blockingLauncher  BlockingJobLauncher
+	follower          FollowerManager
 	executable        func() (string, error)
 	workingDirectory  func() (string, error)
 	processController ProcessController
@@ -61,6 +63,14 @@ func NewService(opts Options) *Service {
 	if opts.Executor == nil {
 		opts.Executor = targetExecutor{}
 	}
+	follower := opts.Follower
+	if follower == nil {
+		if opts.Launcher == nil {
+			follower = defaultFollowerManager()
+		} else {
+			follower = noopFollowerManager{}
+		}
+	}
 	if opts.Launcher == nil {
 		opts.Launcher = ProcessLauncher{}
 	}
@@ -80,6 +90,7 @@ func NewService(opts Options) *Service {
 		executor:          opts.Executor,
 		launcher:          opts.Launcher,
 		blockingLauncher:  opts.BlockingLauncher,
+		follower:          follower,
 		executable:        opts.Executable,
 		workingDirectory:  opts.WorkingDirectory,
 		processController: opts.ProcessController,
@@ -169,7 +180,7 @@ func (s *Service) Launch(ctx context.Context, delegation input.Delegation) (resu
 			}
 		}
 	}
-	return s.launchJob(ctx, delegation, start)
+	return s.launchJob(ctx, delegation, start, delegation.Returns != "" && delegation.ResumeOf == nil)
 }
 
 // LaunchBlocking keeps the worker handle instead of releasing it. The caller
@@ -184,11 +195,11 @@ func (s *Service) LaunchBlocking(ctx context.Context, delegation input.Delegatio
 			return err
 		}
 	}
-	res, err := s.launchJob(ctx, delegation, start)
+	res, err := s.launchJob(ctx, delegation, start, false)
 	return res, worker, err
 }
 
-func (s *Service) launchJob(ctx context.Context, delegation input.Delegation, start func(string, jobs.Job) error) (result.Result, error) {
+func (s *Service) launchJob(ctx context.Context, delegation input.Delegation, start func(string, jobs.Job) error, withFollower bool) (result.Result, error) {
 	if s == nil || start == nil {
 		err := errors.New("delegation service has no job launcher")
 		return failedDelegationResult(delegation, err), err
@@ -202,7 +213,7 @@ func (s *Service) launchJob(ctx context.Context, delegation input.Delegation, st
 	}
 	launch := func() (result.Result, error) {
 		return protectSession(delegation, func(delegation input.Delegation, previous []jobs.Job) (result.Result, error) {
-			return s.launch(delegation, start, previous)
+			return s.launch(delegation, start, previous, withFollower)
 		})
 	}
 	if delegation.Key == "" {
@@ -246,7 +257,7 @@ func (s *Service) launchJob(ctx context.Context, delegation input.Delegation, st
 // waitCommand is the one command that follows a job to its hand-off.
 func waitCommand(id string) string { return "peeragent wait " + id }
 
-func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Job) error, previous []jobs.Job) (result.Result, error) {
+func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Job) error, previous []jobs.Job, withFollower bool) (result.Result, error) {
 	for _, prior := range previous {
 		if prior.IndexedOnly && sameJobDirectory(prior.CWD, delegation.CWD) {
 			if _, err := os.Stat(delegation.CWD); os.IsNotExist(err) {
@@ -286,7 +297,7 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	if delegation.Origin != nil {
 		job.Origin = delegation.Origin
 	}
-	job.Key, job.ResumeOf = delegation.Key, delegation.ResumeOf
+	job.Key, job.ResumeOf, job.FollowerUnit = delegation.Key, delegation.ResumeOf, delegation.FollowerUnit
 
 	for _, prior := range previous {
 		if prior.IndexedOnly {
@@ -338,9 +349,32 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 		return failedJobResult(delegation, job, wrapped), errors.Join(wrapped, settleFailedStart(store, job, wrapped))
 	}
 
+	var followerWarn string
+	if withFollower && s.follower != nil {
+		unit, followErr := s.follower.Start(executable, job)
+		if followErr != nil {
+			followerWarn = followErr.Error()
+		} else if unit != "" {
+			job.FollowerUnit = unit
+			if err := store.WithJobLockBlocking(job.ID, func() error {
+				current, err := store.Load(job.ID)
+				if err != nil {
+					return err
+				}
+				current.FollowerUnit = unit
+				return store.Save(current)
+			}); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				followerWarn = "record follower unit: " + err.Error()
+			}
+		}
+	}
+
 	res := runningJobResult(delegation, job)
 	if indexErr != nil {
 		res.Metadata.IndexWarning = indexErr.Error()
+	}
+	if followerWarn != "" {
+		res.Metadata.RecordWarning = followerWarn
 	}
 	return res, nil
 }
@@ -385,6 +419,7 @@ func runningJobResult(delegation input.Delegation, job jobs.Job) result.Result {
 			ExitCode:         0,
 			JobID:            job.ID,
 			WaitCommand:      waitCommand(job.ID),
+			FollowerUnit:     job.FollowerUnit,
 		},
 	}
 }

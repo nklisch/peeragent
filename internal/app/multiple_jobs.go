@@ -32,17 +32,29 @@ func (s *Service) ResolveJobs(ctx context.Context, requests []JobRequest) ([]Job
 	return resolved, nil
 }
 
+// statusMissing chooses how missing jobs are reported in a multi-job read.
+type statusMissing int
+
+const (
+	// statusNamed is an explicit `--status JOB...` batch: every requested job
+	// gets a row, with StatusNotFound or StatusUnreadable + ReadError when it
+	// cannot be read, while the rest answer normally.
+	statusNamed statusMissing = iota
+	// statusListing is `--jobs` / `list --session`: vanished jobs are skipped
+	// and unreadable jobs keep their own error row.
+	statusListing
+)
+
 // JobStatuses loads each job once and reads HEAD once per distinct directory.
 // Missing git or a non-repository directory simply omits the optional commit.
+// A missing or unreadable job yields its own error row while the remaining
+// jobs answer normally.
 func (s *Service) JobStatuses(ctx context.Context, requests []JobRequest) ([]result.JobStatus, error) {
-	return s.jobStatuses(ctx, requests, false, nil)
+	return s.jobStatuses(ctx, requests, statusNamed, nil)
 }
 
-// jobStatuses reads each job's status. A listing (skipMissing) skips jobs
-// whose record is gone and shows a job it cannot read as one row saying what
-// could not be read; a named set fails on either.
-func (s *Service) jobStatuses(ctx context.Context, requests []JobRequest, skipMissing bool, indexed map[string]jobs.IndexedJob) ([]result.JobStatus, error) {
-	return s.jobStatusesWithResolver(ctx, requests, skipMissing, indexed, jobs.NewStoreResolver(), nil, nil)
+func (s *Service) jobStatuses(ctx context.Context, requests []JobRequest, mode statusMissing, indexed map[string]jobs.IndexedJob) ([]result.JobStatus, error) {
+	return s.jobStatusesWithResolver(ctx, requests, mode, indexed, jobs.NewStoreResolver(), nil, nil)
 }
 
 type headCache struct {
@@ -72,14 +84,14 @@ func (c *headCache) get(ctx context.Context, store jobs.Store, cwd string) strin
 	return head
 }
 
-func (s *Service) jobStatusesWithResolver(ctx context.Context, requests []JobRequest, skipMissing bool, indexed map[string]jobs.IndexedJob, resolver *jobs.StoreResolver, listOK, onDisk map[string]bool) ([]result.JobStatus, error) {
+func (s *Service) jobStatusesWithResolver(ctx context.Context, requests []JobRequest, mode statusMissing, indexed map[string]jobs.IndexedJob, resolver *jobs.StoreResolver, listOK, onDisk map[string]bool) ([]result.JobStatus, error) {
 	heads := newHeadCache()
 	if len(requests) <= 1 || hasDuplicateJobID(requests) {
 		records := make([]result.JobStatus, 0, len(requests))
 		for _, raw := range requests {
-			record, found, err := s.jobStatus(ctx, raw, skipMissing, indexed, heads, resolver, listOK, onDisk)
+			record, found, err := s.jobStatus(ctx, raw, mode, indexed, heads, resolver, listOK, onDisk)
 			if err != nil {
-				if !skipMissing || ctx.Err() != nil {
+				if ctx.Err() != nil {
 					return nil, err
 				}
 				records = append(records, unreadableJobStatus(raw, indexed, err))
@@ -113,9 +125,9 @@ func (s *Service) jobStatusesWithResolver(ctx context.Context, requests []JobReq
 				if idx >= len(requests) {
 					return
 				}
-				rec, found, err := s.jobStatus(ctx, requests[idx], skipMissing, indexed, heads, resolver, listOK, onDisk)
+				rec, found, err := s.jobStatus(ctx, requests[idx], mode, indexed, heads, resolver, listOK, onDisk)
 				slots[idx] = slot{record: rec, found: found, err: err}
-				if err != nil && (!skipMissing || ctx.Err() != nil) {
+				if err != nil && ctx.Err() != nil {
 					stopEarly.Store(true)
 				}
 			}
@@ -125,7 +137,7 @@ func (s *Service) jobStatusesWithResolver(ctx context.Context, requests []JobReq
 	records := make([]result.JobStatus, 0, len(requests))
 	for i, raw := range requests {
 		if slots[i].err != nil {
-			if !skipMissing || ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return nil, slots[i].err
 			}
 			records = append(records, unreadableJobStatus(raw, indexed, slots[i].err))
@@ -151,10 +163,14 @@ func hasDuplicateJobID(requests []JobRequest) bool {
 	return false
 }
 
-// unreadableJobStatus is a listed job whose record could not be read: its
-// indexed state when the index has one, else only where it is.
+// unreadableJobStatus is a job whose record could not be read: its indexed
+// state when the index has one, not_found when absent, else unreadable.
 func unreadableJobStatus(req JobRequest, indexed map[string]jobs.IndexedJob, err error) result.JobStatus {
-	record := result.JobStatus{Version: version.Version, JobID: req.JobID, CWD: req.CWD, Status: result.StatusUnreadable}
+	status := result.StatusUnreadable
+	if errors.Is(err, fs.ErrNotExist) {
+		status = result.StatusNotFound
+	}
+	record := result.JobStatus{Version: version.Version, JobID: req.JobID, CWD: req.CWD, Status: status}
 	if entry, ok := indexed[req.JobID]; ok && sameJobDirectory(entry.CWD, req.CWD) {
 		record = indexedJobStatus(reconcileIndexedWorker(entry, false))
 	}
@@ -162,7 +178,7 @@ func unreadableJobStatus(req JobRequest, indexed map[string]jobs.IndexedJob, err
 	return record
 }
 
-func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing bool, indexed map[string]jobs.IndexedJob, heads *headCache, resolver *jobs.StoreResolver, listOK, onDisk map[string]bool) (result.JobStatus, bool, error) {
+func (s *Service) jobStatus(ctx context.Context, raw JobRequest, mode statusMissing, indexed map[string]jobs.IndexedJob, heads *headCache, resolver *jobs.StoreResolver, listOK, onDisk map[string]bool) (result.JobStatus, bool, error) {
 	req, err := s.normalizeJobRequest(ctx, raw)
 	if err != nil {
 		return result.JobStatus{}, false, err
@@ -175,7 +191,7 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 			record.LookupWarning = req.LookupWarning
 			return record, true, nil
 		}
-		if skipMissing {
+		if mode == statusListing {
 			return result.JobStatus{}, false, nil
 		}
 	}
@@ -195,18 +211,18 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, skipMissing boo
 				record.LookupWarning = req.LookupWarning
 				return record, true, nil
 			}
-			if skipMissing {
+			if mode == statusListing {
 				return result.JobStatus{}, false, nil
 			}
 		}
 		return result.JobStatus{}, false, fmt.Errorf("load async job %q: %w", req.JobID, err)
 	}
 	// Once job.json is read, the row is the job's own: a later read that
-	// fails in a listing leaves the row, saying what could not be read.
+	// fails leaves the row, saying what could not be read.
 	jobStore := store.Pinned(jobDir)
 	record := baseJobStatus(req, job)
 	stop := func(what string, err error) (result.JobStatus, bool, error) {
-		if !skipMissing || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return result.JobStatus{}, false, fmt.Errorf("read job %s %s: %w", job.ID, what, err)
 		}
 		record.ReadError = fmt.Sprintf("%s: %v", what, err)

@@ -170,6 +170,9 @@ func runMessageCommand(ctx context.Context, req input.Request) error {
 		return nil
 	}
 	if req.MessageCommand == "inbox" && req.MessageAs != "" {
+		if err := jobs.TouchAgentMailbox(req.MessageAs); err != nil {
+			return err
+		}
 		return jobs.ReadAgentInbox(req.MessageAs, func(entries []jobs.Message) error {
 			encoder := json.NewEncoder(os.Stdout)
 			for _, entry := range entries {

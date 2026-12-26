@@ -9,20 +9,28 @@ import (
 	"time"
 )
 
-// Follower is a `peeragent wait` that will resume a parked turn. Each writes
-// one small file in the turn's folder while it waits; followers of releases
-// before v0.42.11 write none.
+// Follower is a `peeragent wait` or per-job user service that will resume a
+// parked turn. Each writes one small file in the turn's folder while it waits;
+// followers of releases before v0.42.11 write none.
 type Follower struct {
 	ProcessIdentity
 	// Session is the Claude Code session the follower runs in, if any.
-	Session string    `json:"session"`
-	Since   time.Time `json:"since"`
+	Session string `json:"session"`
+	// Unit is the systemd user service following the job, if any.
+	Unit  string    `json:"unit,omitempty"`
+	Since time.Time `json:"since"`
 }
 
 const followersDir = "followers"
 
 // RecordFollower notes this process as a follower of the turn until leave.
 func (s Store) RecordFollower(id, session string) (leave func(), err error) {
+	return s.RecordFollowerWithUnit(id, session, "")
+}
+
+// RecordFollowerWithUnit notes this process and its optional systemd unit as a
+// follower of the turn until leave.
+func (s Store) RecordFollowerWithUnit(id, session, unit string) (leave func(), err error) {
 	dir, err := s.jobDir(id)
 	if err != nil {
 		return func() {}, err
@@ -31,7 +39,7 @@ func (s Store) RecordFollower(id, session string) (leave func(), err error) {
 	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
 		return func() {}, err
 	}
-	f := Follower{ProcessIdentity: SelfIdentity(), Session: session, Since: time.Now().UTC()}
+	f := Follower{ProcessIdentity: SelfIdentity(), Session: session, Unit: unit, Since: time.Now().UTC()}
 	data, err := json.Marshal(f)
 	if err != nil {
 		return func() {}, err

@@ -89,7 +89,7 @@ func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error
 		}
 	}
 	if len(raw) == 0 {
-		return ParkReceipt{}, errors.New("park names at least one heavy handle: heavy:JOB_ID, a job number, an exit file or pid:PID")
+		return ParkReceipt{}, errors.New("park names at least one handle: heavy:JOB_ID, a job number, an exit file, pid:PID or wait:FOLDER")
 	}
 	var handles []RunnerHandle
 	for _, each := range raw {
@@ -325,7 +325,7 @@ func (s *Service) SessionJobs(ctx context.Context, session string) ([]result.Job
 	for _, ref := range refs {
 		requests = append(requests, JobRequest{CWD: ref.CWD, JobID: ref.ID})
 	}
-	records, err := s.jobStatuses(ctx, requests, true, nil)
+	records, err := s.jobStatuses(ctx, requests, statusListing, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -456,12 +456,15 @@ func (s *Service) OpenContinuations(ctx context.Context) ([]result.Result, error
 }
 
 // WaitRequest follows a job to its hand-off. FreshIn continues a turn whose
-// folder was removed as a fresh conversation in that folder.
+// folder was removed as a fresh conversation in that folder. ServiceUnit marks
+// the per-job user service itself, which actively resumes turns while user
+// `peeragent wait` calls only listen beside it.
 type WaitRequest struct {
-	JobID   string
-	CWD     string
-	FreshIn string
-	Say     func(string)
+	JobID       string
+	CWD         string
+	FreshIn     string
+	ServiceUnit string
+	Say         func(string)
 }
 
 // Follow waits for a job's turn to end and resumes each suspended turn once,
@@ -530,6 +533,34 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 			if !unbegunResume(job, res) {
 				return res, endCode(end, res), nil
 			}
+			cont, err := store.FindContinuation(job, sessionRefs)
+			if err != nil {
+				return res, WaitExitRefused, err
+			}
+			if cont.Claim != nil {
+				next, err := s.followClaim(ctx, store, job, *cont.Claim, say)
+				if err != nil {
+					return res, WaitExitRefused, err
+				}
+				if next == "" {
+					continue
+				}
+				id, cwd = next, cont.Claim.CWD
+				continue
+			}
+			if cont.ContinuedBy != nil {
+				say(fmt.Sprintf("peeragent wait: job %s failed before its turn began, and its session went on as job %s; following that job", id, cont.ContinuedBy.ID))
+				id, cwd = cont.ContinuedBy.ID, cont.ContinuedBy.CWD
+				continue
+			}
+			if req.FreshIn == "" && earlierTries(job) < len(resumeRetryPauses) {
+				if unit := s.activeFollowerService(ctx, job, req.ServiceUnit); unit != "" {
+					if err := s.listenForTurnMove(ctx, store, job, unit, say); err != nil {
+						return res, WaitExitRefused, err
+					}
+					continue
+				}
+			}
 			next, nextCWD, err := s.retryResume(ctx, store, job, res, say)
 			if err != nil {
 				return res, WaitExitRefused, err
@@ -557,6 +588,14 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 			id, cwd = next, res.Resume.CWD
 			continue
 		}
+		if req.FreshIn == "" {
+			if unit := s.activeFollowerService(ctx, job, req.ServiceUnit); unit != "" {
+				if err := s.listenForTurnMove(ctx, store, job, unit, say); err != nil {
+					return res, WaitExitRefused, err
+				}
+				continue
+			}
+		}
 		for _, live := range end.Unwatched {
 			say(fmt.Sprintf("peeragent wait: job %s left %s job %s (%s) live outside its wait set: add it with `peeragent park --job %s %s`, or leave it", id, live.Kind, live.Job, live.State, id, live.Job))
 		}
@@ -573,12 +612,16 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		}
 		say(fmt.Sprintf("peeragent wait: job %s suspended on %s (%s); waiting on them", id, describeMembers(*end.WaitSet), end.WaitSet.Mode))
 		waiter := heavyWaiter{dir: workdir, run: runCommand, say: say}
-		leave, err := store.RecordFollower(id, CurrentClaudeSessionName())
+		followerSession := CurrentClaudeSessionName()
+		if req.ServiceUnit != "" {
+			followerSession = ""
+		}
+		leave, err := store.RecordFollowerWithUnit(id, followerSession, req.ServiceUnit)
 		if err != nil {
 			say("peeragent wait: could not note this follower, waiting all the same: " + err.Error())
 		}
 		waiting, stop := waitUntilClaimed(ctx, store, id, end.WaitSet)
-		ends := waiter.waitMembers(waiting, *end.WaitSet)
+		outcome := waiter.waitMembersWithOutcome(waiting, *end.WaitSet)
 		moved := movedMeanwhile(waiting)
 		stop(nil)
 		leave()
@@ -588,15 +631,110 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		if moved {
 			continue // resumed or canceled elsewhere, or parked on more: read it again
 		}
-		next, err := s.resumeTurn(ctx, store, job, session, workdir, fresh, resumePrompt(job, end, ends, fresh))
-		if errors.Is(err, jobs.ErrClaimed) || errors.Is(err, errWaitSetChanged) {
-			continue // another follower resumed it while this one waited, or a job was added to its wait set just now
+		next, err := s.resumeTurnWithOutcome(ctx, store, job, session, workdir, fresh, resumePrompt(job, end, outcome.Lines, fresh), outcome)
+		if errors.Is(err, jobs.ErrClaimed) || errors.Is(err, errWaitSetChanged) || errors.Is(err, errWaitResultChanged) {
+			continue // another follower resumed it, the wait set changed, or a wait's revision/result changed before claim
 		}
 		if err != nil {
 			return res, WaitExitRefused, err
 		}
 		say(fmt.Sprintf("peeragent wait: resumed job %s as job %s", id, next))
 		id, cwd = next, workdir
+	}
+}
+
+// activeFollowerService returns the active per-job follower user service unit
+// for job when this caller is a listener (not the service itself).
+func (s *Service) activeFollowerService(ctx context.Context, job jobs.Job, selfUnit string) string {
+	if selfUnit != "" || s.follower == nil {
+		return ""
+	}
+	unit := job.FollowerUnit
+	if unit == "" && job.Spec.Returns != "" {
+		originID := job.ID
+		if job.Origin != nil && job.Origin.ID != "" {
+			originID = job.Origin.ID
+		}
+		unit = FollowerUnitName(originID)
+	}
+	if unit == "" || !s.follower.Active(ctx, unit) {
+		return ""
+	}
+	return unit
+}
+
+// listenForTurnMove passively watches a suspended or retryable turn while its
+// per-job follower service owns resuming it: it never starts heavy wait, reads
+// wait folders to claim, records itself as a follower, or claims a resume.
+func (s *Service) listenForTurnMove(ctx context.Context, store jobs.Store, job jobs.Job, unit string, say func(string)) error {
+	say(fmt.Sprintf("peeragent wait: job %s is followed by %s; listening", job.ID, unit))
+	moved := func() (bool, error) {
+		current, err := store.Load(job.ID)
+		if errors.Is(err, fs.ErrNotExist) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		res, err := s.JobResult(ctx, JobRequest{CWD: current.CWD, JobID: current.ID})
+		if err != nil {
+			return false, err
+		}
+		if err := TurnRecord(&res, store, current); err != nil {
+			return false, err
+		}
+		if res.ContinuedBy != nil {
+			return true, nil
+		}
+		if res.Resume != nil {
+			if res.Resume.Failed != "" {
+				return true, nil
+			}
+			if _, started, err := claimedJob(*res.Resume); err != nil || started {
+				return true, err
+			}
+		}
+		end := res.TurnEnd
+		if end == nil || end.Kind != jobs.TurnSuspended {
+			if !unbegunResume(current, res) || earlierTries(current) >= len(resumeRetryPauses) {
+				return true, nil
+			}
+			cont, err := store.FindContinuation(current, sessionRefs)
+			if err != nil {
+				return false, err
+			}
+			if cont.ContinuedBy != nil {
+				return true, nil
+			}
+			if cont.Claim != nil {
+				if cont.Claim.Failed != "" {
+					return true, nil
+				}
+				if _, started, err := claimedJob(*cont.Claim); err != nil || started {
+					return true, err
+				}
+			}
+		}
+		return false, nil
+	}
+	ticker := time.NewTicker(followInterval)
+	defer ticker.Stop()
+	for {
+		done, err := moved()
+		if err != nil || done {
+			return err
+		}
+		if !s.follower.Active(ctx, unit) {
+			// Recheck once after the service stops: it may have written the
+			// resume claim or observed a cancellation right before exiting.
+			_, err := moved()
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -668,8 +806,8 @@ func resumePrompt(job jobs.Job, end *jobs.TurnEnd, ends []string, fresh bool) st
 			fmt.Fprintf(&b, "Its work began at commit %s on branch %s: look there and on that branch for what it already did.\n\n", job.StartRevision, job.Branch)
 		}
 	}
-	fmt.Fprintf(&b, "The jobs you parked on (%s) reached these ends:\n\n%s\n\n", end.WaitSet.Mode, strings.Join(ends, "\n\n"))
-	b.WriteString("Read your messages first (peeragent inbox): any that arrived while you were suspended come before this. Then carry on from where you parked.\n")
+	fmt.Fprintf(&b, "What you parked on (%s) reached these ends:\n\n%s\n\n", end.WaitSet.Mode, strings.Join(ends, "\n\n"))
+	b.WriteString("Read your messages first (peeragent inbox): any that arrived while you were suspended come before this. Where two messages disagree, the later one holds. Then carry on from where you parked.\n")
 	return b.String()
 }
 
@@ -677,6 +815,10 @@ func resumePrompt(job jobs.Job, end *jobs.TurnEnd, ends []string, fresh bool) st
 // job id with the claim before that job exists, then launches it. A claim
 // another follower holds returns jobs.ErrClaimed.
 func (s *Service) resumeTurn(ctx context.Context, store jobs.Store, job jobs.Job, session, workdir string, fresh bool, prompt string) (string, error) {
+	return s.resumeTurnWithOutcome(ctx, store, job, session, workdir, fresh, prompt, waitOutcome{})
+}
+
+func (s *Service) resumeTurnWithOutcome(ctx context.Context, store jobs.Store, job jobs.Job, session, workdir string, fresh bool, prompt string, outcome waitOutcome) (string, error) {
 	next, err := jobs.NewJobID()
 	if err != nil {
 		return "", err
@@ -700,6 +842,9 @@ func (s *Service) resumeTurn(ctx context.Context, store jobs.Store, job jobs.Job
 		}
 		if !sameWait(sealedWait(job), sealedWait(current)) {
 			return errWaitSetChanged
+		}
+		if err := verifyWaitRevisions(sealedWait(current), outcome); err != nil {
+			return err
 		}
 		return store.ClaimResume(job.ID, claim)
 	}); err != nil {
@@ -749,6 +894,7 @@ func resumeDelegation(job jobs.Job, claim jobs.ResumeClaim, prompt string) input
 		Account:         job.Spec.Account, // Without one the session's account is preferred, as ever.
 		JobID:           claim.Job,
 		ResumeOf:        &jobs.JobRef{ID: job.ID, CWD: job.CWD},
+		FollowerUnit:    job.FollowerUnit,
 	}
 	if delegation.Agent == string(agent.CodexID) && delegation.RetryCapacity == 0 {
 		delegation.RetryCapacity = defaultResumeRetryCapacity

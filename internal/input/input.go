@@ -69,11 +69,13 @@ type Request struct {
 	JobRunID               string
 	// JobRunAttempt is the launch attempt the worker registers under.
 	JobRunAttempt string
-	StatusJobID   string
-	ResultJobID   string
-	WaitJobID     string
-	CancelJobID   string
-	Help          bool
+	// FollowJobID runs the per-job follower user service (--follow-job).
+	FollowJobID string
+	StatusJobID string
+	ResultJobID string
+	WaitJobID   string
+	CancelJobID string
+	Help        bool
 	// Key and Returns ride a launch: the caller's key for this turn, and the
 	// kind of report the turn hands back with finish --report.
 	Key     string
@@ -134,7 +136,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 	}
 	if parsed.cwd == "" && len(parsed.statusIDs) <= 1 && len(parsed.waitAnyIDs) == 0 {
 		id := ""
-		for _, candidate := range []string{parsed.jobRunID, parsed.statusJobID, parsed.resultJobID, parsed.waitJobID, parsed.cancelJobID} {
+		for _, candidate := range []string{parsed.jobRunID, parsed.followJobID, parsed.statusJobID, parsed.resultJobID, parsed.waitJobID, parsed.cancelJobID} {
 			if candidate != "" {
 				id = candidate
 				break
@@ -179,7 +181,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 
 	taskText := strings.Join(parts, "\n\n")
 	controlRequest := len(parsed.statusIDs) > 0 || len(parsed.waitAnyIDs) > 0 || parsed.statusJobID != "" || parsed.resultJobID != "" ||
-		parsed.waitJobID != "" || parsed.cancelJobID != "" || parsed.jobRunID != ""
+		parsed.waitJobID != "" || parsed.cancelJobID != "" || parsed.jobRunID != "" || parsed.followJobID != ""
 	// A mistyped control command must not launch an editing agent in a worktree.
 	// Explicit task delimiters and prompt files disambiguate legitimate prose.
 	if !controlRequest && !parsed.literalTask && parsed.promptFile == "" {
@@ -257,6 +259,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		Async:                  parsed.async,
 		JobRunID:               parsed.jobRunID,
 		JobRunAttempt:          parsed.jobRunAttempt,
+		FollowJobID:            parsed.followJobID,
 		StatusJobID:            parsed.statusJobID,
 		ResultJobID:            parsed.resultJobID,
 		WaitJobID:              parsed.waitJobID,
@@ -307,6 +310,7 @@ func normalizeJobIDs(parsed *parsedArgs) error {
 		value *string
 	}{
 		{name: "--job-run", value: &parsed.jobRunID},
+		{name: "--follow-job", value: &parsed.followJobID},
 		{name: "--status", value: &parsed.statusJobID},
 		{name: "--result", value: &parsed.resultJobID},
 		{name: "--wait", value: &parsed.waitJobID},
@@ -337,6 +341,7 @@ func shouldReadStdin(stdin io.Reader, parsed parsedArgs) bool {
 	return len(parsed.positionals) == 0 &&
 		parsed.promptFile == "" &&
 		parsed.jobRunID == "" &&
+		parsed.followJobID == "" &&
 		parsed.statusJobID == "" &&
 		parsed.resultJobID == "" &&
 		parsed.waitJobID == "" &&
@@ -389,6 +394,7 @@ type parsedArgs struct {
 	async                   bool
 	jobRunID                string
 	jobRunAttempt           string
+	followJobID             string
 	statusJobID             string
 	resultJobID             string
 	waitJobID               string
@@ -409,7 +415,7 @@ func parseArgs(args []string) (parsedArgs, error) {
 			break
 		}
 		switch arg {
-		case "--cwd", "--prompt-file", "--agent", "--profile", "--account", "--effort", "--model", "--resume", "--job-run", "--job-attempt", "--status", "--result", "--wait", "--wait-any", "--cancel", "--retry-capacity", "--capacity-backoff", "--key", "--returns":
+		case "--cwd", "--prompt-file", "--agent", "--profile", "--account", "--effort", "--model", "--resume", "--job-run", "--job-attempt", "--follow-job", "--status", "--result", "--wait", "--wait-any", "--cancel", "--retry-capacity", "--capacity-backoff", "--key", "--returns":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "-") {
 				return parsedArgs{}, fmt.Errorf("%s requires a non-empty value", arg)
 			}
@@ -499,6 +505,9 @@ func parseArgs(args []string) (parsedArgs, error) {
 		case "--job-attempt":
 			i++
 			parsed.jobRunAttempt = strings.TrimSpace(args[i])
+		case "--follow-job":
+			i++
+			parsed.followJobID = args[i]
 		case "--status", "--wait-any":
 			var ids []string
 			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
@@ -549,7 +558,7 @@ func parseArgs(args []string) (parsedArgs, error) {
 	}
 	if parsed.jobs || parsed.version || len(parsed.waitAnyIDs) > 0 || len(parsed.statusIDs) > 0 {
 		controls := 0
-		for _, set := range []bool{parsed.jobs, parsed.version, len(parsed.waitAnyIDs) > 0, len(parsed.statusIDs) > 0, parsed.waitJobID != "", parsed.resultJobID != "", parsed.cancelJobID != "", parsed.jobRunID != "", parsed.async} {
+		for _, set := range []bool{parsed.jobs, parsed.version, len(parsed.waitAnyIDs) > 0, len(parsed.statusIDs) > 0, parsed.waitJobID != "", parsed.resultJobID != "", parsed.cancelJobID != "", parsed.jobRunID != "", parsed.followJobID != "", parsed.async} {
 			if set {
 				controls++
 			}
@@ -558,7 +567,7 @@ func parseArgs(args []string) (parsedArgs, error) {
 			return parsedArgs{}, errors.New("job controls cannot be combined")
 		}
 	}
-	if (parsed.retrySet || parsed.backoffSet) && (!parsed.async || parsed.jobs || parsed.version || parsed.agent != "codex" || parsed.jobRunID != "" || len(parsed.statusIDs) > 0 || len(parsed.waitAnyIDs) > 0 || parsed.statusJobID != "" || parsed.waitJobID != "" || parsed.resultJobID != "" || parsed.cancelJobID != "") {
+	if (parsed.retrySet || parsed.backoffSet) && (!parsed.async || parsed.jobs || parsed.version || parsed.agent != "codex" || parsed.jobRunID != "" || parsed.followJobID != "" || len(parsed.statusIDs) > 0 || len(parsed.waitAnyIDs) > 0 || parsed.statusJobID != "" || parsed.waitJobID != "" || parsed.resultJobID != "" || parsed.cancelJobID != "") {
 		return parsedArgs{}, errors.New("capacity retry options require an async Codex launch; add --async (also with --resume), use --agent codex, and omit job-control options")
 	}
 	if parsed.sandbox && parsed.fullAccess {

@@ -45,6 +45,9 @@ type Delegation struct {
 	// resume claim); ResumeOf is the suspended turn the launch resumes.
 	JobID    string
 	ResumeOf *jobs.JobRef
+	// FollowerUnit carries the per-job follower user service across resumes so
+	// listeners on any turn of the chain know the unit following it.
+	FollowerUnit string
 	// Origin is the job whose work a fresh continuation carries on, and
 	// InboxFrom the jobs whose unread mail it carries as pending messages.
 	Origin    *jobs.JobRef

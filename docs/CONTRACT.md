@@ -188,20 +188,22 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
 ```
 
 - `park`, inside a peer turn, registers the handles the turn waits on in its
-  wait set (`wait-set.json`). Every handle is heavy's, since heavy runs every
-  machine's jobs, a Steam Deck run included: `heavy:JOB_ID` (as heavy's receipt
-  prints it inside a peer turn), a job number, `#N`, job id, exit file or
-  `pid:PID`; any other `kind:` prefix is refused. Each handle is checked with
-  heavy before it is kept (`heavy wait --longest 1s --json`); a handle heavy does
-  not know is refused, and one that has already ended counts at once. On Linux,
-  `park` reads `client_scope` from heavy's answer and refuses any handle whose
-  live client sits in the parking turn's own scope (saying to submit with
-  `heavy --detach`, or to wait inside the turn if heavy runs the command
-  directly); handles with their own scope or no reported `client_scope` park as
-  usual. Members are
-  required unless named with `--optional`; `--first` makes the whole set wake at
-  its first member's end. Parking again adds to the set. The turn then ends; its
-  worker seals the set into `turn_end` with the result.
+  wait set (`wait-set.json`). Handles are heavy's (`heavy:JOB_ID`, a job
+  number, `#N`, job id, exit file or `pid:PID`) or wait folders (`wait:FOLDER`),
+  mixed freely in one set; any other `kind:` prefix is refused. Each heavy
+  handle is checked with heavy before it is kept (`heavy wait --longest 1s
+  --json`); a handle heavy does not know is refused, and one that has already
+  ended counts at once. On Linux, `park` reads `client_scope` from heavy's
+  answer and refuses any handle whose live client sits in the parking turn's own
+  scope (saying to submit with `heavy --detach`, or to wait inside the turn if
+  heavy runs the command directly); handles with their own scope or no reported
+  `client_scope` park as usual. For `wait:FOLDER`, peeragent knows only two
+  files: `wait.json` (which must exist with a valid `revision` as the turn
+  parks) and `<revision>/result`; a settled result (`true`, `never`, `limit`)
+  for the current revision counts as ended, while `withdrawn` resumes nobody.
+  Members are required unless named with `--optional`; `--first` makes the whole
+  set wake at its first member's end. Parking again adds to the set. The turn
+  then ends; its worker seals the set into `turn_end` with the result.
 - The sealed end lists in `turn_end.unwatched` the live heavy jobs the turn
   submitted that its set leaves out, in any state that has not ended.
   `turn_end.live_unknown: true` means heavy is installed and did not answer
@@ -213,19 +215,35 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   256 KiB) in `report.json`, of the kind the launch declared with `--returns`
   (`report` when it declared none), and drops any wait set: a turn either parks
   or finishes. The report stays readable after its file and folder are removed.
-- `wait <job-id>` follows a job to its hand-off. When a turn ends suspended, it
-  waits on the set with `heavy wait` (`--all` over the required members, or
-  at the first end with `--first`). If heavy refuses the set, the follower
-  checks each handle separately. Only a handle refused with `not_found` or
-  `wait_refused` counts as lost. A scheduler outage leaves the wait active.
-  When the set ends, the follower resumes the session once with a prompt
-  holding heavy's answer, each optional member's state and a
-  line to read its inbox first, and follows the new job. The resume is claimed
-  in `resume.json` with the new job's id, created exclusively, before that job
-  is created or spawned: any number of followers resume a turn once. A claim
-  whose claimer is gone (by its recorded boot, PID and start identity) is taken
-  over: a claimed job created but never started is started, and a claim whose
-  job was never created is cleared and claimed again. A canceled follower
+- A job launched asynchronously with a declared report (`--returns KIND`) is
+  followed on Linux (when a systemd user manager is available and neither
+  `PEERAGENT_SCOPE=off` nor `PEERAGENT_FOLLOWER_SERVICE=off` is set) by a
+  transient user service named `peeragent-follow-<job-id>.service` in
+  `peerworkers.slice`, from its launch to its hand-off, outliving any session
+  restart (`metadata.follower_unit` and `job.follower_unit`).
+- `wait <job-id>` follows a job to its hand-off. While a job's follower user
+  service is active (and `--fresh-in` is not passed), `wait <job-id>` only
+  listens for turn transitions and prints the hand-off when reached, without
+  starting heavy waits, recording itself as a follower, or claiming resumes;
+  starting `wait <job-id>` by hand beside it changes nothing. Without an active
+  service, `wait` acts as the follower directly. When a turn ends suspended, the
+  follower waits on its heavy members with `heavy wait` and on its `wait:FOLDER`
+  members until their `wait.json` current revision has a non-withdrawn result
+  (`--all` over the required members, or at the first end with `--first`). If
+  heavy refuses the set, the follower checks each handle separately. Only a
+  handle refused with `not_found` or `wait_refused` counts as lost. A scheduler
+  outage leaves the wait active. Before `resumeTurn` claims the one resume
+  under the turn's lock, the follower re-reads each `wait:FOLDER` member's
+  `wait.json` revision and `<revision>/result`: an older or withdrawn result is
+  passed over and the turn stays parked. When the set settles, the follower
+  resumes the session once with a prompt holding each member's lines, each
+  optional member's state, a line to read its inbox first, and a line that where
+  two messages disagree the later one holds, and follows the new job. The resume
+  is claimed in `resume.json` with the new job's id, created exclusively, before
+  that job is created or spawned: any number of followers resume a turn once. A
+  claim whose claimer is gone (by its recorded boot, PID and start identity) is
+  taken over: a claimed job created but never started is started, and a claim
+  whose job was never created is cleared and claimed again. A canceled follower
   or temporary launch failure releases the claim for the same recovery.
   A permanent refusal stays visible in `list --parked` with its reason in
   `resume.failed`. Following that turn reports the refusal without retrying.
@@ -273,11 +291,11 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   the message where the resume picks it up. `--wait`, `--wait-any`, `--status`
   and `--result` still read exactly the turn they are given.
 - A parked turn nobody has resumed carries `followers` in `job`, `list` and
-  `--jobs` rows: each living `peeragent wait` on it as `{pid, session, since}`,
-  an empty list when none is noted. Followers of releases before v0.42.11 leave
-  no note, so an empty list is not proof that nobody follows. `waits_on` lists
-  its wait set beside it. A second follower waits for as long as the first
-  lives.
+  `--jobs` rows: each living follower on it as `{pid, session, unit, since}`
+  (`unit` set for a per-job user service), an empty list when none is noted.
+  Followers of releases before v0.42.11 leave no note, so an empty list is not
+  proof that nobody follows. `waits_on` lists its wait set beside it. A second
+  follower waits for as long as the first lives.
 - `wait --parked` follows every suspended turn no follower has resumed yet.
 - `job <job-id>` reads one job by id: its result (the final message once it
   ended) with `turn_end`, the live `wait_set` and `report` while it runs,
@@ -1108,7 +1126,9 @@ put “stopped: model at capacity; resumable with --resume <session>” in the s
 ahead of the last agent message (omitting the resume hint if no session is known).
 `--text` renders a table. HEAD is read once per worktree, without walking changed
 files; missing git/HEAD omits the commit. Single-id output remains a Result.
-Missing or unreadable batch-status jobs produce an error before printing rows.
+Missing or unreadable jobs in a multi-id `--status` emit their own row with
+`status: "not_found"` or `"unreadable"` and `read_error` while the remaining
+jobs answer normally.
 
 Both controls accept `job-id@directory` references. A per-job directory wins
 over `--cwd`; without one, explicit `--cwd` is searched before indexed lookup.

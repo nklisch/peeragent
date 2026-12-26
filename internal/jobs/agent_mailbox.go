@@ -30,6 +30,30 @@ func AgentMailboxDir(name string) (string, error) {
 	return agentMailboxDir(name)
 }
 
+// AgentMailboxExists reports whether name is a valid standalone agent mailbox
+// that somebody has already read or written.
+func AgentMailboxExists(name string) (bool, error) {
+	dir, err := agentMailboxDir(name)
+	if err != nil {
+		return false, nil
+	}
+	info, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.IsDir(), nil
+}
+
+// TouchAgentMailbox creates the private mailbox directory for name so senders
+// targeting that mailbox with `say --to` know somebody reads it.
+func TouchAgentMailbox(name string) error {
+	_, err := ensureAgentMailboxDir(name)
+	return err
+}
+
 func agentMailboxDir(name string) (string, error) {
 	if err := ValidateAgentName(name); err != nil {
 		return "", err

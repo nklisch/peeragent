@@ -341,6 +341,7 @@ func (s *Service) SayTo(ctx context.Context, raw JobRequest, target, text string
 	var job jobs.Job
 	var channel LauncherChannel
 	var targetSession *registeredSession
+	targetMailbox := ""
 	target = strings.TrimSpace(target)
 	dest := target
 	targetQueued, targetRefusal := "", ""
@@ -357,7 +358,14 @@ func (s *Service) SayTo(ctx context.Context, raw JobRequest, target, text string
 				ClaudeSession: resolved.SessionID,
 			}
 		case errors.Is(lookupErr, errSessionNotFound):
-			targetQueued = lookupErr.Error()
+			if exists, err := jobs.AgentMailboxExists(target); err == nil && exists {
+				targetMailbox = target
+			} else {
+				targetQueued = lookupErr.Error()
+				if jobs.ValidateAgentName(target) == nil {
+					targetQueued += "; to send to an agent mailbox instead, run peeragent tell --as " + target
+				}
+			}
 		case errors.Is(lookupErr, errSessionAmbiguous):
 			targetRefusal = lookupErr.Error()
 		default:
@@ -428,7 +436,14 @@ func (s *Service) SayTo(ctx context.Context, raw JobRequest, target, text string
 	}
 	deliveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if channel.PeerJob != nil {
+	if targetMailbox != "" {
+		if _, err := s.TellAgentWithReceipt(deliveryCtx, targetMailbox, job.ID, messageHeader(job)+entry.Text); err != nil {
+			entry.Status, entry.Reason = "queued", "agent mailbox delivery unavailable: "+err.Error()
+		} else {
+			entry.Status = "sent"
+			entry.Reason = fmt.Sprintf("delivered to agent %q mailbox; it reads replies with peeragent inbox --as %s", targetMailbox, targetMailbox)
+		}
+	} else if channel.PeerJob != nil {
 		parent := channel.PeerJob
 		reply, err := s.tellWithReceipt(deliveryCtx, JobRequest{CWD: parent.CWD, JobID: parent.JobID}, job.ID, messageHeader(job)+entry.Text, false)
 		switch {
@@ -474,6 +489,7 @@ func (s *Service) SayAs(ctx context.Context, senderName, target, text string) (r
 	}
 	var targetSession *registeredSession
 	var channel LauncherChannel
+	targetMailbox := ""
 	dest := target
 	targetQueued, targetRefusal := "", ""
 
@@ -489,7 +505,14 @@ func (s *Service) SayAs(ctx context.Context, senderName, target, text string) (r
 				ClaudeSession: resolved.SessionID,
 			}
 		case errors.Is(lookupErr, errSessionNotFound):
-			targetQueued = lookupErr.Error()
+			if exists, err := jobs.AgentMailboxExists(target); err == nil && exists {
+				targetMailbox = target
+			} else {
+				targetQueued = lookupErr.Error()
+				if jobs.ValidateAgentName(target) == nil {
+					targetQueued += "; to send to an agent mailbox instead, run peeragent tell --as " + target
+				}
+			}
 		case errors.Is(lookupErr, errSessionAmbiguous):
 			targetRefusal = lookupErr.Error()
 		default:
@@ -539,7 +562,14 @@ func (s *Service) SayAs(ctx context.Context, senderName, target, text string) (r
 	}
 	deliveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := deliverClaudeInbox(deliveryCtx, channel, agentMessageHeader(senderName)+entry.Text); err != nil {
+	if targetMailbox != "" {
+		if _, err := s.TellAgentWithReceipt(deliveryCtx, targetMailbox, senderName, agentMessageHeader(senderName)+entry.Text); err != nil {
+			entry.Status, entry.Reason = "queued", "agent mailbox delivery unavailable: "+err.Error()
+		} else {
+			entry.Status = "sent"
+			entry.Reason = fmt.Sprintf("delivered to agent %q mailbox; it reads replies with peeragent inbox --as %s", targetMailbox, targetMailbox)
+		}
+	} else if err := deliverClaudeInbox(deliveryCtx, channel, agentMessageHeader(senderName)+entry.Text); err != nil {
 		entry.Status = "queued"
 		entry.Reason = "native inbox delivery unconfirmed: " + err.Error()
 		if targetSession != nil {

@@ -186,6 +186,39 @@ func follow(ctx context.Context, req input.Request) error {
 	return nil
 }
 
+// followJobService runs inside the per-job systemd user service started for a
+// launch with a declared report (--returns). Reaching any terminal hand-off
+// (finished, failed, canceled, limited or unfinished) completes the service's
+// work and exits 0 so systemd does not accumulate failed follower units.
+func followJobService(ctx context.Context, req input.Request) error {
+	unit := app.FollowerUnitName(req.FollowJobID)
+	var mu sync.Mutex
+	say := func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		fmt.Fprintln(os.Stderr, line)
+	}
+	res, code, err := applicationService.Follow(ctx, app.WaitRequest{
+		JobID:       req.FollowJobID,
+		CWD:         req.CWD,
+		ServiceUnit: unit,
+		Say:         say,
+	})
+	if err != nil {
+		say("peeragent follower: " + err.Error())
+		if code != 0 {
+			return exitStatus(code)
+		}
+		return err
+	}
+	endKind := string(res.Status)
+	if res.TurnEnd != nil && res.TurnEnd.Kind != "" {
+		endKind = res.TurnEnd.Kind
+	}
+	say(fmt.Sprintf("peeragent follower: job %s reached %s (final turn %s)", req.FollowJobID, endKind, res.Metadata.JobID))
+	return nil
+}
+
 func writeTurnResults(req input.Request, results []result.Result) error {
 	for _, res := range results {
 		if req.JSON {
@@ -214,7 +247,9 @@ func followersText(res result.Result) string {
 	var parts []string
 	for _, f := range *res.Followers {
 		who := fmt.Sprintf("process %d", f.PID)
-		if f.Session != "" {
+		if f.Unit != "" {
+			who = f.Unit + " (" + who + ")"
+		} else if f.Session != "" {
 			who = f.Session + " (" + who + ")"
 		}
 		parts = append(parts, who+" since "+f.Since.Local().Format("Jan 2 15:04"))

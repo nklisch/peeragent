@@ -142,6 +142,9 @@ type Metadata struct {
 	// WaitCommand is how a caller waits on a launched job: it follows the job
 	// through each suspended turn's resume to its hand-off.
 	WaitCommand string `json:"wait_command,omitempty"`
+	// FollowerUnit is the systemd user service following this job from launch
+	// to report, when launched with a declared report (--returns).
+	FollowerUnit string `json:"follower_unit,omitempty"`
 }
 
 // ExitUnread is the exit code of --wait and --wait-any when the job they

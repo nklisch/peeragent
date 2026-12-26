@@ -95,6 +95,9 @@ type Job struct {
 	// WorkerScopeNote records why a worker stayed outside peerworkers.slice
 	// when launched from outside peeragent.slice.
 	WorkerScopeNote string `json:"worker_scope_note,omitempty"`
+	// FollowerUnit is the systemd user service following this job's chain from
+	// launch to report, when launched with a declared report (--returns).
+	FollowerUnit string `json:"follower_unit,omitempty"`
 }
 
 // A pointer distinguishes an absent legacy marker from an explicitly disabled

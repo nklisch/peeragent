@@ -40,6 +40,9 @@ func setResultJobMetadata(res *result.Result, job jobs.Job) {
 	if res.Metadata.MemoryGuard == "" {
 		res.Metadata.MemoryGuard = job.MemoryGuard
 	}
+	if res.Metadata.FollowerUnit == "" {
+		res.Metadata.FollowerUnit = job.FollowerUnit
+	}
 	if isTerminalResultStatus(res.Status) && res.Metadata.FinishedAt == nil {
 		finished := job.UpdatedAt
 		if !jobs.IsTerminalStatus(job.Status) {
