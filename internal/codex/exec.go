@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -95,6 +96,7 @@ func buildArgsFor(opts Options, jobDir string, disableLoginShell bool) []string 
 		args = append(args, profileArgs...)
 		args = append(args, modelArgs(opts.Model)...)
 		args = append(args, effortArgs(opts.Effort)...)
+		args = append(args, helperArgs()...)
 		args = append(args, loginShellArgs(disableLoginShell)...)
 		return append(args, "-")
 	}
@@ -112,6 +114,7 @@ func buildArgsFor(opts Options, jobDir string, disableLoginShell bool) []string 
 	args = append(args, approvalArgs()...)
 	args = append(args, modelArgs(opts.Model)...)
 	args = append(args, effortArgs(opts.Effort)...)
+	args = append(args, helperArgs()...)
 	args = append(args, loginShellArgs(disableLoginShell)...)
 	return append(args, "-")
 }
@@ -128,8 +131,17 @@ func buildResumeArgs(opts Options, jobArgs []string, disableLoginShell bool) []s
 	}
 	args = append(args, modelArgs(opts.Model)...)
 	args = append(args, effortArgs(opts.Effort)...)
+	args = append(args, helperArgs()...)
 	args = append(args, loginShellArgs(disableLoginShell)...)
 	return append(args, opts.Resume, "-")
+}
+
+// maxHelpers is how many of its own sub-agents one Codex turn may run at once. Codex stops at three by default; helpers
+// inside the turn share its process, where each one started as a job of its own costs some 120 MB.
+const maxHelpers = 12
+
+func helperArgs() []string {
+	return []string{"-c", fmt.Sprintf("agents.max_threads=%d", maxHelpers)}
 }
 
 // loginShellArgs keeps Codex on non-login shells when path_prepend is active

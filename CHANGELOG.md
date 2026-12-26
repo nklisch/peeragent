@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.42.12
+
+- A Codex turn may run twelve of its own sub-agents at once. Codex stops at three by default, so an agent asked to spread its work started the rest as jobs of their own, each costing some 120 MB, or did the parts one after another.
+
 ## v0.42.11
 
 - The id a launch printed keeps working after its job parked and was resumed. `peeragent tell` and `--cancel` go to the job's newest turn and say which one that is. Messages used to stay on the first id, and `--cancel` changed nothing. `--cancel` on a job whose newest turn has ended answers with that turn's result, exit `0`, and "nothing was canceled" in `metadata.lookup_warning`. `--wait`, `--wait-any`, `--status` and `--result` still read exactly the id they are given.

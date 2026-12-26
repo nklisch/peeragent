@@ -62,6 +62,7 @@ func TestExecWithRunnerBuildsArgv(t *testing.T) {
 		"-c", `approval_policy="on-request"`,
 		"-c", `approvals_reviewer="auto_review"`,
 		"-c", `model_reasoning_effort="high"`,
+		"-c", "agents.max_threads=12",
 		"-",
 	}
 	if !reflect.DeepEqual(run.Args, wantArgs) {
@@ -88,6 +89,7 @@ func TestExecWithRunnerBuildsFullAccessArgv(t *testing.T) {
 		"--dangerously-bypass-approvals-and-sandbox",
 		"--skip-git-repo-check",
 		"-c", `model_reasoning_effort="high"`,
+		"-c", "agents.max_threads=12",
 		"-",
 	}
 	if !reflect.DeepEqual(run.Args, wantArgs) {
@@ -114,6 +116,7 @@ func TestExecWithRunnerBuildsProfileArgv(t *testing.T) {
 		"-c", `approval_policy="on-request"`,
 		"-c", `approvals_reviewer="auto_review"`,
 		"-c", `model_reasoning_effort="high"`,
+		"-c", "agents.max_threads=12",
 		"-",
 	}
 	if !reflect.DeepEqual(run.Args, wantArgs) {
@@ -140,6 +143,7 @@ func TestExecWithRunnerBuildsModelArgv(t *testing.T) {
 		"-c", `approvals_reviewer="auto_review"`,
 		"--model", "gpt-5.6-luna",
 		"-c", `model_reasoning_effort="high"`,
+		"-c", "agents.max_threads=12",
 		"-",
 	}
 	if !reflect.DeepEqual(run.Args, wantArgs) {
@@ -168,6 +172,7 @@ func TestExecWithRunnerBuildsGPT6ModelArgv(t *testing.T) {
 				"-c", `approvals_reviewer="auto_review"`,
 				"--model", model,
 				"-c", `model_reasoning_effort="high"`,
+				"-c", "agents.max_threads=12",
 				"-",
 			}
 			if !reflect.DeepEqual(run.Args, wantArgs) {
@@ -195,6 +200,7 @@ func TestExecWithRunnerBuildsLowEffortArgv(t *testing.T) {
 		"-c", `approval_policy="on-request"`,
 		"-c", `approvals_reviewer="auto_review"`,
 		"-c", `model_reasoning_effort="low"`,
+		"-c", "agents.max_threads=12",
 		"-",
 	}
 	if !reflect.DeepEqual(run.Args, wantArgs) {
@@ -220,6 +226,7 @@ func TestExecWithRunnerBuildsHighEffortArgv(t *testing.T) {
 		"-c", `approval_policy="on-request"`,
 		"-c", `approvals_reviewer="auto_review"`,
 		"-c", `model_reasoning_effort="high"`,
+		"-c", "agents.max_threads=12",
 		"-",
 	}
 	if !reflect.DeepEqual(run.Args, wantArgs) {
@@ -245,6 +252,7 @@ func TestExecWithRunnerBuildsXHighEffortArgv(t *testing.T) {
 		"-c", `approval_policy="on-request"`,
 		"-c", `approvals_reviewer="auto_review"`,
 		"-c", `model_reasoning_effort="xhigh"`,
+		"-c", "agents.max_threads=12",
 		"-",
 	}
 	if !reflect.DeepEqual(run.Args, wantArgs) {
@@ -270,6 +278,7 @@ func TestExecWithRunnerBuildsResumeArgv(t *testing.T) {
 		"-c", `approvals_reviewer="auto_review"`,
 		"--model", "gpt-5.6-sol",
 		"-c", `model_reasoning_effort="high"`,
+		"-c", "agents.max_threads=12",
 		"019e6be9-b530-7ef3-96aa-989712db6ebb",
 		"-",
 	}
@@ -520,6 +529,7 @@ func TestExecWithRunnerBuildsFullAccessResumeArgvOutsideAGitCheckout(t *testing.
 		"--skip-git-repo-check",
 		"--dangerously-bypass-approvals-and-sandbox",
 		"-c", `model_reasoning_effort="high"`,
+		"-c", "agents.max_threads=12",
 		"019e6be9-b530-7ef3-96aa-989712db6ebb",
 		"-",
 	}
