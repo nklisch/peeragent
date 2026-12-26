@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.42.13
+
+- `peeragent wait` counts a job that is added to a parked turn while it already waits. It used to resume the turn when the jobs it knew of had ended, with the added one still running.
+- A resume that meets a busy lock is tried again. It used to leave the parked job asleep.
+- `--cancel` holds for a job that is just starting. Its launch could write over the cancel and start the agent all the same.
+- A job whose record folder was removed keeps its end: `wait` says that it had parked, or that the report its launch asked for is missing, instead of calling it finished.
+- A resumed turn keeps the account its launch named with `--account`.
+- Codex pool: an account whose limits can't be read is passed over, and the next one is asked. Its error used to refuse the launch.
+- Claude gateway: a rate limit or a sign-in stop that arrives while the pool's file is being read is no longer forgotten until the next reading. A gateway takes this in when it is started again.
+
 ## v0.42.12
 
 - A Codex turn may run twelve of its own sub-agents at once. Codex stops at three by default, so an agent asked to spread its work started the rest as jobs of their own, each costing some 120 MB, or did the parts one after another.
