@@ -217,17 +217,23 @@ this command as `metadata.wait_command`):
 ```
 
 `wait` follows the job through every suspended turn: a peer that ran `peeragent
-park HANDLE...` and ended its turn is resumed once, when those jobs end, with
-their results, and `wait` prints the result of the turn that finally hands back,
-with `turn_end` (`finished` with the report it declared through `--returns`, or
-`unfinished`, `canceled`, `limited`, `failed`). `unfinished` is a normal exit without the declared report, or with
-heavy jobs it submitted still running: `turn_end.reason` says which. A turn's processes end with the turn; to leave
-work running, submit it with `heavy --detach` and park on it. It exits `0` finished, `1` stopped otherwise,
-`4` when a resume could not start: a turn whose folder was removed continues as
-a fresh conversation with `wait <job-id> --fresh-in <replacement-folder>`. Any
-number of followers resume a turn once. When a turn's end lists live jobs it left
-outside its wait set (`turn_end.unwatched`), add one with `peeragent park --job
-<job-id> <handle>` before the resume, or leave it.
+park HANDLE...` (heavy handles or `wait:FOLDER` wait directories, mixed freely)
+and ended its turn is resumed once, when those members end, with their results,
+and `wait` prints the result of the turn that finally hands back, with
+`turn_end` (`finished` with the report it declared through `--returns`, or
+`unfinished`, `canceled`, `limited`, `failed`). A job launched asynchronously
+with `--returns` is followed by a per-job systemd user service
+(`peeragent-follow-<job-id>.service`, outliving session restarts), and
+`peeragent wait <job-id>` only listens beside it. `unfinished` is a normal exit
+without the declared report, or with heavy jobs it submitted still running:
+`turn_end.reason` says which. A turn's processes end with the turn; to leave
+work running, submit it with `heavy --detach` and park on it. It exits `0`
+finished, `1` stopped otherwise, `4` when a resume could not start: a turn whose
+folder was removed continues as a fresh conversation with `wait <job-id>
+--fresh-in <replacement-folder>`. Any number of followers resume a turn once.
+When a turn's end lists live jobs it left outside its wait set
+(`turn_end.unwatched`), add one with `peeragent park --job <job-id> <handle>`
+before the resume, or leave it.
 
 `--wait <job-id>` and `--wait-any <job-id> <other-job-id>` wait for one turn's
 end without resuming it. `peeragent job <job-id>` reads one job's whole record;
@@ -265,7 +271,9 @@ Other controls:
 - `--jobs [--cwd DIR] [--all] [--json | --text]` — list jobs newest first.
 - `--status <job-id>...` — one job returns the full status object; several
   return JSONL or a `--text` table with live `last_event_at` and message
-  preview (`agent.log` streams live events for both Codex and Gemini/`agy`).
+  preview (`agent.log` streams live events for both Codex and Gemini/`agy`),
+  reporting `not_found` or `unreadable` with `read_error` per bad job while the
+  others answer.
 - `--result <job-id>` — fetch current or final result.
 - `--cancel <job-id> ["why"]` — end the job at its newest turn, running or parked; any id of the job will do.
   Cancel a parked job when its work goes to someone else, or a later `wait` resumes it.
