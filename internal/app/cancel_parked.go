@@ -126,7 +126,9 @@ func (s *Service) cancelParkedTurn(ctx context.Context, req JobRequest, store jo
 			if claim == nil {
 				claim = &jobs.ResumeClaim{Session: current.Session(), Turn: job.ID, CWD: current.CWD, ClaimedAt: time.Now().UTC()}
 			}
-			claim.Claimer, claim.Failed = nil, reason
+			// A canceled, uncreated child no longer owns the claim. Even an
+			// older follower clearing by job ID alone must leave it spent.
+			claim.Job, claim.Claimer, claim.Failed = "", nil, reason
 			if err := store.ReplaceResumeClaim(job.ID, *claim); err != nil {
 				return err
 			}
@@ -209,7 +211,7 @@ func waitUntilClaimed(ctx context.Context, store jobs.Store, id string, set *job
 				stop(jobs.ErrClaimed)
 				return
 			}
-			if job, err := store.Load(id); err == nil && !sameWait(set, sealedWait(job)) {
+			if job, err := store.Load(id); errors.Is(err, fs.ErrNotExist) || err == nil && !sameWait(set, sealedWait(job)) {
 				stop(errWaitSetChanged)
 				return
 			}

@@ -330,6 +330,7 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 	}
 	var heavyResults map[string]heavyAnswer
 	var waitResults map[string]waitPollHit
+	var waitErr error
 	if first && len(heavyWaited) > 0 && len(waitWaited) > 0 {
 		raceCtx, raceCancel := context.WithCancel(ctx)
 		var wg sync.WaitGroup
@@ -347,7 +348,7 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}()
 		go func() {
 			defer wg.Done()
-			got := waitForWaitFiles(raceCtx, waitWaited, true)
+			got, _ := waitForWaitFiles(raceCtx, waitWaited, true) // Heavy can still win if every folder disappeared.
 			if len(got) > 0 {
 				waitResults = got
 				raceCancel()
@@ -360,18 +361,17 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 			heavyResults = w.waitForEnds(ctx, heavyWaited, first)
 		}
 		if ctx.Err() == nil && len(waitWaited) > 0 {
-			waitResults = waitForWaitFiles(ctx, waitWaited, first)
+			waitResults, waitErr = waitForWaitFiles(ctx, waitWaited, first)
 		}
 	}
 	if ctx.Err() != nil {
 		return waitOutcome{}
 	}
-	outcome := waitOutcome{WaitRevs: map[string]string{}}
+	outcome := waitOutcome{Results: waitResults, Err: waitErr}
 	for _, m := range waited {
 		if m.Kind == RunnerWait {
 			if hit, ok := waitResults[m.Handle]; ok {
 				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, hit.res, true, false))
-				outcome.WaitRevs[m.Handle] = hit.rev
 			} else if first {
 				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, parsedWaitResult{}, false, false))
 			}
@@ -397,7 +397,13 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}
 		for _, m := range optional {
 			if m.Kind == RunnerWait {
-				_, res, ended := pollWaitMember(m.Handle)
+				rev, res, ended, _ := pollWaitMember(m.Handle)
+				if ended {
+					if outcome.Results == nil {
+						outcome.Results = make(map[string]waitPollHit)
+					}
+					outcome.Results[m.Handle] = waitPollHit{rev: rev, res: res}
+				}
 				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, res, ended, true))
 				continue
 			}
@@ -411,28 +417,36 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 
 // waitForWaitFiles waits until every member (all) or any member (first) has a
 // non-withdrawn result for its wait.json's current revision simultaneously.
-func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first bool) map[string]waitPollHit {
+func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first bool) (map[string]waitPollHit, error) {
 	hits := make(map[string]waitPollHit, len(pending))
 	for {
 		clear(hits)
-		allEnded := true
+		var unavailable []error
 		for _, m := range pending {
-			rev, res, ended := pollWaitMember(m.Handle)
+			rev, res, ended, err := pollWaitMember(m.Handle)
+			if err != nil {
+				if !first {
+					return nil, err
+				}
+				unavailable = append(unavailable, err)
+				continue
+			}
 			if ended {
 				hits[m.Handle] = waitPollHit{rev: rev, res: res}
 				if first {
-					return hits
+					return hits, nil
 				}
-			} else {
-				allEnded = false
 			}
 		}
-		if !first && allEnded {
-			return hits
+		if len(unavailable) != 0 && len(unavailable) == len(pending) {
+			return nil, errors.Join(unavailable...)
+		}
+		if !first && len(hits) == len(pending) {
+			return hits, nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil
+			return nil, nil
 		case <-time.After(waitPollEvery()):
 		}
 	}

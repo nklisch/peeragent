@@ -44,9 +44,9 @@ const (
 // WaitMember is one handle a turn registered with park, as its runner named it
 // when park checked it.
 type WaitMember struct {
-	// Kind is the handle's owner: heavy, which runs every machine's jobs.
+	// Kind is the handle's owner: heavy or a wait folder.
 	Kind string `json:"kind"`
-	// Handle is what heavy waits on: the job's number.
+	// Handle is a job number or an absolute folder path.
 	Handle string `json:"handle"`
 	// Given is the handle as the turn typed it, when that differs (an exit
 	// file, a pid:PID client).
@@ -267,31 +267,20 @@ func (s Store) ReadResumeClaim(id string) (*ResumeClaim, error) {
 // ErrClaimed is a resume claim another follower already holds.
 var ErrClaimed = errors.New("the turn's resume is already claimed")
 
-// ClaimResume records the one resume of a suspended turn, refusing with
-// ErrClaimed when another follower holds it. The file is created exclusively,
-// so two followers can never both claim; the caller holds the job lock.
+// ClaimResume runs under the same job lock as cancellation and manual resumes.
+// Publish by rename so unlocked readers and recovery after a kill always see
+// either no claim or a complete claim.
 func (s Store) ClaimResume(id string, claim ResumeClaim) error {
 	path, err := s.turnFile(id, resumeFile)
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(claim, "", "  ")
-	if err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if errors.Is(err, fs.ErrExist) {
+	if _, err := os.Stat(path); err == nil {
 		return ErrClaimed
-	}
-	if err != nil {
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if _, err := file.Write(append(data, '\n')); err != nil {
-		file.Close()
-		_ = os.Remove(path)
-		return err
-	}
-	return file.Close()
+	return writeTurnFile(path, claim)
 }
 
 // ReplaceResumeClaim rewrites a claim the caller has proven abandoned (its
@@ -310,7 +299,9 @@ func (s Store) ReplaceResumeClaim(id string, claim ResumeClaim) error {
 // job lock.
 func (s Store) ClearResumeClaim(id, job string) error {
 	claim, err := s.ReadResumeClaim(id)
-	if err != nil || claim == nil || claim.Job != job {
+	// Cancellation spends the claim without changing the job ID. A follower
+	// that read it before the cancel must leave that decision in place.
+	if err != nil || claim == nil || claim.Job != job || claim.Failed != "" {
 		return err
 	}
 	path, err := s.turnFile(id, resumeFile)

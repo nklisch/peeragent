@@ -45,6 +45,8 @@ type Delegation struct {
 	// resume claim); ResumeOf is the suspended turn the launch resumes.
 	JobID    string
 	ResumeOf *jobs.JobRef
+	// UnreadJobID ties --resume-unread to the turn whose mail prompted the launch.
+	UnreadJobID string
 	// FollowerUnit carries the per-job follower user service across resumes so
 	// listeners on any turn of the chain know the unit following it.
 	FollowerUnit string

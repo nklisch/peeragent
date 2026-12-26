@@ -282,7 +282,11 @@ func TurnRecord(res *result.Result, store jobs.Store, job jobs.Job) error {
 			return err
 		}
 		res.Resume, res.ContinuedBy = cont.Claim, cont.ContinuedBy
-		if cont.JobID() == "" || cont.Claim != nil && cont.Claim.Failed != "" {
+		resumed, err := startedContinuation(cont)
+		if err != nil {
+			return err
+		}
+		if resumed == "" {
 			followers := jobs.FollowersIn(filepath.Dir(job.LogPath))
 			res.Followers, res.WaitsOn = &followers, waitsOn(end)
 		}
@@ -631,6 +635,9 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		if moved {
 			continue // resumed or canceled elsewhere, or parked on more: read it again
 		}
+		if outcome.Err != nil {
+			return res, WaitExitRefused, fmt.Errorf("job %s stays parked: %w; restore the wait and run peeragent wait %s, or cancel the job", id, outcome.Err, id)
+		}
 		next, err := s.resumeTurnWithOutcome(ctx, store, job, session, workdir, fresh, resumePrompt(job, end, outcome.Lines, fresh), outcome)
 		if errors.Is(err, jobs.ErrClaimed) || errors.Is(err, errWaitSetChanged) || errors.Is(err, errWaitResultChanged) {
 			continue // another follower resumed it, the wait set changed, or a wait's revision/result changed before claim
@@ -840,13 +847,12 @@ func (s *Service) resumeTurnWithOutcome(ctx context.Context, store jobs.Store, j
 		if err != nil {
 			return err
 		}
-		if !sameWait(sealedWait(job), sealedWait(current)) {
+		if current.Status == jobs.StatusCancelled || !sameWait(sealedWait(job), sealedWait(current)) {
 			return errWaitSetChanged
 		}
-		if err := verifyWaitRevisions(sealedWait(current), outcome); err != nil {
-			return err
-		}
-		return store.ClaimResume(job.ID, claim)
+		return claimWithWaitResults(sealedWait(current), outcome, func() error {
+			return store.ClaimResume(job.ID, claim)
+		})
 	}); err != nil {
 		return "", err
 	}
@@ -944,13 +950,29 @@ func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.Res
 	return nil
 }
 
+// A claim alone can still be cleared. A wait owner must keep checking the
+// result until the new worker starts or the turn ends.
+func startedContinuation(cont jobs.Continuation) (string, error) {
+	if cont.Claim != nil {
+		if cont.Claim.Failed != "" {
+			return "", nil
+		}
+		if _, started, err := claimedJob(*cont.Claim); err != nil || !started {
+			return "", err
+		}
+	}
+	return cont.JobID(), nil
+}
+
 // claimedJob distinguishes a missing job from a created job still waiting
 // for a worker. Either a worker registration or a terminal result settles it.
 func claimedJob(claim jobs.ResumeClaim) (*jobs.Job, bool, error) {
 	store := jobs.NewStore(claim.CWD)
 	job, err := store.Load(claim.Job)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+		// A removed checkout can leave the entire hand-off in the archive.
+		_, found, err := readArchivedJobResult(JobRequest{JobID: claim.Job, CWD: claim.CWD})
+		return nil, found, err
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("load claimed resume %s: %w", claim.Job, err)
@@ -1002,7 +1024,14 @@ func (s *Service) followClaim(ctx context.Context, store jobs.Store, job jobs.Jo
 		}
 		if next == nil {
 			say(fmt.Sprintf("peeragent wait: job %s's resume claim names job %s, which its claimer never created; claiming it again", job.ID, claim.Job))
-			return "", store.WithJobLock(job.ID, func() error { return store.ClearResumeClaim(job.ID, claim.Job) })
+			return "", store.WithJobLock(job.ID, func() error {
+				// The original launcher could have created the child between
+				// our first read and the observation that it died.
+				if current, started, err := claimedJob(claim); err != nil || current != nil || started {
+					return err
+				}
+				return store.ClearResumeClaim(job.ID, claim.Job)
+			})
 		}
 		say(fmt.Sprintf("peeragent wait: job %s's resume job %s was created but never started; starting it", job.ID, claim.Job))
 		executable, err := s.executable()

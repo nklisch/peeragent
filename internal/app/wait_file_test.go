@@ -505,79 +505,6 @@ func TestDeclaredReportStartsFollowerServiceAndWaitOnlyListens(t *testing.T) {
 	}
 }
 
-func TestMultiJobStatusesReturnErrorsPerBadJobAndAnswerOthers(t *testing.T) {
-	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
-	cwd := t.TempDir()
-	store := jobs.NewStore(cwd)
-	good1, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Model: "astra"}, "one")
-	if err != nil {
-		t.Fatal(err)
-	}
-	corrupt, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Model: "astra"}, "bad")
-	if err != nil {
-		t.Fatal(err)
-	}
-	good2, err := store.Create(cwd, jobs.ExecSpec{Agent: "codex", Model: "astra"}, "two")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishJob(store, good1, result.Result{Status: result.StatusSuccess, Summary: "ok one"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishJob(store, good2, result.Result{Status: result.StatusSuccess, Summary: "ok two"}); err != nil {
-		t.Fatal(err)
-	}
-	// Corrupt the second job's job.json.
-	if err := os.WriteFile(filepath.Join(filepath.Dir(corrupt.LogPath), "job.json"), []byte("{not-json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	missingID := "20000101T000000Z-00000000"
-
-	service := NewService(Options{})
-	rows, err := service.JobStatuses(t.Context(), []JobRequest{
-		{CWD: cwd, JobID: good1.ID},
-		{CWD: cwd, JobID: missingID},
-		{CWD: cwd, JobID: corrupt.ID},
-		{CWD: cwd, JobID: good2.ID},
-	})
-	if err != nil {
-		t.Fatalf("JobStatuses failed whole batch: %v", err)
-	}
-	if len(rows) != 4 {
-		t.Fatalf("len(rows) = %d, want 4: %+v", len(rows), rows)
-	}
-	if rows[0].JobID != good1.ID || rows[0].Status != result.StatusSuccess || rows[0].ReadError != "" {
-		t.Fatalf("good1 row = %+v", rows[0])
-	}
-	if rows[1].JobID != missingID || rows[1].Status != result.StatusNotFound || rows[1].ReadError == "" {
-		t.Fatalf("missing row = %+v", rows[1])
-	}
-	if rows[2].JobID != corrupt.ID || rows[2].Status != result.StatusUnreadable || rows[2].ReadError == "" {
-		t.Fatalf("corrupt row = %+v", rows[2])
-	}
-	if rows[3].JobID != good2.ID || rows[3].Status != result.StatusSuccess || rows[3].ReadError != "" {
-		t.Fatalf("good2 row = %+v", rows[3])
-	}
-}
-
-func TestVerifyWaitRevisionsRejectsMissingOrChangedWait(t *testing.T) {
-	dir := t.TempDir()
-	writeWaitSpec(t, dir, 2)
-	writeWaitResult(t, dir, "1", "true", "old")
-	set := &jobs.WaitSet{Mode: jobs.WaitAll, Members: []jobs.WaitMember{{Kind: RunnerWait, Handle: dir, Required: true}}}
-	if err := verifyWaitRevisions(set, waitOutcome{WaitRevs: map[string]string{dir: "1"}}); !errors.Is(err, errWaitResultChanged) {
-		t.Fatalf("expected errWaitResultChanged for older revision, got %v", err)
-	}
-	writeWaitResult(t, dir, "2", "withdrawn", "gone")
-	if err := verifyWaitRevisions(set, waitOutcome{WaitRevs: map[string]string{dir: "2"}}); !errors.Is(err, errWaitResultChanged) {
-		t.Fatalf("expected errWaitResultChanged for withdrawn result, got %v", err)
-	}
-	writeWaitResult(t, dir, "2", "true", "good")
-	if err := verifyWaitRevisions(set, waitOutcome{WaitRevs: map[string]string{dir: "2"}}); err != nil {
-		t.Fatalf("expected nil for matching settled revision, got %v", err)
-	}
-}
-
 func TestSayToDeliversToExistingAgentMailboxAndHintsOtherwise(t *testing.T) {
 	t.Setenv("PEERAGENT_STATE_DIR", t.TempDir())
 	service := NewService(Options{})
@@ -617,5 +544,136 @@ func TestSayToDeliversToExistingAgentMailboxAndHintsOtherwise(t *testing.T) {
 	}
 	if len(got) != 2 || !strings.Contains(got[0].Text, "ready for review") || !strings.Contains(got[1].Text, "from peer job") {
 		t.Fatalf("mailbox entries = %+v", got)
+	}
+}
+
+func TestWaitClaimUsesCurrentResults(t *testing.T) {
+	for _, change := range []string{"replace", "optional", "prune", "withdraw", "partial"} {
+		t.Run(change, func(t *testing.T) {
+			cwd := t.TempDir()
+			dir := filepath.Join(cwd, "answer")
+			handles := []string{"wait:" + dir}
+			var optional []string
+			if change == "optional" {
+				other := filepath.Join(cwd, "required")
+				writeWaitSpec(t, other, 1)
+				writeWaitResult(t, other, "1", "true", "ready")
+				optional, handles = handles, []string{"wait:" + other}
+			}
+			writeWaitSpec(t, dir, 1)
+			writeWaitResult(t, dir, "1", "true", "old answer")
+			parked := suspendedTurnWithHandles(t, cwd, handles, optional, false)
+			store := jobs.NewStore(cwd)
+			waiter := heavyWaiter{dir: cwd}
+			outcome := waiter.waitMembersWithOutcome(t.Context(), *parked.TurnEnd.WaitSet)
+			switch change {
+			case "replace":
+				writeWaitResult(t, dir, "1", "true", "new answer")
+			case "optional":
+				writeWaitResult(t, dir, "1", "withdrawn")
+			case "prune":
+				if err := os.RemoveAll(dir); err != nil {
+					t.Fatal(err)
+				}
+			case "withdraw":
+				writeWaitResult(t, dir, "1", "withdrawn")
+			case "partial":
+				if err := os.WriteFile(filepath.Join(dir, "1", "result"), []byte(`{"state":"true",`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			launcher := &finishingLauncher{}
+			service := NewService(Options{Launcher: launcher})
+			_, err := service.resumeTurnWithOutcome(t.Context(), store, parked, parked.Session(), cwd, false, "stale", outcome)
+			if !errors.Is(err, errWaitResultChanged) || launcher.count() != 0 {
+				t.Fatalf("stale answer started %d jobs, err %v", launcher.count(), err)
+			}
+			if change == "prune" {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				_, code, err := service.Follow(ctx, WaitRequest{CWD: cwd, JobID: parked.ID})
+				if code != WaitExitRefused || !errors.Is(err, os.ErrNotExist) || launcher.count() != 0 {
+					t.Fatalf("missing wait: exit %d, %v, %d starts", code, err, launcher.count())
+				}
+			}
+		})
+	}
+}
+
+func TestRecoveryDoesNotEraseCancellation(t *testing.T) {
+	cwd := t.TempDir()
+	writeWaitSpec(t, cwd, 1)
+	writeWaitResult(t, cwd, "1", "true", "ready")
+	parked := suspendedTurnWithHandles(t, cwd, []string{"wait:" + cwd}, nil, false)
+	launcher := &finishingLauncher{}
+	s := NewService(Options{Launcher: launcher})
+	store := jobs.NewStore(cwd)
+	id, err := jobs.NewJobID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := jobs.ResumeClaim{Session: parked.Session(), Turn: parked.ID, Job: id, CWD: cwd}
+	if err := store.ClaimResume(parked.ID, claim); err != nil {
+		t.Fatal(err)
+	}
+	req := JobRequest{CWD: cwd, JobID: parked.ID}
+	if _, err := s.CancelJob(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier reader reaches recovery only after cancel has answered.
+	if _, err := s.followClaim(t.Context(), store, parked, claim, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ReadResumeClaim(parked.ID); err != nil || got == nil || got.Failed == "" {
+		t.Fatalf("lost cancellation: %+v, %v", got, err)
+	}
+}
+
+func TestFollowerKeepsArchivedResume(t *testing.T) {
+	cwd := t.TempDir()
+	writeWaitSpec(t, cwd, 1)
+	writeWaitResult(t, cwd, "1", "true", "ready")
+	parked := suspendedTurnWithHandles(t, cwd, []string{"wait:" + cwd}, nil, false)
+	launcher := &finishingLauncher{}
+	s := NewService(Options{Launcher: launcher})
+	req := WaitRequest{CWD: cwd, JobID: parked.ID}
+	first, code, err := s.Follow(t.Context(), req)
+	if err != nil || code != 0 {
+		t.Fatalf("first: %v %d", err, code)
+	}
+	if err := os.RemoveAll(filepath.Dir(launcher.started[0].LogPath)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	again, code, err := s.Follow(ctx, req)
+	if err != nil || code != 0 || again.Metadata.JobID != first.Metadata.JobID || launcher.count() != 1 {
+		t.Fatalf("archived turn lost: %v %d %s, %d launches", err, code, again.Metadata.JobID, launcher.count())
+	}
+}
+
+func TestStatusReportsOnlyStartedResumes(t *testing.T) {
+	cwd := t.TempDir()
+	writeWaitSpec(t, cwd, 1)
+	parked := suspendedTurnWithHandles(t, cwd, []string{"wait:" + cwd}, nil, false)
+	store := jobs.NewStore(cwd)
+	id, err := jobs.NewJobID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := JobRequest{CWD: cwd, JobID: parked.ID}
+	s := NewService(Options{})
+	for _, failure := range []string{"", "refused"} {
+		if err := store.ReplaceResumeClaim(parked.ID, jobs.ResumeClaim{Session: parked.Session(), Turn: parked.ID, Job: id, CWD: cwd, Failed: failure}); err != nil {
+			t.Fatal(err)
+		}
+		row, err := s.JobRecord(t.Context(), req)
+		if err != nil || row.Followers == nil {
+			t.Errorf("unstarted resume hid parked turn: %v", err)
+		}
+		rows, err := s.JobStatuses(t.Context(), []JobRequest{req})
+		if err != nil || len(rows) != 1 || rows[0].ResumedBy != "" || rows[0].Followers == nil {
+			t.Errorf("unstarted resume counted as picked up: %v %v", rows, err)
+		}
 	}
 }

@@ -255,17 +255,18 @@ func run(args []string) error {
 	if (len(args) == 3 || len(args) == 4) && args[0] == "--start-resume" {
 		return app.StartResumeWorker(args[1], args[2], args[3:]...)
 	}
-	if len(args) > 0 && args[0] == "--resume-unread" {
-		resumed, err := resumeUnreadArgs(context.Background(), args[1:])
-		if err != nil {
-			return err
-		}
-		args = resumed
-	}
 	return runCommand(context.Background(), args)
 }
 
 func runCommand(parent context.Context, args []string) (runErr error) {
+	var unreadJobID string
+	if len(args) > 0 && args[0] == "--resume-unread" {
+		resumed, err := resumeUnreadArgs(parent, args[1:])
+		if err != nil {
+			return err
+		}
+		unreadJobID, args = args[1], resumed
+	}
 	ctx, ensureNotice, err := commandMessaging(parent)
 	if err != nil {
 		return err
@@ -362,7 +363,7 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 		return cancelJob(ctx, req)
 	}
 	if req.Async {
-		return launchAsync(ctx, req)
+		return launchAsync(ctx, req, unreadJobID)
 	}
 	if req.Worktree {
 		if err := writeResult(req, result.Result{
@@ -446,10 +447,15 @@ func waitForBlockingWorker(ctx context.Context, req input.Request, id string, wo
 	}
 }
 
-func launchAsync(ctx context.Context, req input.Request) error {
-	res, err := applicationService.Launch(ctx, delegationFromRequest(req))
+func launchAsync(ctx context.Context, req input.Request, unreadJobID string) error {
+	delegation := delegationFromRequest(req)
+	delegation.UnreadJobID = unreadJobID
+	res, err := applicationService.Launch(ctx, delegation)
 	if !req.JSON && res.Metadata.JobID != "" {
 		fmt.Fprintf(os.Stdout, "job %s\n", res.Metadata.JobID)
+		if res.Metadata.RecordWarning != "" {
+			fmt.Fprintln(os.Stderr, "peeragent: "+res.Metadata.RecordWarning)
+		}
 	}
 	if writeErr := writeResult(req, res); writeErr != nil {
 		return writeErr

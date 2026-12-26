@@ -180,7 +180,7 @@ func (s *Service) Launch(ctx context.Context, delegation input.Delegation) (resu
 			}
 		}
 	}
-	return s.launchJob(ctx, delegation, start, delegation.Returns != "" && delegation.ResumeOf == nil)
+	return s.launchJob(ctx, delegation, start, delegation.ResumeOf == nil)
 }
 
 // LaunchBlocking keeps the worker handle instead of releasing it. The caller
@@ -350,11 +350,14 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	}
 
 	var followerWarn string
-	if withFollower && s.follower != nil {
+	if withFollower && delegation.Returns != "" && s.follower != nil &&
+		(job.FollowerUnit == "" || !s.follower.Active(context.Background(), job.FollowerUnit)) {
 		unit, followErr := s.follower.Start(executable, job)
 		if followErr != nil {
-			followerWarn = followErr.Error()
-		} else if unit != "" {
+			followerWarn = followErr.Error() + "; follow it with " + waitCommand(job.ID)
+		} else if unit == "" {
+			followerWarn = "automatic follower disabled or unavailable; follow it with " + waitCommand(job.ID)
+		} else {
 			job.FollowerUnit = unit
 			if err := store.WithJobLockBlocking(job.ID, func() error {
 				current, err := store.Load(job.ID)

@@ -106,7 +106,10 @@ func (systemdFollowerManager) Start(executable string, job jobs.Job) (string, er
 		"--description=Peeragent follower for job " + job.ID,
 		"-p", "Type=exec",
 		"-p", "CollectMode=inactive-or-failed",
-		"-p", "Restart=no",
+		"-p", "Restart=on-failure",
+		"-p", "RestartPreventExitStatus=4 200", // Refusal or missing working directory (CHDIR) needs the caller.
+		"-p", "RestartForceExitStatus=SIGTERM SIGHUP SIGINT SIGPIPE",
+		"-p", "RestartSec=" + followRetryPause.String(),
 		"-p", "OOMScoreAdjust=200",
 		"-p", "StandardOutput=append:" + logPath,
 		"-p", "StandardError=append:" + logPath,

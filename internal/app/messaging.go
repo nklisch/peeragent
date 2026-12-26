@@ -110,6 +110,7 @@ func dropLauncherToken(job jobs.Job) error {
 }
 
 type TellReceipt struct {
+	Parked       bool
 	JobID        string
 	Agent        string
 	Status       jobs.Status
@@ -216,7 +217,7 @@ func (s *Service) tellTurn(ctx context.Context, raw JobRequest, reachedWith *job
 			if stats.LastMessageAt == nil || now.After(*stats.LastMessageAt) {
 				stats.LastMessageAt = &now
 			}
-			receipt = TellReceipt{JobID: job.ID, Agent: job.Spec.Agent, Status: job.Status, AgentSession: session, MessageStats: stats, MessagingEnabled: support.Enabled, MessagingSource: support.Source, Warning: support.Warning}
+			receipt = TellReceipt{Parked: job.TurnEnd != nil && job.TurnEnd.Kind == jobs.TurnSuspended, JobID: job.ID, Agent: job.Spec.Agent, Status: job.Status, AgentSession: session, MessageStats: stats, MessagingEnabled: support.Enabled, MessagingSource: support.Source, Warning: support.Warning}
 			return nil
 		})
 	})

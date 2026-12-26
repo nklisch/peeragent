@@ -118,13 +118,28 @@ esac
 
 	// Wait until Turn 1 has parked and the systemd user service is following it.
 	store := jobs.NewStore(root)
+	var killed int
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		job, err := store.Load(jobID)
 		if err == nil && job.TurnEnd != nil && job.TurnEnd.Kind == jobs.TurnSuspended {
 			followers := jobs.FollowersIn(filepath.Dir(job.LogPath))
 			if len(followers) == 1 && followers[0].Unit == unit {
-				break
+				// The launcher has gone and no shell listener exists to take
+				// over. Kill only this test job's registered service process.
+				pid := followers[0].PID
+				if killed == 0 {
+					proc, err := os.FindProcess(pid)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := proc.Kill(); err != nil {
+						t.Fatal(err)
+					}
+					killed = pid
+				} else if pid != killed {
+					break
+				}
 			}
 		}
 		if time.Now().After(deadline) {

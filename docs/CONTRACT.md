@@ -162,6 +162,9 @@ Options:
   ended with messages to it unread.
 - `--resume-unread <job-id> [--cwd DIR] [launch flags]`: Resume a finished
   job's session as an async job whose prompt is the messages it never read.
+  For a parked turn this spends its one resume immediately and retains its
+  report requirement. The jobs it waited for continue independently. A canceled
+  turn or a parked turn already superseded needs a new explicit decision.
 - `--cancel <job-id>`: Cancel an async job by marking terminal state. On Unix,
   it sends SIGTERM to the async process group, then sends SIGKILL after a
   5-second grace period when the group is still running.
@@ -220,7 +223,11 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   `PEERAGENT_SCOPE=off` nor `PEERAGENT_FOLLOWER_SERVICE=off` is set) by a
   transient user service named `peeragent-follow-<job-id>.service` in
   `peerworkers.slice`, from its launch to its hand-off, outliving any session
-  restart (`metadata.follower_unit` and `job.follower_unit`).
+  restart (`metadata.follower_unit` and `job.follower_unit`). The service
+  restarts after an unexpected process death. A refused launch or missing
+  checkout needs intervention. Without a user manager the launch warns to run
+  `peeragent wait <job-id>`. After a reboot or user manager shutdown, use
+  `peeragent list --parked` and `peeragent wait --parked`.
 - `wait <job-id>` follows a job to its hand-off. While a job's follower user
   service is active (and `--fresh-in` is not passed), `wait <job-id>` only
   listens for turn transitions and prints the hand-off when reached, without
@@ -235,11 +242,17 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   outage leaves the wait active. Before `resumeTurn` claims the one resume
   under the turn's lock, the follower re-reads each `wait:FOLDER` member's
   `wait.json` revision and `<revision>/result`: an older or withdrawn result is
-  passed over and the turn stays parked. When the set settles, the follower
+  passed over and the turn stays parked. This includes settled optional answers.
+  Publishers replace whole files atomically and withdraw a settled result before
+  changing the revision. On Unix they take an exclusive flock on the old result
+  before replacing it. The follower holds a shared lock through claim publication.
+  An incomplete result is pending. A missing required wait folder or withdrawn
+  wait.json stops the follower with exit 4 and leaves the turn parked.
+  When the set settles, the follower
   resumes the session once with a prompt holding each member's lines, each
   optional member's state, a line to read its inbox first, and a line that where
   two messages disagree the later one holds, and follows the new job. The resume
-  is claimed in `resume.json` with the new job's id, created exclusively, before
+  is claimed in `resume.json` with the new job's id, published atomically under the job lock before
   that job is created or spawned: any number of followers resume a turn once. A
   claim whose claimer is gone (by its recorded boot, PID and start identity) is
   taken over: a claimed job created but never started is started, and a claim
@@ -293,6 +306,8 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
 - A parked turn nobody has resumed carries `followers` in `job`, `list` and
   `--jobs` rows: each living follower on it as `{pid, session, unit, since}`
   (`unit` set for a per-job user service), an empty list when none is noted.
+  A failed claim or a claim still awaiting a worker keeps this field. Batched
+  status reports `resumed_by` once a worker registers or the child ends.
   Followers of releases before v0.42.11 leave no note, so an empty list is not
   proof that nobody follows. `waits_on` lists its wait set beside it. A second
   follower waits for as long as the first lives.

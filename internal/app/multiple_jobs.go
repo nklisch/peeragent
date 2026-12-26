@@ -279,7 +279,10 @@ func (s *Service) jobStatus(ctx context.Context, raw JobRequest, mode statusMiss
 		if err != nil {
 			return stop("continuation", err)
 		}
-		record.ResumedBy = cont.JobID()
+		record.ResumedBy, err = startedContinuation(cont)
+		if err != nil {
+			return stop("resumed job", err)
+		}
 		if record.ResumedBy == "" {
 			followers := jobs.FollowersIn(filepath.Dir(job.LogPath))
 			record.Followers, record.WaitsOn = &followers, waitsOn(parked)

@@ -158,6 +158,42 @@ func claimSuspendedTurn(delegation *input.Delegation, previous []jobs.Job) (*job
 	return claimed, turnStore, conflict, err
 }
 
+// The CLI's mailbox read can precede an entire competing turn. Recheck it
+// under the session launch lock, then claimSuspendedTurn serializes the
+// final decision with any competing cancel or automatic resume.
+func checkUnreadResume(d *input.Delegation, previous []jobs.Job) error {
+	store := jobs.NewStore(d.CWD)
+	job, err := store.Load(d.UnreadJobID)
+	if err != nil {
+		return err
+	}
+	if job.Status == jobs.StatusCancelled || job.Session() != d.Resume {
+		return fmt.Errorf("job %s was canceled or changed session; use --resume to start another turn explicitly", job.ID)
+	}
+	end, err := store.DeriveTurnEnd(job)
+	if err != nil {
+		return err
+	}
+	if end != nil && end.Kind == jobs.TurnSuspended {
+		if latest, ok := latestSessionJob(previous); !ok || latest.ID != job.ID || latest.IndexedOnly {
+			return fmt.Errorf("job %s is no longer the latest parked turn; follow it with peeragent wait %s", job.ID, job.ID)
+		}
+		if d.Returns == "" {
+			d.Returns = job.Spec.Returns
+		}
+		d.FollowerUnit = job.FollowerUnit
+		d.TaskText = "The sender resumed you early. Your previous wait ended without collecting its results. Running jobs continue. Read the messages below first, then register any waits you still need.\n\n" + d.TaskText
+	}
+	m, err := store.Mailbox(job.ID)
+	if err != nil {
+		return err
+	}
+	if m.UnreadCount() == 0 {
+		return fmt.Errorf("job %s has no unread messages left", job.ID)
+	}
+	return nil
+}
+
 // protectSession prevents lost/interleaved work from two agents writing the
 // same session and gives a manual resume of a suspended turn its claim before
 // the new job folder exists. --allow-concurrent-session bypasses the session
@@ -183,6 +219,12 @@ func protectSession(delegation input.Delegation, launch func(input.Delegation, [
 			if found {
 				conflict = true
 				return fmt.Errorf("session %s already has running job %s in %q; wait with --wait %s --cwd %q or cancel with --cancel %s --cwd %q; override with --allow-concurrent-session", delegation.Resume, job.ID, job.CWD, job.ID, job.CWD, job.ID, job.CWD)
+			}
+		}
+		if delegation.UnreadJobID != "" {
+			if err := checkUnreadResume(&delegation, matches); err != nil {
+				conflict = true
+				return err
 			}
 		}
 		claimed, turnStore, claimConflict, err := claimSuspendedTurn(&delegation, matches)

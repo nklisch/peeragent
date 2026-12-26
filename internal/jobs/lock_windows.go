@@ -19,3 +19,7 @@ func tryLockFile(file *os.File) (bool, error) {
 	} // ERROR_LOCK_VIOLATION
 	return false, err
 }
+
+// TryPinFile needs no extra lock on Windows. os.Open already excludes
+// replacement until the handle closes (no FILE_SHARE_DELETE).
+func TryPinFile(file *os.File) (bool, error) { return true, nil }

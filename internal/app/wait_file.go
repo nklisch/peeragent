@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,8 +25,7 @@ var errWaitResultChanged = errors.New("wait revision or result changed before re
 
 type waitFileSpec struct {
 	Revision json.RawMessage `json:"revision"`
-	Step     string          `json:"step,omitempty"`
-	Name     string          `json:"name,omitempty"`
+	State    string          `json:"state,omitempty"`
 }
 
 type waitFileResult struct {
@@ -34,12 +34,13 @@ type waitFileResult struct {
 }
 
 // waitOutcome carries what a wait set produced when its members settled: the
-// text lines for the resume prompt, the revision observed for each required
+// text lines for the resume prompt, the revision and result observed for each settled
 // wait folder (rechecked under the turn's lock), and whether any required
 // non-wait member ended.
 type waitOutcome struct {
 	Lines        []string
-	WaitRevs     map[string]string
+	Results      map[string]waitPollHit
+	Err          error
 	NonWaitEnded bool
 }
 
@@ -123,6 +124,9 @@ func readWaitRevision(folder string) (string, error) {
 	if err := json.Unmarshal(data, &spec); err != nil {
 		return "", fmt.Errorf("decode %s: %w", path, err)
 	}
+	if spec.State == "withdrawn" {
+		return "", fmt.Errorf("%s: wait canceled", path)
+	}
 	rev, err := parseWaitRevision(spec.Revision)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
@@ -195,20 +199,20 @@ func checkWaitMember(dir string, handle RunnerHandle) (jobs.WaitMember, error) {
 // non-withdrawn result. Older revisions' results are ignored because only
 // <current-revision>/result is read, and wait.json is checked again after
 // reading result so a mid-read revision bump is passed over.
-func pollWaitMember(folder string) (revision string, res parsedWaitResult, ended bool) {
+func pollWaitMember(folder string) (revision string, res parsedWaitResult, ended bool, err error) {
 	rev1, err := readWaitRevision(folder)
 	if err != nil {
-		return "", parsedWaitResult{}, false
+		return "", parsedWaitResult{}, false, err
 	}
 	got, found, err := readWaitResult(folder, rev1)
 	if err != nil || !found || !got.settled() {
-		return rev1, parsedWaitResult{}, false
+		return rev1, parsedWaitResult{}, false, nil
 	}
 	rev2, err := readWaitRevision(folder)
 	if err != nil || rev2 != rev1 {
-		return rev2, parsedWaitResult{}, false
+		return rev2, parsedWaitResult{}, false, err
 	}
-	return rev1, got, true
+	return rev1, got, true, nil
 }
 
 func waitResultSummary(folder string, res parsedWaitResult, ended, optional bool) string {
@@ -226,56 +230,55 @@ func waitResultSummary(folder string, res parsedWaitResult, ended, optional bool
 	return line
 }
 
-// verifyWaitRevisions runs under the turn's lock before ClaimResume. Any wait
-// member whose result was read must still be at that exact revision in
-// wait.json with a non-withdrawn settled result, so an older or withdrawn
-// result never wakes the turn.
-func verifyWaitRevisions(set *jobs.WaitSet, outcome waitOutcome) error {
+// claimWithWaitResults runs under the job lock. Keep each settled result
+// pinned through publication of the claim. Publishers withdraw the old
+// result before advancing the revision. Waiting for a writer here could
+// block cancellation, so a busy result yields to the next follow pass.
+func claimWithWaitResults(set *jobs.WaitSet, outcome waitOutcome, claim func() error) error {
 	if set == nil {
-		return nil
-	}
-	hasWait := false
-	for _, m := range set.Members {
-		if m.Kind == RunnerWait {
-			hasWait = true
-			break
-		}
-	}
-	if !hasWait {
-		return nil
-	}
-	checkOne := func(folder, wantRev string) error {
-		if wantRev == "" {
-			return errWaitResultChanged
-		}
-		rev, err := readWaitRevision(folder)
-		if err != nil || rev != wantRev {
-			return errWaitResultChanged
-		}
-		res, found, err := readWaitResult(folder, rev)
-		if err != nil || !found || !res.settled() {
-			return errWaitResultChanged
-		}
-		return nil
-	}
-	for folder, wantRev := range outcome.WaitRevs {
-		if err := checkOne(folder, wantRev); err != nil {
-			return err
-		}
-	}
-	if set.Mode == jobs.WaitFirst {
-		if !outcome.NonWaitEnded && len(outcome.WaitRevs) == 0 {
-			return errWaitResultChanged
-		}
-		return nil
+		return claim()
 	}
 	for _, m := range set.Members {
-		if m.Kind != RunnerWait || !m.Required {
+		if m.Kind != RunnerWait {
 			continue
 		}
-		if err := checkOne(m.Handle, outcome.WaitRevs[m.Handle]); err != nil {
+		hit, ok := outcome.Results[m.Handle]
+		if !ok {
+			if set.Mode == jobs.WaitFirst {
+				if !outcome.NonWaitEnded && len(outcome.Results) == 0 {
+					return errWaitResultChanged
+				}
+			} else if m.Required {
+				return errWaitResultChanged
+			}
+			continue
+		}
+		path := filepath.Join(m.Handle, hit.rev, "result")
+		file, err := os.Open(path)
+		if err != nil {
+			return errWaitResultChanged
+		}
+		defer file.Close()
+		locked, err := jobs.TryPinFile(file)
+		if err != nil {
+			return fmt.Errorf("lock wait result %s: %w", path, err)
+		}
+		if !locked {
+			return fmt.Errorf("wait result %s is changing: %w", path, jobs.ErrLockBusy)
+		}
+		// An atomic rename between open and lock leaves us holding the
+		// previous file. Only a lock on the current file protects the read.
+		info, err := file.Stat()
+		if err != nil {
 			return err
 		}
+		if current, err := os.Stat(path); err != nil || !os.SameFile(info, current) {
+			return errWaitResultChanged
+		}
+		rev, res, ended, err := pollWaitMember(m.Handle)
+		if err != nil || !ended || rev != hit.rev || res.State != hit.res.State || !slices.Equal(res.Lines, hit.res.Lines) {
+			return errWaitResultChanged
+		}
 	}
-	return nil
+	return claim()
 }

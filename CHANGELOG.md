@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.42.15
+
+- Resume claims publish atomically. Recovery respects cancellations and archived results. Status distinguishes a reserved job from a started worker.
+- Followers check settled optional answers too, hold results through the claim, and report missing or canceled waits. On Linux an unexpected follower death triggers a restart. Launch warns when automatic following is unavailable.
+- `tell` on a parked job shows how to wake it early with `--resume-unread`. The command retains its report requirement and checks for competing resumes and cancellation.
+
 ## v0.42.14
 
 - `peeragent park` now takes `wait:FOLDER` handles mixed freely with heavy handles. peeragent reads only `wait.json` (which must exist as the turn parks) and `<revision>/result`, includes the result's lines in the resume prompt, and ignores withdrawn results and results older than `wait.json`'s current revision (rechecking under the turn's lock before claiming the one resume).
