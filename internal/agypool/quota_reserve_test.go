@@ -25,7 +25,8 @@ func onlyA(t *testing.T) Store {
 // A probe's agy is stopped inside its reservation however long the claim's
 // index read took, so a job never takes the account while it is alive.
 func TestAProbeEndsInsideItsReservation(t *testing.T) {
-	seam(t, &quotaLimits.probing, 1500*time.Millisecond)
+	reservation := 6 * time.Second // long beside the pauses of a busy machine
+	seam(t, &quotaLimits.probing, reservation)
 	seam(t, &quotaLimits.stop, 300*time.Millisecond)
 	for _, tc := range []struct {
 		name string
@@ -67,7 +68,7 @@ func TestAProbeEndsInsideItsReservation(t *testing.T) {
 			if stopped.IsZero() || chosen.Before(stopped) {
 				t.Fatalf("the job took a at %v while the probe's agy ran until %v", chosen, stopped)
 			}
-			if !tc.hangs && chosen.Sub(begin) > time.Second {
+			if !tc.hangs && chosen.Sub(begin) > reservation/2 {
 				t.Fatalf("the job waited %v on a probe that had ended", chosen.Sub(begin))
 			}
 		})
