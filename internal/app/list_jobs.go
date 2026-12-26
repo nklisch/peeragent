@@ -28,13 +28,18 @@ func listWorkerCount(n int) int {
 
 // ListJobs includes all lifecycle states, newest first. --all broadens directory
 // scope using the per-user index; it does not crawl unrelated filesystem trees.
+// The jobs of a repository's removed worktrees list with its main checkout: a
+// linked worktree reads its own alone, however many were removed beside it.
 func (s *Service) ListJobs(ctx context.Context, cwd string, all bool) ([]result.JobStatus, error) {
 	resolver := jobs.NewStoreResolver()
-	removed, err := resolver.Store(cwd).RemovedWorktrees()
-	if err != nil {
-		return nil, err
+	dirs := []string{cwd}
+	if store := resolver.Store(cwd); all || !store.Linked() {
+		removed, err := store.RemovedWorktrees()
+		if err != nil {
+			return nil, err
+		}
+		dirs = append(dirs, removed...)
 	}
-	dirs := append([]string{cwd}, removed...)
 	var requests []JobRequest
 	var indexed []jobs.IndexedJob
 	metadata := map[string]jobs.IndexedJob{}

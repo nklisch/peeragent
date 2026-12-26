@@ -1099,6 +1099,9 @@ unread, or `6` when it ended with its worktree and kept no result.
 
 `peeragent --jobs [--cwd DIR] [--all] [--json | --text]` lists every job in
 that directory, including finished jobs and unindexed local jobs, newest first.
+At a repository's main checkout it also lists the kept jobs of its removed
+worktrees; at a linked worktree it reads that worktree's jobs alone. `peeragent list
+--checkout DIR` lists the same.
 `--all` includes retained metadata from removed worktrees as well as live
 indexed directories. Removed-worktree rows carry `indexed_only: true` and an
 `index_warning` explaining that local files/logs are unavailable. They retain

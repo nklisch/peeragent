@@ -79,6 +79,11 @@ func (s Store) worktreeIndex() string {
 	return filepath.Join(s.records, "worktrees", checkoutKey(s.commonDir))
 }
 
+// Linked says the store's checkout is a linked worktree, beside its repository's main one.
+func (s Store) Linked() bool {
+	return s.commonDir != "" && s.gitRoot != "" && filepath.Dir(filepath.Dir(s.gitRoot)) != s.commonDir
+}
+
 // RemovedWorktrees adds retired checkouts to their repository's listing
 // while keeping live worktree listings separate.
 func (s Store) RemovedWorktrees() ([]string, error) {

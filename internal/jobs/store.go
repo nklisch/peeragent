@@ -261,7 +261,7 @@ func (s Store) CreateWithID(id, cwd string, spec ExecSpec, prompt string) (Job, 
 		return Job{}, s.rootErr
 	}
 	if s.records != "" {
-		if s.commonDir != "" && filepath.Dir(filepath.Dir(s.gitRoot)) != s.commonDir {
+		if s.Linked() {
 			if err := writeIndexFile(filepath.Join(s.worktreeIndex(), checkoutKey(s.checkout)), []byte(s.checkout)); err != nil {
 				return Job{}, fmt.Errorf("record linked worktree: %w", err)
 			}

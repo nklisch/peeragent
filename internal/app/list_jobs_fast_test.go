@@ -81,6 +81,19 @@ func TestListJobsAndJobRecordRunWithoutGitSubprocess(t *testing.T) {
 		}
 	}
 
+	// A worktree removed later, its job kept: the main checkout lists it, the worktree beside it does not.
+	gone := filepath.Join(root, "gone")
+	git(repo, "worktree", "add", "--quiet", "--detach", gone)
+	goneStore := jobs.NewStore(gone)
+	goneJob, err := goneStore.Create(gone, testJobSpec(), "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishJob(goneStore, goneJob, result.Result{Status: result.StatusSuccess, Summary: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	git(repo, "worktree", "remove", "--force", gone)
+
 	// Clear PATH to guarantee neither ListJobs nor JobRecord spawns git.
 	t.Setenv("PATH", t.TempDir())
 
@@ -103,12 +116,20 @@ func TestListJobsAndJobRecordRunWithoutGitSubprocess(t *testing.T) {
 		}
 	}
 
-	allRows, err := svc.ListJobs(ctx, repo, true)
+	repoRows, err := svc.ListJobs(ctx, repo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(allRows) != 60 {
-		t.Fatalf("ListJobs(repo, true) = %d rows, want 60", len(allRows))
+	if len(repoRows) != 11 {
+		t.Fatalf("ListJobs(repo, false) = %d rows, want its 10 and the removed worktree's", len(repoRows))
+	}
+
+	allRows, err := svc.ListJobs(ctx, wt, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allRows) != 61 {
+		t.Fatalf("ListJobs(wt, true) = %d rows, want 61", len(allRows))
 	}
 	indexedOnlyCount, liveCount := 0, 0
 	for _, row := range allRows {
@@ -116,13 +137,13 @@ func TestListJobsAndJobRecordRunWithoutGitSubprocess(t *testing.T) {
 			indexedOnlyCount++
 		} else {
 			liveCount++
-			if row.HeadCommit != wantHead {
+			if row.HeadCommit != wantHead && row.JobID != goneJob.ID {
 				t.Fatalf("live row %s HeadCommit = %q, want %q", row.JobID, row.HeadCommit, wantHead)
 			}
 		}
 	}
-	if liveCount != 20 || indexedOnlyCount != 40 {
-		t.Fatalf("got live=%d indexedOnly=%d, want 20/40", liveCount, indexedOnlyCount)
+	if liveCount != 21 || indexedOnlyCount != 40 {
+		t.Fatalf("got live=%d indexedOnly=%d, want 21/40", liveCount, indexedOnlyCount)
 	}
 
 	// Single-job record and duplicate-ID JobStatuses also work without git.

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.42.16
+
+- `--jobs` and `list --checkout` at a linked worktree read that worktree's jobs alone. They used to read and list the jobs of every removed worktree of the repository too, hundreds of megabytes on a busy machine. The main checkout and `--all` still list them.
+
 ## v0.42.15
 
 - Resume claims publish atomically. Recovery respects cancellations and archived results. Status distinguishes a reserved job from a started worker.

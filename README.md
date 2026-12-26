@@ -939,6 +939,7 @@ bin/peeragent --status <job-id>
 
 `peeragent --jobs [--cwd DIR] [--all] [--json | --text]` lists every job in
 that directory, including finished jobs and unindexed local jobs, newest first.
+At a repository's main checkout that includes the kept jobs of its removed worktrees.
 `--all` also includes retained metadata from removed worktrees, marked as
 `indexed_only` with an explicit warning; one last known running whose worker is
 gone or unknown lists as `interrupted`: its worktree was removed and its result
