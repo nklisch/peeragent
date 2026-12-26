@@ -111,6 +111,37 @@ func TestExternalResetBeforeRefusal(t *testing.T) {
 	}
 }
 
+func TestOneAccountsErrorDoesNotHideAnotherThatRefilled(t *testing.T) {
+	s := resetPool(t)
+	ctx := context.Background()
+	t.Setenv("FAKE_CODEX_EMAIL", "second@example.invalid")
+	if _, err := s.Add(ctx, SignInIO{}, AddOptions{Name: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	spent := filepath.Join(s.AccountDir("second"), "fake-spent")
+	marker(t, s, "fake-spent")
+	if err := os.WriteFile(spent, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"primary", "second"} {
+		if err := s.Refresh(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker(t, s, "fake-failed")
+	// Both spent and one unreadable: the pool's own refusal, which says when it is back, and no error.
+	if _, refusal, err := (JobPort{Store: s}).Next(ctx, accountpool.Ask{Job: "none", Model: "luna"}); err != nil || refusal == nil {
+		t.Fatal("no refusal of the pool", refusal, err)
+	}
+	if err := os.Remove(spent); err != nil {
+		t.Fatal(err)
+	}
+	target, refusal, err := (JobPort{Store: s}).Next(ctx, accountpool.Ask{Job: "refilled", Model: "luna"})
+	if err != nil || refusal != nil || target.Name != "second" {
+		t.Fatal("the refilled account was not taken", target.Name, refusal, err)
+	}
+}
+
 func TestUsageRenewalAndFailures(t *testing.T) {
 	s := resetPool(t)
 	ctx := context.Background()

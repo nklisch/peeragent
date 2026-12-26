@@ -512,9 +512,15 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		cwd = res.Metadata.CWD
 		store := jobs.NewStore(cwd)
 		job, err := store.Load(id)
+		if errors.Is(err, fs.ErrNotExist) {
+			// Its record folder is gone with only the kept result: that result, with the end sealed in it, is the hand-off.
+			if res.TurnEnd != nil && res.TurnEnd.Kind == jobs.TurnSuspended {
+				say(fmt.Sprintf("peeragent wait: job %s parked, and its record folder was removed since, so its turn cannot be resumed here", id))
+			}
+			return res, endCode(res.TurnEnd, res), nil
+		}
 		if err != nil {
-			// Its record folder is gone with only the kept result: that result is the hand-off.
-			return res, stoppedCode(res), nil
+			return res, WaitExitRefused, fmt.Errorf("load job %s: %w", id, err)
 		}
 		if err := TurnRecord(&res, store, job); err != nil {
 			return res, WaitExitRefused, err
@@ -571,20 +577,20 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		if err != nil {
 			say("peeragent wait: could not note this follower, waiting all the same: " + err.Error())
 		}
-		waiting, stop := waitUntilClaimed(ctx, store, id)
+		waiting, stop := waitUntilClaimed(ctx, store, id, end.WaitSet)
 		ends := waiter.waitMembers(waiting, *end.WaitSet)
-		claimed := claimedMeanwhile(waiting)
+		moved := movedMeanwhile(waiting)
 		stop(nil)
 		leave()
 		if ctx.Err() != nil {
 			return res, WaitExitRefused, ctx.Err()
 		}
-		if claimed {
-			continue // resumed or canceled elsewhere: read it again
+		if moved {
+			continue // resumed or canceled elsewhere, or parked on more: read it again
 		}
 		next, err := s.resumeTurn(ctx, store, job, session, workdir, fresh, resumePrompt(job, end, ends, fresh))
-		if errors.Is(err, jobs.ErrClaimed) {
-			continue // another follower resumed it while this one waited: follow that resume
+		if errors.Is(err, jobs.ErrClaimed) || errors.Is(err, errWaitSetChanged) {
+			continue // another follower resumed it while this one waited, or a job was added to its wait set just now
 		}
 		if err != nil {
 			return res, WaitExitRefused, err
@@ -688,6 +694,13 @@ func (s *Service) resumeTurn(ctx context.Context, store jobs.Store, job jobs.Job
 		if cont.Claim != nil || cont.ContinuedBy != nil {
 			return jobs.ErrClaimed
 		}
+		current, err := store.Load(job.ID)
+		if err != nil {
+			return err
+		}
+		if !sameWait(sealedWait(job), sealedWait(current)) {
+			return errWaitSetChanged
+		}
 		return store.ClaimResume(job.ID, claim)
 	}); err != nil {
 		return "", err
@@ -719,7 +732,8 @@ func releaseResumeClaim(store jobs.Store, claim jobs.ResumeClaim, cause error) e
 	return store.ReplaceResumeClaim(claim.Turn, claim)
 }
 
-func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.ResumeClaim, prompt string) error {
+// resumeDelegation is what a resume launches: the parked turn's own choices, with the account its caller named.
+func resumeDelegation(job jobs.Job, claim jobs.ResumeClaim, prompt string) input.Delegation {
 	delegation := input.Delegation{
 		TaskText:        prompt,
 		CWD:             claim.CWD,
@@ -732,6 +746,7 @@ func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.Res
 		RetryCapacity:   job.Spec.RetryCapacity,
 		CapacityBackoff: job.Spec.CapacityBackoff,
 		Returns:         job.Spec.Returns,
+		Account:         job.Spec.Account, // Without one the session's account is preferred, as ever.
 		JobID:           claim.Job,
 		ResumeOf:        &jobs.JobRef{ID: job.ID, CWD: job.CWD},
 	}
@@ -741,6 +756,11 @@ func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.Res
 	if delegation.CapacityBackoff == 0 {
 		delegation.CapacityBackoff = 10 * time.Minute
 	}
+	return delegation
+}
+
+func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.ResumeClaim, prompt string) error {
+	delegation := resumeDelegation(job, claim, prompt)
 	if claim.Fresh {
 		// A new conversation in the replacement folder: the session's unread
 		// mail goes with it as its pending messages.

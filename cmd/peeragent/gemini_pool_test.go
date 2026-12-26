@@ -162,7 +162,8 @@ func TestAPooledJobMovesOnWhenAnAccountIsSpent(t *testing.T) {
 // session of its own: the pool keeps the reading, and the job's reply is its
 // own.
 func TestAPooledJobReadsItsAccountsUsage(t *testing.T) {
-	usage := "### Session\n- Context: 9 / 1048576 tokens (0%)\n\n### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 64% (resets 2026-12-26 03:02 UTC)\n  - Five Hour Limit Remaining: disabled\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 100%\n"
+	resets := time.Now().Add(48 * time.Hour).UTC().Format("2006-01-02 15:04 UTC") // A reading past its reset counts no more.
+	usage := "### Session\n- Context: 9 / 1048576 tokens (0%)\n\n### Quota\n- **Gemini Models**\n  - Weekly Limit Remaining: 64% (resets " + resets + ")\n  - Five Hour Limit Remaining: disabled\n- **Claude and GPT models**\n  - Weekly Limit Remaining: 100%\n"
 	cwd, _, store := poolEnvironment(t, fakeagy.Script{SessionID: "sess-a", Reply: "Done on a.", Usage: usage}, "a")
 	res := geminiJob(t, cwd, poolTask)
 	if res.Status != result.StatusSuccess || finalMessage(res) != "Done on a." || res.Metadata.AgentSession != "sess-a" {

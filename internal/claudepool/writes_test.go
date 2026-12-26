@@ -86,3 +86,27 @@ func TestAnswersDoNotWaitForThePoolsDisk(t *testing.T) {
 		t.Fatal("kept an old configuration", err)
 	}
 }
+
+// A read that found the pool before a write, and answers after it, still tells what that write took to disk.
+func TestAReadBesideAWriteLosesNoChange(t *testing.T) {
+	f := active(t)
+	g := f.gateway(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{}") })
+	g.saveEvery = time.Hour
+	_, _, err := g.load()
+	must(t, err)
+	q := &g.transactions
+	q.mu.Lock()
+	q.read = func() (readSnapshot, error) {
+		q.mu.Lock()
+		q.read = nil
+		found := readSnapshot{q.saved, q.writes}
+		q.pending = append(q.pending, func(c *accountpool.Config, _ *accountpool.State) { c.Accounts[0].Enabled = false })
+		q.mu.Unlock()
+		g.flush()
+		return found, nil
+	}
+	q.mu.Unlock()
+	if cfg, _, err := g.load(); err != nil || cfg.Accounts[0].Enabled || len(q.pending) != 0 {
+		t.Fatalf("the change was lost: %v, %d pending", err, len(q.pending))
+	}
+}

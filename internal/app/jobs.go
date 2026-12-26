@@ -505,6 +505,10 @@ func keepRemovedJobResult(job jobs.Job, res result.Result) error {
 func keepRemovedJobResultLocked(job jobs.Job, res result.Result) error {
 	res.Metadata.ResumeWarning = job.ResumeWarning
 	setResultJobMetadata(&res, job)
+	if res.TurnEnd == nil {
+		// What the turn parked on or reported went with the folder: a report its launch asked for reads as missing.
+		res.TurnEnd = jobs.EndOfTurn(JobStatusFromResult(res.Status), job.Spec.Returns, nil, nil, time.Now())
+	}
 	encoded, err := result.FormatJSON(res)
 	if err != nil {
 		return err

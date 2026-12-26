@@ -29,7 +29,7 @@ type transactions struct {
 	// disk is held by the one read or write of the files at a time.
 	disk    sync.Mutex
 	mu      sync.Mutex
-	read    func() (poolSnapshot, error)
+	read    func() (readSnapshot, error)
 	write   *changes
 	pending []change
 	// saved is the pool as last read or written, valid with loaded, and
@@ -38,6 +38,7 @@ type transactions struct {
 	stamp   string
 	loaded  bool
 	writing bool
+	writes  int // how many writes have reached saved
 }
 
 // change must be safe to apply twice: it can be seen in memory and on disk.
@@ -54,6 +55,12 @@ type changes struct {
 	commit func() error
 }
 
+// readSnapshot is the pool as a read found it, after that many writes.
+type readSnapshot struct {
+	poolSnapshot
+	writes int
+}
+
 type poolSnapshot struct {
 	cfg accountpool.Config
 	st  accountpool.State
@@ -68,12 +75,12 @@ func (g *gateway) load() (accountpool.Config, accountpool.State, error) {
 		return v.cfg, v.st, nil
 	}
 	if q.read == nil {
-		q.read = sync.OnceValues(func() (poolSnapshot, error) {
+		q.read = sync.OnceValues(func() (readSnapshot, error) {
 			q.disk.Lock()
 			defer q.disk.Unlock()
 			q.mu.Lock()
 			q.read = nil
-			saved, stamp, loaded := q.saved, q.stamp, q.loaded
+			saved, stamp, loaded := readSnapshot{q.saved, q.writes}, q.stamp, q.loaded
 			q.mu.Unlock()
 			// Stamped before the read, so a write during it is seen next time.
 			now := g.store.stamp()
@@ -84,18 +91,22 @@ func (g *gateway) load() (accountpool.Config, accountpool.State, error) {
 			if loaded && errors.Is(err, jobs.ErrLockBusy) {
 				return saved, nil // another process writes: its change comes later
 			}
-			v := poolSnapshot{cfg, st}
+			v := readSnapshot{poolSnapshot{cfg, st}, saved.writes} // No write is saved while this holds the disk.
 			q.mu.Lock()
-			q.saved, q.stamp, q.loaded = v, now, err == nil
+			q.saved, q.stamp, q.loaded = v.poolSnapshot, now, err == nil
 			q.mu.Unlock()
 			return v, err
 		})
 	}
 	read := q.read
 	q.mu.Unlock()
-	v, err := read()
+	got, err := read()
+	v := got.poolSnapshot
 	if err == nil {
 		q.mu.Lock()
+		if q.writes != got.writes {
+			v = q.saved // A write took what was pending meanwhile, a rate limit or a sign-in stop among it.
+		}
 		v = q.withPending(v)
 		q.mu.Unlock()
 	}
@@ -202,6 +213,7 @@ func (g *gateway) writeLocked(now time.Time) func() error {
 				q.pending = slices.Clone(q.pending[len(ops):])
 				// Good until the next read, which finds a new stamp.
 				q.saved, q.stamp, q.loaded = written, "", true
+				q.writes++
 			}
 			q.mu.Unlock()
 			return err

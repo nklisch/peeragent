@@ -19,11 +19,20 @@ func launchResumeWorker(executable string, job jobs.Job) error {
 	cmd := exec.Command(executable, "--start-resume", job.ID, job.CWD, job.Attempt)
 	cmd.Dir = job.CWD
 	jobs.ApplyDetachAttrs(cmd)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("start resume worker %s: %w: %s", job.ID, err, strings.TrimSpace(string(output)))
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		return nil
 	}
-	return nil
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == LockBusyExit {
+		err = jobs.ErrLockBusy // Its follower tries again; any other end is a refusal.
+	}
+	return fmt.Errorf("start resume worker %s: %w: %s", job.ID, err, strings.TrimSpace(string(output)))
 }
+
+// LockBusyExit is how the short-lived parent says that a lock was held for longer than it waits: a plain failure
+// would leave a parked job asleep.
+const LockBusyExit = 75
 
 // StartResumeWorker runs in the short-lived parent. If its follower dies
 // before PID publication, a recovering follower can start another parent.

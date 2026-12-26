@@ -301,8 +301,22 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	if head, err := exec.Command("git", "-C", job.CWD, "rev-parse", "HEAD").Output(); err == nil {
 		job.StartRevision = strings.TrimSpace(string(head))
 	}
-	if err := store.Save(job); err != nil {
+	// Its id was known before this: whoever holds it may have canceled the job while Git was asked.
+	ended := false
+	if err := store.WithJobLockBlocking(job.ID, func() error {
+		current, err := store.Load(job.ID)
+		if err != nil {
+			return err
+		}
+		if ended = jobs.IsTerminalStatus(current.Status); ended {
+			return nil
+		}
+		return store.Save(job)
+	}); err != nil {
 		return failedJobResult(delegation, job, err), err
+	}
+	if ended {
+		return s.JobResult(context.Background(), JobRequest{CWD: job.CWD, JobID: job.ID})
 	}
 	if err := recordLauncher(job); err != nil {
 		return failedJobResult(delegation, job, err), err

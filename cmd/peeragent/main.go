@@ -50,6 +50,9 @@ func main() {
 			os.Exit(int(status))
 		}
 		fmt.Fprintln(os.Stderr, err)
+		if os.Args[1] == "--start-resume" && errors.Is(err, jobs.ErrLockBusy) {
+			os.Exit(app.LockBusyExit)
+		}
 		os.Exit(1)
 	}
 }

@@ -86,7 +86,7 @@ func fakeHeavy(t *testing.T) string {
 }
 
 // Short checks report queued jobs unless ended-N exists. A follower sees
-// the first job finish, or all jobs with --all.
+// the first job finish, or all jobs with --all; one with held-N only once ended-N exists.
 func fakeHeavyMain() int {
 	if len(os.Args) < 2 || os.Args[1] != "wait" {
 		return 2
@@ -129,7 +129,7 @@ func fakeHeavyMain() int {
 			return 2
 		}
 		state := "queued"
-		if marked("ended-"+h) || *longest > time.Second && (*all || i == 0) {
+		if marked("ended-"+h) || !marked("held-"+h) && *longest > time.Second && (*all || i == 0) {
 			state = "succeeded"
 		} else if *longest == time.Second {
 			code = 82

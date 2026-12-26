@@ -200,13 +200,15 @@ func (s Store) beforeChoice(ctx context.Context, ask accountpool.Ask) (accountpo
 		if (!marked && d.Refusal == nil) || state.SignInBlocked() || !state.HeldFor(Spec, a, QuotaGroupCodex, now, true) {
 			continue
 		}
+		// One account's error says nothing of the next: another may have refilled. With none free, the choice after this
+		// refuses for the pool and says when it is back.
 		if err := s.refreshOnly(ctx, a.Name); err != nil {
-			if d.Refusal == nil {
-				continue
+			if ctx.Err() != nil {
+				return ask, err
 			}
-			return ask, err
+			continue
 		}
-		if err := s.usePlan(ctx, a.Name, ask); err != nil && d.Refusal != nil {
+		if err := s.usePlan(ctx, a.Name, ask); err != nil && ctx.Err() != nil {
 			return ask, err
 		}
 		_, current, err := s.Load()

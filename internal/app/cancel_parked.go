@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/heavy"
@@ -28,7 +29,11 @@ func (s *Service) CancelJob(ctx context.Context, raw JobRequest) (result.Result,
 			at.CWD, at.JobID = job.CWD, job.ID
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			return s.cancelTurn(ctx, at) // its folder is gone: the kept result answers
+			res, err := s.cancelTurn(ctx, at) // its folder is gone: the kept result answers
+			if err == nil && at.JobID != req.JobID {
+				res.Metadata.LookupWarning = joinWarning(fmt.Sprintf("job %s goes on as job %s", req.JobID, at.JobID), res.Metadata.LookupWarning)
+			}
+			return res, err
 		}
 		if err != nil {
 			return result.Result{}, err
@@ -45,9 +50,9 @@ func (s *Service) CancelJob(ctx context.Context, raw JobRequest) (result.Result,
 			ended := jobs.IsTerminalStatus(job.Status) && job.Status != jobs.StatusCancelled
 			res, err = s.cancelTurn(ctx, at)
 			if err == nil && !ended && res.Status != result.StatusCancelled {
-				// It ended first; if it parked, the next look ends that.
+				// It ended first; if it parked, or failed before it began and is tried again, the next look ends that.
 				if now, err := store.Load(job.ID); err == nil && jobs.IsTerminalStatus(now.Status) {
-					if end, err := store.DeriveTurnEnd(now); err == nil && end != nil && end.Kind == jobs.TurnSuspended {
+					if _, open, err := openTurn(store, now); err == nil && open {
 						continue
 					}
 				}
@@ -166,9 +171,32 @@ func parkedCanceled(id, reason string) string {
 	return fmt.Sprintf("Parked job %s canceled: %s. Its turn will not be resumed", id, reason)
 }
 
+// errWaitSetChanged is a parked turn that waits for something else than its follower read.
+var errWaitSetChanged = errors.New("the turn's wait set changed")
+
+func sealedWait(job jobs.Job) *jobs.WaitSet {
+	if job.TurnEnd == nil {
+		return nil
+	}
+	return job.TurnEnd.WaitSet
+}
+
+// sameWait says two wait sets are over at the same moment: the same mode, members and required ones. Without either sealed
+// set there is nothing to compare.
+func sameWait(a, b *jobs.WaitSet) bool {
+	if a == nil || b == nil {
+		return true
+	}
+	same := func(x, y jobs.WaitMember) bool {
+		return x.Kind == y.Kind && x.Handle == y.Handle && x.Required == y.Required
+	}
+	return a.Mode == b.Mode && slices.EqualFunc(a.Members, b.Members, same)
+}
+
 // waitUntilClaimed ends the returned context when the parked turn is claimed
-// or canceled while a follower waits on its heavy jobs.
-func waitUntilClaimed(ctx context.Context, store jobs.Store, id string) (context.Context, context.CancelCauseFunc) {
+// or canceled while a follower waits on its heavy jobs, or parked on more than
+// the set it waits for (`peeragent park --job`).
+func waitUntilClaimed(ctx context.Context, store jobs.Store, id string, set *jobs.WaitSet) (context.Context, context.CancelCauseFunc) {
 	waiting, stop := context.WithCancelCause(ctx)
 	go func() {
 		for {
@@ -181,11 +209,16 @@ func waitUntilClaimed(ctx context.Context, store jobs.Store, id string) (context
 				stop(jobs.ErrClaimed)
 				return
 			}
+			if job, err := store.Load(id); err == nil && !sameWait(set, sealedWait(job)) {
+				stop(errWaitSetChanged)
+				return
+			}
 		}
 	}()
 	return waiting, stop
 }
 
-func claimedMeanwhile(ctx context.Context) bool {
-	return errors.Is(context.Cause(ctx), jobs.ErrClaimed)
+func movedMeanwhile(ctx context.Context) bool {
+	cause := context.Cause(ctx)
+	return errors.Is(cause, jobs.ErrClaimed) || errors.Is(cause, errWaitSetChanged)
 }

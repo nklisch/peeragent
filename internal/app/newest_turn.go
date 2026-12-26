@@ -30,6 +30,7 @@ func newestTurn(ctx context.Context, ref jobs.JobRef) (store jobs.Store, job job
 	for range turnsMost {
 		store = jobs.NewStore(ref.CWD)
 		if job, err = store.Load(ref.ID); err != nil {
+			job.ID, job.CWD = ref.ID, ref.CWD // Whose record it was that could not be read.
 			return store, job, nil, err
 		}
 		var next *jobs.JobRef
