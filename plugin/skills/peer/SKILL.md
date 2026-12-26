@@ -233,7 +233,10 @@ folder was removed continues as a fresh conversation with `wait <job-id>
 --fresh-in <replacement-folder>`. Any number of followers resume a turn once.
 When a turn's end lists live jobs it left outside its wait set
 (`turn_end.unwatched`), add one with `peeragent park --job <job-id> <handle>`
-before the resume, or leave it.
+before the resume, or leave it. The service restarts if its follower dies.
+If the user manager shuts down or the machine reboots, run `peeragent wait
+--parked`. When no service is available, follow the launch warning and run
+`peeragent wait <job-id>` yourself.
 
 `--wait <job-id>` and `--wait-any <job-id> <other-job-id>` wait for one turn's
 end without resuming it. `peeragent job <job-id>` reads one job's whole record;
@@ -253,6 +256,9 @@ own worktree keeps its result and returns it as usual.
 the result carries top-level `inbox_unread` and `oldest_unread_age`: its work may
 ignore that direction. Resume it with `peeragent --resume-unread <job-id>`, which
 resumes its session asynchronously with those messages as the prompt.
+For a parked job, `tell` queues the message until the wait ends and prints the
+command to wake it early. Use that command only when the message takes priority
+over its waits. It spends the parked turn's resume and leaves running jobs alone.
 
 **Use native harness monitors / background wake-ups for `wait`:**
 
