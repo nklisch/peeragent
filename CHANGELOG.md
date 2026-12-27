@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.42.17
+
+- A follower (`peeragent wait`, or the service of a job launched with `--returns`) tells the job's launcher when its running turn has had no event for an hour: for how long, and in which command it sits, with that command's age (on Linux). Once a silent stretch, however many followers there are. A turn that hung in its own test used to read as "running" for hours.
+
 ## v0.42.16
 
 - `--jobs` and `list --checkout` at a linked worktree read that worktree's jobs alone. They used to read and list the jobs of every removed worktree of the repository too, hundreds of megabytes on a busy machine. The main checkout and `--all` still list them.

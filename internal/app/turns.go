@@ -509,7 +509,7 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 	id, cwd := req.JobID, req.CWD
 	for {
 		req.JobID, req.CWD = id, cwd
-		res, err := s.awaitTerminal(ctx, JobRequest{CWD: cwd, JobID: id})
+		res, err := s.awaitTerminal(ctx, JobRequest{CWD: cwd, JobID: id}, say)
 		if err != nil {
 			return res, WaitExitRefused, err
 		}
@@ -745,9 +745,10 @@ func (s *Service) listenForTurnMove(ctx context.Context, store jobs.Store, job j
 	}
 }
 
-func (s *Service) awaitTerminal(ctx context.Context, req JobRequest) (result.Result, error) {
+func (s *Service) awaitTerminal(ctx context.Context, req JobRequest, say func(string)) (result.Result, error) {
 	ticker := time.NewTicker(followInterval)
 	defer ticker.Stop()
+	looked := time.Now()
 	for {
 		res, err := s.PollJobResult(ctx, req)
 		if err != nil || res.Status != result.StatusRunning {
@@ -758,6 +759,14 @@ func (s *Service) awaitTerminal(ctx context.Context, req JobRequest) (result.Res
 				}
 			}
 			return res, err
+		}
+		if time.Since(looked) >= silentLook {
+			looked = time.Now()
+			if told, err := s.tellSilence(ctx, JobRequest{CWD: res.Metadata.CWD, JobID: req.JobID}); err != nil {
+				say(fmt.Sprintf("peeragent wait: job %s is silent and its launcher could not be told: %v", req.JobID, err))
+			} else if told != "" {
+				say("peeragent wait: " + told)
+			}
 		}
 		select {
 		case <-ctx.Done():
