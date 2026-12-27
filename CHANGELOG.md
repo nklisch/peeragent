@@ -3,6 +3,7 @@
 ## v0.42.17
 
 - A follower (`peeragent wait`, or the service of a job launched with `--returns`) tells the job's launcher when its running turn has had no event for an hour: for how long, and in which command it sits, with that command's age (on Linux). Once a silent stretch, however many followers there are. A turn that hung in its own test used to read as "running" for hours.
+- The accounts page no longer shows a sign-in as done beside an account that still needs one, for the one reading in which it finished.
 
 ## v0.42.16
 

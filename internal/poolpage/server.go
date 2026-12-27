@@ -373,6 +373,8 @@ func (v *PoolView) forPage() any {
 
 func (s *Server) snapshot() (*PoolView, error) {
 	now := s.now()
+	// Read before the accounts: a sign-in shown as done has its account signed in beside it.
+	signIns, codexSignIns := s.signIns.views(), s.codexSignIns.views()
 	status, err := s.opts.Store.Snapshot(now)
 	if err != nil {
 		return nil, err
@@ -384,7 +386,7 @@ func (s *Server) snapshot() (*PoolView, error) {
 	if events == nil {
 		events = []agypool.Event{}
 	}
-	view := PoolView{Status: status, Events: events, SignIns: s.signIns.views(), Spend: map[string][]agypool.GroupSpend{}}
+	view := PoolView{Status: status, Events: events, SignIns: signIns, Spend: map[string][]agypool.GroupSpend{}}
 	view.identities = make(map[string]string)
 	addIdentities := func(provider string, cfg accountpool.Config) {
 		for _, a := range cfg.Accounts {
@@ -431,7 +433,7 @@ func (s *Server) snapshot() (*PoolView, error) {
 			view.Codex = &CodexPoolView{
 				Status:  codexStatus,
 				Events:  codexEvents,
-				SignIns: s.codexSignIns.views(),
+				SignIns: codexSignIns,
 			}
 		} else {
 			return nil, err
