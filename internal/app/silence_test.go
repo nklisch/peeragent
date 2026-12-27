@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,22 +38,26 @@ func TestASilentTurnIsToldToItsLauncherOnce(t *testing.T) {
 	if child, err = store.Load(child.ID); err != nil {
 		t.Fatal(err)
 	}
-	self := jobs.SelfIdentity()
-	child.Worker = &self
-	if err := store.Save(child); err != nil {
-		t.Fatal(err)
-	}
 	event := func(name string) {
 		if err := RecordJobProgress(store, child.ID, executil.Progress{Event: name}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	event("item.started")
-	hung := exec.Command("sleep", "86399")
-	if err := hung.Start(); err != nil {
+	// A worker of its own: what other tests of this program left running is no command of the turn.
+	worker := exec.Command("sh", "-c", "sleep 86399; :")
+	worker.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := worker.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = hung.Process.Kill(); _ = hung.Wait() })
+	t.Cleanup(func() { _ = syscall.Kill(-worker.Process.Pid, syscall.SIGKILL); _ = worker.Wait() })
+	if child, err = store.Load(child.ID); err != nil {
+		t.Fatal(err)
+	}
+	child.Worker = &jobs.ProcessIdentity{PID: worker.Process.Pid}
+	if err := store.Save(child); err != nil {
+		t.Fatal(err)
+	}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	service := NewService(Options{})
