@@ -896,6 +896,8 @@ follows the new job, until a turn hands back. A turn that names its report with
 kind the launch declared with `--returns`. `wait` exits `0` finished, `1`
 unfinished (no declared report, or its heavy jobs still run), failed, canceled or limited, and `4` when a resume could not start (a removed
 folder: `--fresh-in <dir>` continues the turn as a new conversation there).
+A running turn with no event for an hour is told to the job's launcher once, with
+the command it sits in and that command's age (on Linux); nothing is stopped.
 Any number of followers resume a turn once. `peeragent job <job-id>` reads one
 job's record and `peeragent list --session S | --checkout DIR | --parked` a
 scope of them.
