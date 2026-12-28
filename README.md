@@ -50,7 +50,7 @@ agy plugin install https://github.com/nklisch/peeragent/tree/main/plugin
 Pi:
 
 ```sh
-pi install git:github.com/nklisch/peeragent@v0.42.18
+pi install git:github.com/nklisch/peeragent@v0.42.19
 ```
 
 The Pi package loads the `peer` skill from `plugin/skills`, so its wrapper
@@ -1182,23 +1182,23 @@ published as downloadable archives for manual install.
 Build release archives locally:
 
 ```sh
-make release VERSION=0.42.18
+make release VERSION=0.42.19
 ```
 
 That writes:
 
 ```text
-dist/release/peeragent_0.42.18_linux_amd64.tar.gz
-dist/release/peeragent_0.42.18_linux_arm64.tar.gz
-dist/release/peeragent_0.42.18_darwin_amd64.tar.gz
-dist/release/peeragent_0.42.18_darwin_arm64.tar.gz
+dist/release/peeragent_0.42.19_linux_amd64.tar.gz
+dist/release/peeragent_0.42.19_linux_arm64.tar.gz
+dist/release/peeragent_0.42.19_darwin_amd64.tar.gz
+dist/release/peeragent_0.42.19_darwin_arm64.tar.gz
 dist/release/checksums.txt
 ```
 
 Publish a GitHub release from a machine with `gh` authenticated:
 
 ```sh
-make publish-release VERSION=0.42.18
+make publish-release VERSION=0.42.19
 ```
 
 The GitHub Actions workflow in `.github/workflows/release.yml` also publishes
