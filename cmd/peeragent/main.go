@@ -402,7 +402,14 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 	if !req.JSON {
 		fmt.Fprintf(os.Stderr, "Job: %s\n", res.Metadata.JobID)
 	}
-	terminal, err := waitForBlockingWorker(ctx, req, res.Metadata.JobID, worker)
+	var terminal result.Result
+	if res.KeyReused {
+		// The key's job belongs to the call that started it, so there is no worker here to wait for.
+		terminal, err = waitForTerminalResult(ctx, req.CWD, res.Metadata.JobID)
+		terminal.KeyReused = true
+	} else {
+		terminal, err = waitForBlockingWorker(ctx, req, res.Metadata.JobID, worker)
+	}
 	if err != nil {
 		return err
 	}
@@ -565,22 +572,23 @@ func showJobResult(ctx context.Context, req input.Request) error {
 }
 
 func waitForJobResult(ctx context.Context, req input.Request) error {
+	res, err := waitForTerminalResult(ctx, req.CWD, req.WaitJobID)
+	if err != nil {
+		return err
+	}
+	return writeJobControlResult(ctx, req, res)
+}
+
+// waitForTerminalResult follows a job another process runs. A job whose record
+// folder is gone reads as running only while its recorded worker is alive; it
+// keeps its result when it finishes.
+func waitForTerminalResult(ctx context.Context, cwd, id string) (result.Result, error) {
 	ticker := time.NewTicker(jobWaitInterval)
 	defer ticker.Stop()
-
 	for {
-		res, err := applicationService.PollJobResult(ctx, app.JobRequest{
-			CWD:   req.CWD,
-			JobID: req.WaitJobID,
-		})
-		if err != nil {
-			return err
-		}
-		// Keep JSON stdout to one document: only the terminal result. A job
-		// whose record folder is gone reads as running only while its recorded
-		// worker is alive; it keeps its result when it finishes.
-		if res.Status != result.StatusRunning {
-			return writeJobControlResult(ctx, req, res)
+		res, err := applicationService.PollJobResult(ctx, app.JobRequest{CWD: cwd, JobID: id})
+		if err != nil || res.Status != result.StatusRunning {
+			return res, err
 		}
 		<-ticker.C
 	}

@@ -63,3 +63,21 @@ func TestBlockingCLIWorkerExitReturnsFailureAndAllowsResume(t *testing.T) {
 		t.Fatalf("dead worker blocked next resume: %#v", resumed)
 	}
 }
+
+// A blocking launch under a key that already names a job answers with that job, and never waits for a worker it has not
+// started: that was a nil dereference.
+func TestABlockingRelaunchUnderAKeyAnswersWithItsJob(t *testing.T) {
+	cwd, _ := fakeCodexEnvironment(t)
+	launch := func() result.Result {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "--agent", "codex", "--model", "terra", "--cwd", cwd, "--key", "judge:"+cwd, "work")
+		cmd.Dir = cwd
+		output, _ := cmd.Output()
+		return decodeResult(t, output)
+	}
+	first, again := launch(), launch()
+	if first.KeyReused || !again.KeyReused || again.Status != first.Status || again.Metadata.JobID != first.Metadata.JobID {
+		t.Fatalf("first %#v again %#v", first, again)
+	}
+}

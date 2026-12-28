@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.42.19
+
+- A blocking launch under a `--key` that already names a job answers with that job, once it has ended. It used to crash with a nil pointer dereference, since it waited for a worker it had not started.
+
 ## v0.42.18
 
 - The accounts page reads Antigravity's token spend only while somebody looks at it, only as far back as it shows, and of a conversation that grew only the rows it gained. It used to read every live conversation whole each half minute: a hundred gigabytes in six hours on a busy machine, with 570 MB held. The first look after a start shows the spend some minutes later than the rest.
