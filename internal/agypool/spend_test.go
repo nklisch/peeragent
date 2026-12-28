@@ -2,6 +2,7 @@ package agypool
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,6 +88,54 @@ func TestSpendIsReadFromTheAccountsOwnStoresPerQuotaGroup(t *testing.T) {
 	// A folder with no conversations has no spend and no error.
 	if none, err := reader.Read(t.TempDir(), time.Time{}); err != nil || len(none) != 0 {
 		t.Fatalf("empty folder %v %v", none, err)
+	}
+}
+
+// A live conversation is read on from where the last look ended: a dozen of
+// them, read whole every half minute, kept the drive busy all day.
+func TestAStoreThatGrewIsReadOnFromItsLastRows(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	dir := t.TempDir()
+	path := filepath.Join(ConversationsDir(dir), "live.db")
+	write := func(first int64, count int) {
+		var rows []agystore.Generation
+		for i := range count {
+			usage := agystore.Usage{ModelID: 1532, Input: 1, ID: fmt.Sprintf("gen-%d", i)}
+			if i == 0 {
+				usage.Input = first
+			}
+			rows = append(rows, agystore.Generation{Idx: i, ModelID: 1532, Model: "Gemini 4 Neon", At: now, Usage: usage})
+		}
+		_ = os.Remove(path)
+		if err := agystore.Write(path, rows, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum := func(reader *SpendReader, since time.Time) (total int64) {
+		records, err := reader.Read(dir, since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records {
+			total += record.Input
+		}
+		return total
+	}
+	reader := NewSpendReader()
+	write(100, 20)
+	if got := sum(reader, time.Time{}); got != 119 {
+		t.Fatalf("first look %d", got)
+	}
+	// The first row says something else now; only a second reading of it would tell.
+	write(500, 23)
+	if got := sum(reader, time.Time{}); got != 122 {
+		t.Fatalf("grown by three rows %d", got)
+	}
+	if got := sum(NewSpendReader(), time.Time{}); got != 522 {
+		t.Fatalf("control, read whole %d", got)
+	}
+	if got := sum(reader, now.Add(time.Hour)); got != 0 || len(reader.cache) != 0 {
+		t.Fatalf("a store from before the window %d, %d kept", got, len(reader.cache))
 	}
 }
 

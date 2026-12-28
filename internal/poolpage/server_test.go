@@ -657,6 +657,11 @@ func TestTheServedPageAnswersBeforeTokenSpendIsRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go srv.watchSpend(ctx)
+	time.Sleep(200 * time.Millisecond)
+	if srv.spendRead.Load() != nil {
+		t.Fatal("token spend was read though nobody looks at the page")
+	}
+	srv.pool(httptest.NewRecorder(), httptest.NewRequest("GET", "http://127.0.0.1:4319/api/pool", nil))
 	for deadline := time.Now().Add(10 * time.Second); srv.spendRead.Load() == nil; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("token spend was never read")

@@ -47,8 +47,10 @@ type SpendRecord struct {
 func (r SpendRecord) Group() string { return gemini.QuotaGroup(r.Model) }
 
 // SpendReader reads accounts' spend, keeping each store's decoded records
-// until its size or modification time (or its write-ahead log's) changes, so
-// a page polling every few seconds decodes only stores that changed.
+// until its size or modification time (or its write-ahead log's) changes, and
+// of one that changed reads only the rows it gained. A live conversation is
+// written to all the time and holds tens of megabytes of context: read whole
+// at each look, a dozen of them were hundreds of gigabytes a day.
 type SpendReader struct {
 	mu    sync.Mutex
 	cache map[string]cachedStore
@@ -57,6 +59,30 @@ type SpendReader struct {
 type cachedStore struct {
 	fingerprint string
 	data        storeData
+	live        *liveStore // while it may still gain rows
+}
+
+// liveStore is what was decoded of a store that is being written to.
+type liveStore struct {
+	generations, steps []indexedMetadata
+	trajectory         *time.Time
+}
+
+// liveFor is how long after its last write a store's decoded rows are kept.
+const liveFor = 10 * time.Minute
+
+// lastRowsAgain rows at the end are read again: agy writes a step, and a
+// generation's usage, before they are complete.
+const lastRowsAgain = 8
+
+// settled gives the rows that need no second reading, and the index after which
+// to read on.
+func settled(rows []indexedMetadata) ([]indexedMetadata, int64) {
+	if len(rows) <= lastRowsAgain {
+		return nil, -1
+	}
+	rows = rows[:len(rows)-lastRowsAgain]
+	return rows, rows[len(rows)-1].idx
 }
 
 // storeData is what one store holds: its usage candidates and the model
@@ -83,8 +109,8 @@ func ConversationsDir(accountDir string) string {
 }
 
 // Read returns the spend recorded in an account folder's conversation stores
-// at or after since, oldest first. A store that cannot be read is skipped and
-// named in the error, with what the others hold.
+// at or after since, oldest first; a store last written before since holds none
+// and is not opened. A store that cannot be read is skipped and named in the error, with what the others hold.
 func (r *SpendReader) Read(accountDir string, since time.Time) ([]SpendRecord, error) {
 	root := ConversationsDir(accountDir)
 	var paths []string
@@ -111,7 +137,7 @@ func (r *SpendReader) Read(accountDir string, since time.Time) ([]SpendRecord, e
 	var stores []storeData
 	models := map[int]string{}
 	for _, path := range paths {
-		data, err := r.store(path)
+		data, err := r.store(path, since)
 		if err != nil {
 			problems = append(problems, path)
 			continue
@@ -146,48 +172,63 @@ func fingerprint(path string) (string, time.Time, error) {
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	print := fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+	print, modified := fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano()), info.ModTime()
 	if wal, err := os.Stat(path + "-wal"); err == nil {
 		print += fmt.Sprintf("/%d:%d", wal.Size(), wal.ModTime().UnixNano())
+		if wal.ModTime().After(modified) {
+			modified = wal.ModTime()
+		}
 	}
-	return print, info.ModTime(), nil
+	return print, modified, nil
 }
 
-func (r *SpendReader) store(path string) (storeData, error) {
+func (r *SpendReader) store(path string, since time.Time) (storeData, error) {
 	print, modified, err := fingerprint(path)
 	if err != nil {
 		return storeData{}, err
 	}
-	if cached, ok := r.cache[path]; ok && cached.fingerprint == print {
+	if modified.Before(since) {
+		delete(r.cache, path)
+		return storeData{}, nil
+	}
+	cached, ok := r.cache[path]
+	if ok && cached.fingerprint == print {
+		if cached.live != nil && time.Since(modified) > liveFor {
+			cached.live = nil
+			r.cache[path] = cached
+		}
 		return cached.data, nil
 	}
-	data, err := readStore(path, modified)
+	data, live, err := readStore(path, modified, cached.live)
 	if err != nil {
 		return storeData{}, err
 	}
-	r.cache[path] = cachedStore{fingerprint: print, data: data}
+	if time.Since(modified) > liveFor {
+		live = nil
+	}
+	r.cache[path] = cachedStore{fingerprint: print, data: data, live: live}
 	return data, nil
 }
 
 // readStore decodes one conversation store, opened read-only. A database
 // that is not a conversation store (agy's conversation_summaries.db index)
-// gives no candidates.
-func readStore(path string, modified time.Time) (storeData, error) {
+// gives no candidates. before is what an earlier reading of it decoded.
+func readStore(path string, modified time.Time, before *liveStore) (storeData, *liveStore, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return storeData{}, err
+		return storeData{}, nil, err
 	}
 	dsn := readOnlyStoreURI(filepath.ToSlash(abs))
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return storeData{}, err
+		return storeData{}, nil, err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	tables := map[string]bool{}
 	rows, err := db.Query("SELECT name FROM sqlite_master WHERE type = 'table'")
 	if err != nil {
-		return storeData{}, err
+		return storeData{}, nil, err
 	}
 	for rows.Next() {
 		var name string
@@ -197,19 +238,24 @@ func readStore(path string, modified time.Time) (storeData, error) {
 	}
 	rows.Close()
 	if !tables["gen_metadata"] && !tables["steps"] {
-		return storeData{}, nil
+		return storeData{}, nil, nil
+	}
+	if before == nil {
+		before = &liveStore{}
 	}
 	var generations, steps []indexedMetadata
 	if tables["gen_metadata"] {
-		if generations, err = readMetadata(db, "SELECT idx, data FROM gen_metadata ORDER BY idx", false); err != nil {
-			return storeData{}, err
+		kept, after := settled(before.generations)
+		if generations, err = readMetadata(db, "SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx", after, false); err != nil {
+			return storeData{}, nil, err
 		}
+		generations = append(kept[:len(kept):len(kept)], generations...)
 	}
-	var trajectory *time.Time
-	if tables["trajectory_metadata_blob"] {
+	trajectory := before.trajectory
+	if trajectory == nil && tables["trajectory_metadata_blob"] {
 		blobs, err := db.Query("SELECT data FROM trajectory_metadata_blob")
 		if err != nil {
-			return storeData{}, err
+			return storeData{}, nil, err
 		}
 		for blobs.Next() && trajectory == nil {
 			var data []byte
@@ -223,9 +269,11 @@ func readStore(path string, modified time.Time) (storeData, error) {
 		blobs.Close()
 	}
 	if tables["steps"] {
-		if steps, err = readMetadata(db, "SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx", true); err != nil {
-			return storeData{}, err
+		kept, after := settled(before.steps)
+		if steps, err = readMetadata(db, "SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL AND idx > ? ORDER BY idx", after, true); err != nil {
+			return storeData{}, nil, err
 		}
+		steps = append(kept[:len(kept):len(kept)], steps...)
 	}
 	data := storeData{models: map[int]string{}}
 	for _, entry := range append(append([]indexedMetadata{}, generations...), steps...) {
@@ -237,7 +285,7 @@ func readStore(path string, modified time.Time) (storeData, error) {
 	if data.candidates == nil {
 		data.candidates = []spendCandidate{}
 	}
-	return data, nil
+	return data, &liveStore{generations: generations, steps: steps, trajectory: trajectory}, nil
 }
 
 type indexedMetadata struct {
@@ -247,8 +295,8 @@ type indexedMetadata struct {
 
 // readMetadata reads one row at a time: a generation's blob can hold
 // megabytes of context.
-func readMetadata(db *sql.DB, query string, step bool) ([]indexedMetadata, error) {
-	rows, err := db.Query(query)
+func readMetadata(db *sql.DB, query string, after int64, step bool) ([]indexedMetadata, error) {
+	rows, err := db.Query(query, after)
 	if err != nil {
 		return nil, err
 	}
@@ -713,6 +761,39 @@ func LastReset(resets []Reset, now time.Time) (time.Time, bool) {
 	return last, !last.IsZero()
 }
 
+// SpendSince is how far back AccountSpend looks for this account: its groups'
+// windows, and the window of each one's last passed quota stop.
+func SpendSince(st AccountState, now time.Time) time.Time {
+	since := now.Add(-unknownWindow)
+	for _, group := range Groups {
+		resets := st.Groups[group].Resets
+		if last, ok := LastReset(resets, now); ok && last.Before(since) {
+			since = last
+		}
+		if start, _, ok := lastStop(resets, now); ok && start.Before(since) {
+			since = start
+		}
+	}
+	return since
+}
+
+// lastStop is the last quota stop that has passed, and the reset before it: the
+// window the account ran out in. There is none where no reset before it is known.
+func lastStop(resets []Reset, now time.Time) (start, stop time.Time, ok bool) {
+	for i := len(resets) - 1; i >= 0; i-- {
+		if stop = resets[i].Told; stop.After(now) {
+			continue
+		}
+		for _, reset := range resets {
+			if reset.At.Before(stop) {
+				start = reset.At
+			}
+		}
+		return start, stop, !start.IsZero()
+	}
+	return start, stop, false
+}
+
 // AccountSpend sums an account's records per quota group since each group's
 // last known reset, with the estimate of what its last quota stop came at.
 func AccountSpend(records []SpendRecord, st AccountState, now time.Time) []GroupSpend {
@@ -732,22 +813,7 @@ func AccountSpend(records []SpendRecord, st AccountState, now time.Time) []Group
 			spend.CacheWrite += record.CacheWrite
 			spend.Output += record.Output
 		}
-		// The last stop that has passed, and the reset before it: the
-		// window the account ran out in.
-		for i := len(state.Resets) - 1; i >= 0; i-- {
-			stop := state.Resets[i].Told
-			if stop.After(now) {
-				continue
-			}
-			var start time.Time
-			for _, reset := range state.Resets {
-				if reset.At.Before(stop) {
-					start = reset.At
-				}
-			}
-			if start.IsZero() {
-				break
-			}
+		if start, stop, ok := lastStop(state.Resets, now); ok {
 			for _, record := range records {
 				if record.Group() == group && !record.At.Before(start) && !record.At.After(stop) {
 					spend.LastRanOut += record.Input + record.Cached + record.CacheWrite + record.Output
@@ -756,7 +822,6 @@ func AccountSpend(records []SpendRecord, st AccountState, now time.Time) []Group
 			if spend.LastRanOut > 0 {
 				spend.LastRanOutAt = stop
 			}
-			break
 		}
 		out = append(out, spend)
 	}

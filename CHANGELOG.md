@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.42.18
+
+- The accounts page reads Antigravity's token spend only while somebody looks at it, only as far back as it shows, and of a conversation that grew only the rows it gained. It used to read every live conversation whole each half minute: a hundred gigabytes in six hours on a busy machine, with 570 MB held. The first look after a start shows the spend some minutes later than the rest.
+
 ## v0.42.17
 
 - A follower (`peeragent wait`, or the service of a job launched with `--returns`) tells the job's launcher when its running turn has had no event for an hour: for how long, and in which command it sits, with that command's age (on Linux). Once a silent stretch, however many followers there are. A turn that hung in its own test used to read as "running" for hours.

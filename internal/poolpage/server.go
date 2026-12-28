@@ -89,8 +89,10 @@ type Server struct {
 	spendAt   time.Time
 	// serving is set once, before Serve starts anything: token spend then
 	// comes from watchSpend and never holds up a refresh.
-	serving      bool
-	spendRead    atomic.Pointer[spendRead]
+	serving   bool
+	spendRead atomic.Pointer[spendRead]
+	// spendAsked is when somebody last looked at the page, in Unix seconds.
+	spendAsked   atomic.Int64
 	claudeProbes *prober
 	opts         Options
 	csrf         string
@@ -475,7 +477,7 @@ func (s *Server) readSpend(ctx context.Context, status agypool.Status, st agypoo
 		if ctx.Err() != nil {
 			break
 		}
-		records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), time.Time{})
+		records, err := s.spend.Read(s.opts.Store.AccountDir(account.Name), agypool.SpendSince(st.Accounts[account.Name], status.Now))
 		if err != nil {
 			read.problems = append(read.problems, account.Name)
 		}
@@ -484,11 +486,23 @@ func (s *Server) readSpend(ctx context.Context, status agypool.Status, st agypoo
 	return read
 }
 
-// watchSpend keeps each Antigravity account's token spend beside the page.
+// spendLooked is how long after a look at the page its token spend is kept up.
+const spendLooked = 2 * time.Minute
+
+// watchSpend keeps each Antigravity account's token spend beside the page while
+// somebody looks at it. The first look after a start waits minutes for it and
+// shows the rest meanwhile: reading every conversation is gigabytes.
 // Stopping does not wait for it: a read in flight changes nothing.
 func (s *Server) watchSpend(ctx context.Context) {
 	for ctx.Err() == nil {
 		now := s.now()
+		if now.Unix()-s.spendAsked.Load() > int64(spendLooked.Seconds()) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+			continue
+		}
 		status, err := s.opts.Store.Snapshot(now)
 		if err == nil {
 			var st agypool.State
@@ -526,6 +540,7 @@ func (s *Server) refresh() error {
 }
 
 func (s *Server) pool(w http.ResponseWriter, r *http.Request) {
+	s.spendAsked.Store(s.now().Unix())
 	v := s.cached.Load()
 	if v == nil {
 		s.refreshMu.Lock()
