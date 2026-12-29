@@ -25,6 +25,7 @@ func TestImageJobs(t *testing.T) {
 			t.Setenv("HOME", cwd)
 			t.Setenv("USERPROFILE", cwd)
 			t.Setenv("CODEX_HOME", cwd)
+			t.Setenv("PEERAGENT_CODEX_POOL_DIR", filepath.Join(cwd, "codex-pool"))
 			t.Setenv("PEERAGENT_FAKE_MODE", "image")
 			encoded, _ := json.Marshal(report)
 			t.Setenv("PEERAGENT_IMAGE_REPORT", string(encoded))

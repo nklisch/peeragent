@@ -41,6 +41,10 @@ func fakeCodexMain() {
 	}
 	mode := os.Getenv("PEERAGENT_FAKE_MODE")
 	if mode == "image" {
+		if len(os.Args) > 1 && os.Args[1] == "login" {
+			fmt.Println("Not logged in")
+			os.Exit(1)
+		}
 		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":` + os.Getenv("PEERAGENT_IMAGE_REPORT") + `}}`)
 		fmt.Println(`{"type":"turn.completed"}`)
 		return

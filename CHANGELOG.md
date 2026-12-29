@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.43.0
+## v0.43.1
 
 - `peeragent image` asks Codex or Gemini to generate or edit one picture, check it, and report the prompt. The job saves a PNG or JPEG with a JSON sidecar and retains the original when converting formats.
 
