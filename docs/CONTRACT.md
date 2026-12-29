@@ -167,7 +167,8 @@ Options:
   turn or a parked turn already superseded needs a new explicit decision.
 - `--cancel <job-id>`: Cancel an async job by marking terminal state. On Unix,
   it sends SIGTERM to the async process group, then sends SIGKILL after a
-  5-second grace period when the group is still running.
+  5-second grace period when the group is still running. On Windows, it asks the
+  worker to stop, then ends the worker's Job Object after the same grace period.
 
 ## Turns
 
@@ -802,9 +803,7 @@ unread. Gemini stops resume with `peeragent --agent gemini --resume <session>`.
 A request before the prompt that agy leaves unanswered with no output for two
 minutes, or a turn in which agy stays silent for five minutes and then gives no
 answer when asked, ends `failed` and agy is stopped; a turn itself has no time
-limit. On Windows Gemini jobs fail at once unless
-`PEERAGENT_GEMINI_ON_WINDOWS=1`, because `--cancel` cannot reach a Windows
-worker there.
+limit.
 
 A Gemini job on the Antigravity account pool starts agy on the account's folder:
 
@@ -1266,6 +1265,14 @@ its saved process start time and boot identity. Missing, mismatched, or legacy
 identities without a start time skip signalling while retaining cancelled state.
 Verification repeats before escalation; a narrow exit/reuse race remains between
 the verification and signal kernel operations.
+On Windows, a worker puts itself in a Job Object, which holds everything it
+starts, and makes a stop event; both are named by its PID and start time.
+`--cancel` holds the worker's process handle, so its PID cannot be reused, and
+compares the start time. It then sets the event, waits for the worker and its
+Job Object to empty, and ends the Job Object after the grace period. A worker
+without a stop event, as an older peeragent starts them, is left running:
+`--cancel` exits `1`, naming its PID and the command that ends its process tree,
+while the job keeps its cancelled state.
 
 Worker records use `/proc/sys/kernel/random/boot_id` where available and a PID
 plus process start time on other supported platforms. Status, result, wait,

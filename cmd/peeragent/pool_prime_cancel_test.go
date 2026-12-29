@@ -1,12 +1,9 @@
-//go:build unix
-
 package main
 
 import (
 	"context"
 	"os"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -48,16 +45,7 @@ func TestRunPrimeJobTimeoutCancelsWorkerAndAgy(t *testing.T) {
 	if agyPID == 0 {
 		t.Fatal("fake agy never started before timeout")
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if syscall.Kill(agyPID, 0) != nil {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if syscall.Kill(agyPID, 0) == nil {
-		t.Fatalf("hung fake agy pid %d is still alive after priming timeout", agyPID)
-	}
+	assertAgentGone(t, agyPID)
 
 	// Verify no running job remains in the job index for account a.
 	running, err := agypool.RunningJobs()

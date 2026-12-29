@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,20 +112,6 @@ var (
 	readMachinePressure = executil.MachinePressure
 )
 
-// windowsOverride lets Gemini jobs run on Windows, accepting what
-// windowsRefusal names.
-const windowsOverride = "PEERAGENT_GEMINI_ON_WINDOWS"
-
-// windowsRefusal refuses Gemini jobs on Windows unless windowsOverride is 1:
-// there `peeragent --cancel` cannot reach a job's worker, so a cancelled
-// Gemini job would keep agy running and spending its account's quota.
-func windowsRefusal(goos string, getenv func(string) string) *Outcome {
-	if goos != "windows" || getenv(windowsOverride) == "1" {
-		return nil
-	}
-	return &Outcome{Kind: KindFailed, Message: "Gemini jobs do not run on Windows yet: `peeragent --cancel` cannot reach a Windows job's worker, so a cancelled job would keep agy running; set " + windowsOverride + "=1 to run them anyway"}
-}
-
 // Exec runs one attempt and returns the job's execution result.
 func Exec(ctx context.Context, opts Options) (Result, error) {
 	_, result, err := RunAttempt(ctx, opts)
@@ -137,10 +122,6 @@ func Exec(ctx context.Context, opts Options) (Result, error) {
 // it ended. The error is non-nil only when the attempt could not run or ctx
 // was cancelled.
 func RunAttempt(ctx context.Context, opts Options) (Attempt, Result, error) {
-	if refused := windowsRefusal(runtime.GOOS, os.Getenv); refused != nil {
-		attempt := Attempt{BeforeWork: true, Outcome: *refused}
-		return attempt, attempt.result("", ""), nil
-	}
 	path, err := lookPath("agy")
 	if err != nil {
 		attempt := Attempt{BeforeWork: true, Outcome: Outcome{Kind: KindFailed, Message: "Antigravity CLI not found in PATH"}}

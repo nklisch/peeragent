@@ -42,7 +42,6 @@ func TestEveryTargetAppliesConfiguredPathPrepend(t *testing.T) {
 	t.Setenv(executil.ConfigEnvVar, cfgPath)
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PEERAGENT_TERMINAL_ENV_HELPER", "1")
-	t.Setenv("PEERAGENT_GEMINI_ON_WINDOWS", "1")
 
 	sep := string(os.PathListSeparator)
 	for _, targetAgent := range []string{"codex", "claude", "gemini", "zai"} {

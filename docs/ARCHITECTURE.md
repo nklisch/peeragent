@@ -366,8 +366,7 @@ it gets a grace period to save the conversation, and its group is stopped
 before it is reaped in every case, so nothing it started outlives it.
 Cancellation sends `session/cancel`, waits briefly for the prompt to answer and
 for agy to exit, then stops the group, inside the worker's own termination
-window. Gemini jobs do not run on Windows unless `PEERAGENT_GEMINI_ON_WINDOWS=1`:
-there `--cancel` cannot reach a job's worker.
+window.
 
 A turn's end is classified from typed answers first: a JSON-RPC error, then the
 prompt's stop reason (`refusal` is agy's quota stop, `max_tokens` the output
@@ -514,12 +513,15 @@ signal. Group signalling is revoked before the explicit reap. After completion
 grace or cancellation, owned-tree cleanup closes the runner's stdin writer and output readers so
 retained descriptors cannot stall cleanup. Windows retains its Job Object
 and process handle. Ordinary draining has no pipe timeout. Unphased progress
-messages never initiate shutdown. Async Unix workers forward cancellation
-through their context to the separately owned Codex process group.
+messages never initiate shutdown. Async workers forward cancellation (SIGTERM
+on Unix, the worker's stop event on Windows) through their context to the
+separately owned target group.
 
 Cancellation writes cancelled `job.json` and `result.json` state before
 signalling. On unix, it sends SIGTERM to the recorded process group, waits up
-to 5 seconds, then sends SIGKILL if the group is still present. Child finish
+to 5 seconds, then sends SIGKILL if the group is still present. On Windows, the
+worker holds itself in a Job Object and listens on a named event; cancellation
+sets the event, waits as long, then ends the Job Object. Child finish
 reloads current state before writing and leaves cancelled terminal state
 untouched.
 

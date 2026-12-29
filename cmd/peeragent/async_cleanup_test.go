@@ -80,9 +80,8 @@ func cancelAndWaitForTestJob(t *testing.T, cwd, id, gate string) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Errorf("cancel test job %s: %v: %s", id, err, output)
 	}
-	// Windows production cancel currently records the terminal state without
-	// signalling the worker. Only after the test assertions/cancel, release the
-	// fake target cooperatively. This changes no production cancellation rule.
+	// After the assertions and the cancel, also release the fake target, so one
+	// a failed cancel left behind ends too.
 	if gate != "" {
 		if err := os.WriteFile(gate, []byte("cleanup"), 0o600); err != nil {
 			t.Errorf("release fake target for job %s: %v", id, err)

@@ -41,7 +41,6 @@ func fakeAgy(t *testing.T, script fakeagy.Script) (string, string) {
 	saved := lookPath
 	lookPath = func(string) (string, error) { return bin, nil }
 	t.Cleanup(func() { lookPath = saved })
-	t.Setenv(windowsOverride, "1")
 	return dir, fakeagy.Use(t, dir, script)
 }
 
@@ -350,18 +349,6 @@ func TestARunOutsideAJobClassifiesFromAPrivateLog(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(tmp); len(left) != 0 {
 		t.Fatalf("left behind %v", left)
-	}
-}
-
-func TestGeminiOnWindowsNeedsTheOverride(t *testing.T) {
-	env := map[string]string{}
-	getenv := func(name string) string { return env[name] }
-	if windowsRefusal("linux", getenv) != nil || windowsRefusal("windows", getenv) == nil {
-		t.Fatal("refusal outside Windows, or none on it")
-	}
-	env[windowsOverride] = "1"
-	if windowsRefusal("windows", getenv) != nil {
-		t.Fatal("the override did not let the job run")
 	}
 }
 

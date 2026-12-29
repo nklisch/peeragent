@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.42.20
+
+- `--cancel` works on Windows, for every agent: it ends the job's worker, its agent and whatever the agent started, and touches no other job. It used to mark the job cancelled and leave them all running. A job that an older peeragent started there is still marked cancelled, but the command now fails and says how to end its worker.
+- Gemini jobs run on Windows without `PEERAGENT_GEMINI_ON_WINDOWS=1`, which is gone. Without it, a launch reported `running` and the job failed a moment later. Automatic priming of Antigravity pool accounts therefore works there too.
+
 ## v0.42.19
 
 - A blocking launch under a `--key` that already names a job answers with that job, once it has ended. It used to crash with a nil pointer dereference, since it waited for a worker it had not started.

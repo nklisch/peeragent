@@ -1004,6 +1004,10 @@ Cancel the job:
 bin/peeragent --cancel <job-id>
 ```
 
+This ends the job's worker, its agent and whatever the agent started, and
+touches no other job. On Windows, a worker started by an older peeragent cannot
+be stopped this way: the command fails and names the one that ends that worker.
+
 Every job lives under `<state>/records/<checkout-hash>/.peeragent/jobs/<id>/`.
 The state root defaults to the user cache's `peeragent` directory. Set
 `PEERAGENT_STATE_DIR` to an absolute path outside checkout cleanup. The hash

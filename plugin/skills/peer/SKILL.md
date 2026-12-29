@@ -42,6 +42,15 @@ without a plugin update. If a bare `peeragent` call fails with
 `command not found`, retry once with the bundled plugin path before reporting
 failure.
 
+**Windows only:** the plugin has no Windows binary, so plugin updates leave the
+one in `PEERAGENT_BIN` as it was. If its `--version` is older than the plugin's,
+Gemini jobs may fail just after launch and `--cancel` may leave the agent
+running: ask the user to run
+`go install github.com/nklisch/peeragent/cmd/peeragent@v<plugin-version>`. A
+launch's `running` means the worker started; check `--status <job-id>` before
+reporting the agent at work. Stop a job with `--cancel <job-id>`, never by
+program name, since other sessions run the same programs.
+
 For invocations that launch or control a peer CLI (`--agent ...`, `--async`, or
 `--cancel`), run the wrapper with the host harness's outside-sandbox command
 mode so it inherits the developer machine's normal network, auth, hook, and

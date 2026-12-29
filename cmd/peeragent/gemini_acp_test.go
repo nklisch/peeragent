@@ -31,10 +31,6 @@ func fakeAgyEnvironment(t *testing.T, script fakeagy.Script) (string, string) {
 	if err := os.WriteFile(filepath.Join(cwd, "bin", name), content, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Windows refuses Gemini jobs unless told otherwise. The override is safe
-	// for jobs that end on their own; a test that cancels a job needs its
-	// process group and is built on Unix only.
-	t.Setenv("PEERAGENT_GEMINI_ON_WINDOWS", "1")
 	return cwd, fakeagy.Use(t, cwd, script)
 }
 

@@ -1,20 +1,25 @@
-//go:build unix
-
 package main
 
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/jobs"
 	"github.com/nklisch/peeragent/internal/result"
 	"github.com/nklisch/peeragent/internal/testsupport/fakeagy"
 )
 
-func assertAgentGone(t *testing.T, pid int) { t.Helper(); assertProcessGone(t, pid) }
-
-// The two cancel cases below stop the job through its process group, which
-// Windows does not have.
+func assertAgentGone(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for jobs.ProcessExists(pid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("process %d still exists", pid)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
 
 func TestGeminiCancelReachesSessionCancel(t *testing.T) {
 	// A command the agent started holds agy's output; it ends with the job.

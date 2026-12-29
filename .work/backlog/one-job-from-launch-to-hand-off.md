@@ -47,8 +47,8 @@ fakes.
   must not clear the reminder.
 - **Work promised as unattended needs a timer.** After a memory crash neither listener nor worker is left, and the next
   launch can be five hours away.
-- **Windows:** ending a process tree, an identity that survives a reboot, and a detached worker are not built. Nothing was
-  tried there or on macOS.
+- **Windows:** an identity that survives a reboot and a detached worker are not built. Nothing was tried there or on
+  macOS.
 - **Callers:** `--wait` and `--wait-any` stay on one turn with one document; the folder of parked turns is read until the
   old ones are gone; heavy finds the wait set in `turn_end`; a blocking call exits 1 on `unfinished`.
 - **What the new loop must keep:** capacity retries without a listener, three tries of a resume that never began, scope
