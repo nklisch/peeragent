@@ -72,6 +72,21 @@ top-level `job_id` (also `metadata.job_id`) and `metadata.cwd`, and follow the
 async lifecycle below. Use a blocking call only for a genuinely short pass or
 when the host cannot reliably complete the async lifecycle.
 
+## One picture
+
+`peeragent image --out lake.png --shape wide --check "One red sailboat" "Title screen, quiet alpine lake at dawn, leave room for lettering"`
+
+Say what the picture is for, what must stay the same and what may change.
+Repeat `--check` for details the model should inspect. It can try up to three
+times. Use `--ref FILE` for each source in order and explain its role.
+**Source pictures leave this machine and go to the selected provider.**
+
+Use `--transparent` with PNG or `--largest` for Codex. Otherwise the command
+compares ready accounts. Pin `--agent gemini` for a native JPEG or
+`--agent codex` for a native PNG. A conversion keeps the original beside
+the output. Read `FILE.json` for the prompt, checks and dimensions.
+Use `--async` and then `--wait JOB` for a background request.
+
 ## Picking The Target
 
 The right peer is the agent you are not, unless the user named one.

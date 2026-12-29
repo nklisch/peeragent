@@ -40,6 +40,11 @@ func fakeCodexMain() {
 		fmt.Println(`{"type":"thread.started","thread_id":"fake-session"}`)
 	}
 	mode := os.Getenv("PEERAGENT_FAKE_MODE")
+	if mode == "image" {
+		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":` + os.Getenv("PEERAGENT_IMAGE_REPORT") + `}}`)
+		fmt.Println(`{"type":"turn.completed"}`)
+		return
+	}
 	if mode == "lock-contention" {
 		fakeCodexUnderLockContention()
 		return

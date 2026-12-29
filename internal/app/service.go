@@ -384,6 +384,7 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 
 func execSpecFromDelegation(delegation input.Delegation) jobs.ExecSpec {
 	return jobs.ExecSpec{
+		Image:           delegation.Image,
 		NoPreamble:      delegation.NoPreamble,
 		KeepTerminalEnv: delegation.KeepTerminalEnv,
 		RetryCapacity:   delegation.RetryCapacity,

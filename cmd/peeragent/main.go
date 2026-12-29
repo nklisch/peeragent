@@ -70,6 +70,9 @@ func (*usageError) Error() string { return "invalid command; see --help" }
 const usageText = `peeragent — delegate a task pass to another local coding assistant.
 
 Usage:
+  peeragent image [--agent codex|gemini] --out FILE [--async] [--ref FILE]...
+                  [--shape square|wide|tall] [--largest] [--transparent] [--check TEXT]...
+                  (TEXT | --prompt-file F)
   peeragent --agent <agent> --model <model> [flags] <task text>
   peeragent --agent <agent> --model <model> --prompt-file <path> [flags]
   peeragent --jobs [--cwd DIR] [--all] [--json | --text]
@@ -271,7 +274,7 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 	if err != nil {
 		return err
 	}
-	req, err := input.Parse(args, os.Stdin, os.Getwd)
+	req, err := parseCommand(args)
 	if err == nil && req.Turn != nil && req.Turn.Query {
 		// A listing takes no lock, even for the invoking job's notice.
 		ensureNotice = observedUnreadNotice()
@@ -720,6 +723,9 @@ func runAsyncJob(req input.Request) error {
 			// writing the log would make the folder again.
 			attachExecutionLog(jobReq, &res, execResult, logPath)
 		}
+		if job.Spec.Image != nil && res.Status == result.StatusSuccess {
+			finishImage(job, &res, execResult.Stdout)
+		}
 		outputLimit := res.Status == result.StatusOutputLimit
 		authRequired := res.Status == result.StatusAuthRequired
 		if (res.Status != result.StatusCapacity && !outputLimit && !authRequired) || (outputLimit && outputLimitRetried) || (authRequired && authRetried) || attempt >= job.Spec.RetryCapacity || res.Metadata.AgentSession == "" {
@@ -928,6 +934,7 @@ func resultFromExecution(req input.Request, execResult executil.Result, execErr 
 
 func delegationFromRequest(req input.Request) input.Delegation {
 	return input.Delegation{
+		Image:                  req.Image,
 		NoPreamble:             req.NoPreamble,
 		KeepTerminalEnv:        req.KeepTerminalEnv,
 		AllowConcurrentSession: req.AllowConcurrentSession,

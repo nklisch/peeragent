@@ -109,6 +109,7 @@ type storedJob struct {
 }
 
 type ExecSpec struct {
+	Image           *ImageSpec    `json:"image,omitempty"`
 	NoPreamble      bool          `json:"no_preamble,omitempty"`
 	KeepTerminalEnv bool          `json:"keep_terminal_env,omitempty"`
 	RetryCapacity   int           `json:"retry_capacity,omitempty"`

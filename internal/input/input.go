@@ -33,6 +33,7 @@ type JobReference struct {
 }
 
 type Request struct {
+	Image                  *jobs.ImageSpec
 	Jobs                   bool
 	All                    bool
 	Version                bool

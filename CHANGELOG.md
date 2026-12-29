@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.43.0
+
+- `peeragent image` asks Codex or Gemini to generate or edit one picture, check it, and report the prompt. The job saves a PNG or JPEG with a JSON sidecar and retains the original when converting formats.
+
 ## v0.42.20
 
 - `--cancel` works on Windows, for every agent: it ends the job's worker, its agent and whatever the agent started, and touches no other job. It used to mark the job cancelled and leave them all running. A job that an older peeragent started there is still marked cancelled, but the command now fails and says how to end its worker.

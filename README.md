@@ -202,6 +202,30 @@ updates, build fixes, research passes, and review passes in this repository.
 - Do not use peeragent for planning-only orchestration work.
 ```
 
+## Generate or edit one image
+
+```sh
+peeragent image [--agent codex|gemini] --out FILE [--async] [--ref FILE]... \
+  [--shape square|wide|tall] [--transparent] [--largest] [--check TEXT]... \
+  (TEXT | --prompt-file F)
+```
+
+Describe the use, subject and constraints. Each reference goes to the provider.
+The signed-in model uses its built-in tool and inspects up to three attempts.
+The job waits by default. With `--async`, use `peeragent --wait JOB` to collect its result.
+
+Codex (Astra) handles transparency and the largest native size. Otherwise
+the command prefers the provider with more ready accounts, with Gemini
+(Neon) first on a tie, and explains the choice on standard error.
+Framing is a request. Neither tool takes exact pixel dimensions.
+
+Choose PNG or JPEG by file extension. Converting a Gemini JPEG to PNG keeps
+`FILE.original.jpg` byte for byte. The reverse conversion keeps
+`FILE.original.png`. The worker decodes the picture and checks framing and
+requested transparency. `FILE.json` records dimensions, sources, the tool
+prompt and its provenance, attempts, refusals, observations and job ID.
+A failed visual verdict leaves the picture and sidecar for inspection and fails the job.
+
 ## Direct CLI Usage
 
 Clone and build for local development:
