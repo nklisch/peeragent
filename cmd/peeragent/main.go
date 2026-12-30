@@ -94,12 +94,15 @@ Usage:
                                   and implies --envelope: one object with scope, coverage,
                                   typed errors and rows (record_dir on physical rows).
                                   Incomplete coverage exits 3 after printing.
-  peeragent park <handle>... [--first] [--optional <handle>]...
+  peeragent park <handle>... [--first | --all] [--optional <handle>]...
                                   Inside a peer turn: register what this turn waits on, then
-                                  end the turn; it is resumed once when they end. A handle is
-                                  heavy's (heavy:JOB_ID, a job number, exit file or pid:PID)
-                                  or wait:FOLDER (a folder with wait.json and
+                                  end the turn; it is resumed once at the first required
+                                  failure (a heavy job ending other than 0 or lost, or a
+                                  wait:FOLDER with "never") or when all required handles end.
+                                  A handle is heavy's (heavy:JOB_ID, a job number, exit file
+                                  or pid:PID) or wait:FOLDER (a folder with wait.json and
                                   <revision>/result). One already ended counts at once.
+                                  --all waits for every required handle even after a failure.
                                   --first resumes at the first to end.
   peeragent park --job <job-id> <handle>...
                                   A follower adds live jobs or waits a suspended turn left

@@ -26,15 +26,23 @@ func TestRefusedHeavySetLosesOnlyRefusedMembers(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	set := jobs.WaitSet{Mode: jobs.WaitAll, Members: []jobs.WaitMember{
+	members := []jobs.WaitMember{
 		{Kind: RunnerHeavy, Handle: "1", Required: true},
 		{Kind: RunnerHeavy, Handle: "2", Required: true},
 		{Kind: RunnerHeavy, Handle: "3", Required: true},
-	}}
-	ends := strings.Join(WaitMembers(ctx, dir, set), "\n")
-	for _, want := range []string{"#1 ended: succeeded", "#2 lost: not_found", "#3 lost: wait_refused"} {
+	}
+	// Default WaitAll wakes immediately on lost handles while #1 is still open.
+	ends := strings.Join(WaitMembers(ctx, dir, jobs.WaitSet{Mode: jobs.WaitAll, Members: members}), "\n")
+	for _, want := range []string{"#1 still going: queued", "#2 lost: not_found", "#3 lost: wait_refused"} {
 		if !strings.Contains(ends, want) {
-			t.Fatalf("missing %q in %q", want, ends)
+			t.Fatalf("WaitAll missing %q in %q", want, ends)
+		}
+	}
+	// WaitEvery (--all) waits for #1 to finish too.
+	every := strings.Join(WaitMembers(ctx, dir, jobs.WaitSet{Mode: jobs.WaitEvery, Members: members}), "\n")
+	for _, want := range []string{"#1 ended: succeeded", "#2 lost: not_found", "#3 lost: wait_refused"} {
+		if !strings.Contains(every, want) {
+			t.Fatalf("WaitEvery missing %q in %q", want, every)
 		}
 	}
 }
@@ -129,12 +137,44 @@ func fakeHeavyMain() int {
 			return 2
 		}
 		state := "queued"
-		if marked("ended-"+h) || !marked("held-"+h) && *longest > time.Second && (*all || i == 0) {
-			state = "succeeded"
-		} else if *longest == time.Second {
+		verdict := "going"
+		var exitCode *int
+		var detail string
+		var tail []string
+		switch {
+		case marked("lost-" + h):
+			state, verdict, detail = "cancelled", "lost", "client gone"
+		case marked("cancelled-" + h):
+			c := 143
+			state, verdict, exitCode = "cancelled", "ended", &c
+			if raw, err := os.ReadFile(filepath.Join(dir, "cancelled-"+h)); err == nil && strings.TrimSpace(string(raw)) != "" {
+				detail = strings.TrimSpace(string(raw))
+			}
+		case marked("failed-" + h):
+			c := 1
+			state, verdict = "failed", "ended"
+			if raw, err := os.ReadFile(filepath.Join(dir, "failed-"+h)); err == nil {
+				lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+				if len(lines) > 0 && lines[0] != "" {
+					if parsed, err := strconv.Atoi(strings.TrimSpace(lines[0])); err == nil {
+						c = parsed
+						lines = lines[1:]
+					}
+				}
+				for _, line := range lines {
+					if line != "" {
+						tail = append(tail, line)
+					}
+				}
+			}
+			exitCode = &c
+		case marked("ended-"+h) || !marked("held-"+h) && *longest > time.Second && (*all || i == 0):
+			c := 0
+			state, verdict, exitCode = "succeeded", "ended", &c
+		case *longest == time.Second:
 			code = 82
 		}
-		answer := heavyAnswer{Handle: h, Job: &n, JobID: "id" + h, State: state}
+		answer := heavyAnswer{Handle: h, Job: &n, JobID: "id" + h, State: state, Verdict: verdict, Exit: exitCode, Detail: detail, Tail: tail}
 		if rawScope, err := os.ReadFile(filepath.Join(dir, "client-scope-"+h)); err == nil {
 			answer.ClientScope = strings.TrimSpace(string(rawScope))
 		}

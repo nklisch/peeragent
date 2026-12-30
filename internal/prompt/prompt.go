@@ -21,7 +21,7 @@ const MessagingPreamble = MessagingPreambleIntro + "\n" +
 // TurnPreamble is how a turn waits and hands back: by command, so its end is a
 // record its follower reads, never a line parsed from its final message.
 const TurnPreamble = "To wait on a long heavy job you started, run `peeragent park HANDLE...` (the `heavy:JOB_ID` heavy's\n" +
-	"receipt prints, a job number or an exit file) and end your turn: you are resumed once when they all end, with their results.\n" +
+	"receipt prints, a job number or an exit file) and end your turn: you are resumed once at the first failure or when they all end, with their results.\n" +
 	"Never poll a job in the foreground. When your task names a report file to hand back, run\n" +
 	"`peeragent finish --report FILE` before you end your turn."
 

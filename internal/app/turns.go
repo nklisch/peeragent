@@ -56,6 +56,7 @@ type ParkRequest struct {
 	Handles  []string
 	Optional []string
 	First    bool
+	All      bool
 }
 
 // ParkReceipt is what park registered: the whole set after it, and how many
@@ -66,6 +67,7 @@ type ParkReceipt struct {
 	Members []jobs.WaitMember `json:"members"`
 	Added   int               `json:"added"`
 	Ended   int               `json:"ended"`
+	Failed  int               `json:"failed,omitempty"`
 	Sealed  bool              `json:"sealed,omitempty"`
 }
 
@@ -73,6 +75,9 @@ type ParkReceipt struct {
 // turn that already finished with a report cannot park; a sealed set takes
 // members only until its resume is claimed.
 func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error) {
+	if req.First && req.All {
+		return ParkReceipt{}, errors.New("park takes at most one of --first and --all")
+	}
 	job, err := req.Store.Load(req.JobID)
 	if err != nil {
 		return ParkReceipt{}, fmt.Errorf("load job %s: %w", req.JobID, err)
@@ -134,7 +139,7 @@ func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error
 				}
 				set = *end.WaitSet
 				receipt.Sealed = true
-				receipt.Added = mergeMembers(&set, members, req.First)
+				receipt.Added = mergeMembers(&set, members, req.First, req.All)
 				sealed := *end
 				sealed.WaitSet = &set
 				current.TurnEnd = &sealed
@@ -158,7 +163,7 @@ func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error
 				if prior != nil {
 					set = *prior
 				}
-				receipt.Added = mergeMembers(&set, members, req.First)
+				receipt.Added = mergeMembers(&set, members, req.First, req.All)
 				if err := req.Store.WriteWaitSet(req.JobID, set); err != nil {
 					return err
 				}
@@ -167,6 +172,9 @@ func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error
 			for _, member := range set.Members {
 				if member.Ended {
 					receipt.Ended++
+					if member.Required && memberStateFailed(member) {
+						receipt.Failed++
+					}
 				}
 			}
 			return nil
@@ -177,10 +185,13 @@ func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error
 
 // mergeMembers adds members not already in the set and returns how many it
 // added; a member parked again keeps the latest required flag. --first makes
-// the whole set wake at its first member's end.
-func mergeMembers(set *jobs.WaitSet, members []jobs.WaitMember, first bool) int {
+// the whole set wake at its first member's end; --all waits for every required
+// member even if one fails.
+func mergeMembers(set *jobs.WaitSet, members []jobs.WaitMember, first, all bool) int {
 	if first {
 		set.Mode = jobs.WaitFirst
+	} else if all {
+		set.Mode = jobs.WaitEvery
 	}
 	if set.Mode == "" {
 		set.Mode = jobs.WaitAll
@@ -668,7 +679,7 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		if moved {
 			continue // resumed or canceled elsewhere, or parked on more: read it again
 		}
-		next, err := s.resumeTurnWithOutcome(ctx, store, job, session, workdir, fresh, resumePrompt(job, end, outcome.Lines, fresh), outcome)
+		next, err := s.resumeTurnWithOutcome(ctx, store, job, session, workdir, fresh, resumePrompt(job, end, outcome, fresh), outcome)
 		if errors.Is(err, jobs.ErrClaimed) || errors.Is(err, errWaitSetChanged) || errors.Is(err, errWaitResultChanged) {
 			continue // another follower resumed it, the wait set changed, or a wait's revision/result changed before claim
 		}
@@ -836,8 +847,10 @@ func describeMembers(set jobs.WaitSet) string {
 }
 
 // resumePrompt is what a resumed turn reads first: each runner's answer, then
-// its messages. A fresh continuation also gets the work it continues.
-func resumePrompt(job jobs.Job, end *jobs.TurnEnd, ends []string, fresh bool) string {
+// its messages. A fresh continuation also gets the work it continues. When an
+// early failure wakes a turn while other handles are still open, it names what
+// failed, what is still open, and the one command to park on the open handles.
+func resumePrompt(job jobs.Job, end *jobs.TurnEnd, outcome waitOutcome, fresh bool) string {
 	var b strings.Builder
 	if fresh {
 		origin := jobs.JobRef{ID: job.ID, CWD: job.CWD}
@@ -852,7 +865,18 @@ func resumePrompt(job jobs.Job, end *jobs.TurnEnd, ends []string, fresh bool) st
 			fmt.Fprintf(&b, "Its work began at commit %s on branch %s: look there and on that branch for what it already did.\n\n", job.StartRevision, job.Branch)
 		}
 	}
-	fmt.Fprintf(&b, "What you parked on (%s) reached these ends:\n\n%s\n\n", end.WaitSet.Mode, strings.Join(ends, "\n\n"))
+	if outcome.Failed && len(outcome.Open) > 0 {
+		fmt.Fprintf(&b, "Woken early because %s failed while other waited handles are still open (they are still running and were not cancelled):\n\n%s\n\n",
+			strings.Join(outcome.FailedHandles, ", "), strings.Join(outcome.Lines, "\n\n"))
+		openTokens := make([]string, 0, len(outcome.Open))
+		for _, m := range outcome.Open {
+			openTokens = append(openTokens, memberHandleToken(m))
+		}
+		fmt.Fprintf(&b, "Still open: %s\nTo park on the remaining open handle(s) again: %s\n\n",
+			strings.Join(openTokens, ", "), reparkCommand(outcome.Open, outcome.OpenOptional))
+	} else {
+		fmt.Fprintf(&b, "What you parked on (%s) reached these ends:\n\n%s\n\n", end.WaitSet.Mode, strings.Join(outcome.Lines, "\n\n"))
+	}
 	b.WriteString("Read your messages first (peeragent inbox): any that arrived while you were suspended come before this. Where two messages disagree, the later one holds. Then carry on from where you parked.\n")
 	return b.String()
 }

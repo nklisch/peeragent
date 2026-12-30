@@ -828,3 +828,404 @@ func TestManualResumeRespectsExistingClaimAndConcurrentOverride(t *testing.T) {
 		t.Fatalf("failed claim not replaced: %+v err=%v", replaced, err)
 	}
 }
+
+func writeFakeMarker(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedFirstOfThreeWakesTurnWithOpenHandlesAndAllModeWaits(t *testing.T) {
+	followInterval, claimerPollEvery = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { followInterval, claimerPollEvery = 2*time.Second, time.Second })
+
+	t.Run("default wakes once on first failure across concurrent followers", func(t *testing.T) {
+		heavyDir := fakeHeavy(t)
+		for _, h := range []string{"101", "102", "103"} {
+			writeFakeMarker(t, heavyDir, "held-"+h, "")
+		}
+		cwd := t.TempDir()
+		parked := suspendedTurnWithHandles(t, cwd, []string{"101", "102", "103"}, nil, false)
+		launcher := &finishingLauncher{}
+		service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+
+		writeFakeMarker(t, heavyDir, "failed-101", "1\nerror: test_first_failed\n")
+
+		var wg sync.WaitGroup
+		results := make([]result.Result, 3)
+		codes := make([]int, 3)
+		for i := range results {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				res, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+				if err != nil {
+					t.Errorf("follower %d: %v", i, err)
+				}
+				results[i], codes[i] = res, code
+			}(i)
+		}
+		wg.Wait()
+
+		if launcher.count() != 1 {
+			t.Fatalf("got %d resumes, want exactly 1", launcher.count())
+		}
+		prompt, err := jobs.NewStore(cwd).ReadPrompt(launcher.started[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"heavy:101",
+			"heavy job #101 ended: failed (exit 1)",
+			"error: test_first_failed",
+			"heavy job #102 still going",
+			"heavy job #103 still going",
+			"Still open: heavy:102, heavy:103",
+			"peeragent park heavy:102 heavy:103",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("missing %q in resume prompt:\n%s", want, prompt)
+			}
+		}
+		for i, code := range codes {
+			if code != WaitExitFinished || results[i].Metadata.JobID != launcher.started[0].ID {
+				t.Fatalf("follower %d got code=%d job=%s", i, code, results[i].Metadata.JobID)
+			}
+		}
+	})
+
+	t.Run("park --all waits for every required handle despite failure", func(t *testing.T) {
+		heavyDir := fakeHeavy(t)
+		for _, h := range []string{"111", "112", "113"} {
+			writeFakeMarker(t, heavyDir, "held-"+h, "")
+		}
+		cwd := t.TempDir()
+		store := jobs.NewStore(cwd)
+		setup := NewService(Options{Launcher: &fakeLauncher{}, Executable: func() (string, error) { return "fake", nil }})
+		launched, err := setup.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
+			Agent: "codex", Model: "astra", Effort: "high", CWD: cwd, TaskText: "work", Returns: "handoff",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := launched.Metadata.JobID
+		if err := RecordJobProgress(store, id, executil.Progress{Event: "thread.started", AgentSession: "sess-" + id}); err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := setup.Park(t.Context(), ParkRequest{Store: store, JobID: id, Handles: []string{"111", "112", "113"}, All: true})
+		if err != nil || receipt.Mode != jobs.WaitEvery {
+			t.Fatalf("park --all receipt=%+v err=%v", receipt, err)
+		}
+		job, _ := store.Load(id)
+		if err := FinishJob(store, job, result.Result{Status: result.StatusSuccess, Summary: "parked", Metadata: result.Metadata{AgentSession: job.Session()}}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = jobs.CloseContinuation(id) })
+
+		writeFakeMarker(t, heavyDir, "failed-111", "1\nerror: one_failed\n")
+		launcher := &finishingLauncher{}
+		service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+
+		done := make(chan int, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			_, code, err := service.Follow(ctx, WaitRequest{JobID: id, CWD: cwd})
+			if err != nil {
+				t.Errorf("follow: %v", err)
+			}
+			done <- code
+		}()
+		// Still waiting while 112 and 113 are held.
+		select {
+		case code := <-done:
+			t.Fatalf("park --all woke early with code %d while 112 and 113 were still open", code)
+		case <-time.After(150 * time.Millisecond):
+		}
+		writeFakeMarker(t, heavyDir, "ended-112", "")
+		writeFakeMarker(t, heavyDir, "ended-113", "")
+		select {
+		case code := <-done:
+			if code != WaitExitFinished || launcher.count() != 1 {
+				t.Fatalf("code=%d count=%d", code, launcher.count())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("park --all did not wake after all handles ended")
+		}
+		prompt, _ := store.ReadPrompt(launcher.started[0].ID)
+		for _, want := range []string{"#111 ended: failed (exit 1)", "#112 ended: succeeded", "#113 ended: succeeded"} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("missing %q in prompt:\n%s", want, prompt)
+			}
+		}
+	})
+}
+
+func TestCancelledOrReplacedMemberDoesNotWakeEarly(t *testing.T) {
+	followInterval, claimerPollEvery = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { followInterval, claimerPollEvery = 2*time.Second, time.Second })
+
+	heavyDir := fakeHeavy(t)
+	for _, h := range []string{"201", "202", "203"} {
+		writeFakeMarker(t, heavyDir, "held-"+h, "")
+	}
+	cwd := t.TempDir()
+	parked := suspendedTurnWithHandles(t, cwd, []string{"201", "202", "203"}, nil, false)
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+
+	writeFakeMarker(t, heavyDir, "cancelled-201", "replaced by newer job")
+	done := make(chan int, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		_, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+		if err != nil {
+			t.Errorf("follow: %v", err)
+		}
+		done <- code
+	}()
+
+	select {
+	case code := <-done:
+		t.Fatalf("cancelled/replaced handle woke turn early (code %d)", code)
+	case <-time.After(150 * time.Millisecond):
+	}
+	writeFakeMarker(t, heavyDir, "ended-202", "")
+	writeFakeMarker(t, heavyDir, "ended-203", "")
+	select {
+	case code := <-done:
+		if code != WaitExitFinished || launcher.count() != 1 {
+			t.Fatalf("code=%d count=%d", code, launcher.count())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not wake once remaining handles ended")
+	}
+	prompt, _ := jobs.NewStore(cwd).ReadPrompt(launcher.started[0].ID)
+	for _, want := range []string{"#201 ended: cancelled (exit 143)", "replaced by newer job", "#202 ended: succeeded", "#203 ended: succeeded"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("missing %q in prompt:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "Woken early") {
+		t.Fatalf("unexpected early wake wording for cancelled handle:\n%s", prompt)
+	}
+}
+
+func TestTwoFailuresWakeOncePerFailure(t *testing.T) {
+	followInterval, claimerPollEvery = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { followInterval, claimerPollEvery = 2*time.Second, time.Second })
+
+	t.Run("two simultaneous failures wake once naming both and the open third", func(t *testing.T) {
+		heavyDir := fakeHeavy(t)
+		for _, h := range []string{"301", "302", "303"} {
+			writeFakeMarker(t, heavyDir, "held-"+h, "")
+		}
+		cwd := t.TempDir()
+		parked := suspendedTurnWithHandles(t, cwd, []string{"301", "302", "303"}, nil, false)
+		writeFakeMarker(t, heavyDir, "failed-301", "1\nfirst boom\n")
+		writeFakeMarker(t, heavyDir, "failed-302", "2\nsecond boom\n")
+
+		launcher := &finishingLauncher{}
+		service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		_, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+		if err != nil || code != WaitExitFinished || launcher.count() != 1 {
+			t.Fatalf("code=%d count=%d err=%v", code, launcher.count(), err)
+		}
+		prompt, _ := jobs.NewStore(cwd).ReadPrompt(launcher.started[0].ID)
+		for _, want := range []string{
+			"heavy:301, heavy:302",
+			"first boom",
+			"second boom",
+			"Still open: heavy:303",
+			"peeragent park heavy:303",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("missing %q in prompt:\n%s", want, prompt)
+			}
+		}
+	})
+
+	t.Run("two sequential failures across re-parked turns wake once each", func(t *testing.T) {
+		heavyDir := fakeHeavy(t)
+		for _, h := range []string{"311", "312", "313"} {
+			writeFakeMarker(t, heavyDir, "held-"+h, "")
+		}
+		cwd := t.TempDir()
+		store := jobs.NewStore(cwd)
+		parked := suspendedTurnWithHandles(t, cwd, []string{"311", "312", "313"}, nil, false)
+
+		var mu sync.Mutex
+		var started []jobs.Job
+		var service *Service
+		launcher := &callbackLauncher{launch: func(_ string, job jobs.Job) error {
+			mu.Lock()
+			started = append(started, job)
+			turnNum := len(started)
+			mu.Unlock()
+			if turnNum == 1 {
+				// Re-park on the remaining open handles 312 and 313, then fail 312.
+				if _, err := service.Park(context.Background(), ParkRequest{Store: store, JobID: job.ID, Handles: []string{"312", "313"}}); err != nil {
+					return err
+				}
+				if err := FinishJob(store, job, result.Result{Status: result.StatusSuccess, Summary: "reparked", Metadata: result.Metadata{AgentSession: job.Session()}}); err != nil {
+					return err
+				}
+				writeFakeMarker(t, heavyDir, "failed-312", "1\nsecond sequential boom\n")
+				return nil
+			}
+			if err := store.WriteReport(job.ID, jobs.TurnReport{Kind: "handoff", Text: "done after two wakes", At: time.Now()}); err != nil {
+				return err
+			}
+			return FinishJob(store, job, result.Result{Status: result.StatusSuccess, Summary: "done", Metadata: result.Metadata{AgentSession: job.Session()}})
+		}}
+		service = NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+		writeFakeMarker(t, heavyDir, "failed-311", "1\nfirst sequential boom\n")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		res, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+		if err != nil || code != WaitExitFinished || len(started) != 2 {
+			t.Fatalf("code=%d started=%d err=%v", code, len(started), err)
+		}
+		p1, _ := store.ReadPrompt(started[0].ID)
+		p2, _ := store.ReadPrompt(started[1].ID)
+		if !strings.Contains(p1, "first sequential boom") || !strings.Contains(p1, "peeragent park heavy:312 heavy:313") {
+			t.Fatalf("first resume prompt:\n%s", p1)
+		}
+		if !strings.Contains(p2, "second sequential boom") || !strings.Contains(p2, "peeragent park heavy:313") {
+			t.Fatalf("second resume prompt:\n%s", p2)
+		}
+		if res.Metadata.JobID != started[1].ID {
+			t.Fatalf("final job=%s want %s", res.Metadata.JobID, started[1].ID)
+		}
+	})
+}
+
+func TestFailureWhileFollowerRestartsWakesOnce(t *testing.T) {
+	followInterval, claimerPollEvery = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { followInterval, claimerPollEvery = 2*time.Second, time.Second })
+
+	heavyDir := fakeHeavy(t)
+	for _, h := range []string{"401", "402"} {
+		writeFakeMarker(t, heavyDir, "held-"+h, "")
+	}
+	cwd := t.TempDir()
+	// Old parked turn (mode "all") inherits the fail-fast rule on the follower's next start.
+	parked := suspendedTurnWithHandles(t, cwd, []string{"401", "402"}, nil, false)
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+
+	// Follower 1 begins waiting, then stops (simulating restart) right as 401 fails.
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	done1 := make(chan error, 1)
+	go func() {
+		_, _, err := service.Follow(ctx1, WaitRequest{JobID: parked.ID, CWD: cwd})
+		done1 <- err
+	}()
+	time.Sleep(80 * time.Millisecond)
+	cancel1()
+	<-done1
+
+	// Failure lands while no follower is running.
+	writeFakeMarker(t, heavyDir, "failed-401", "1\nrestarted boom\n")
+
+	// Follower 2 starts and wakes the turn once.
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel2()
+	res2, code2, err := service.Follow(ctx2, WaitRequest{JobID: parked.ID, CWD: cwd})
+	if err != nil || code2 != WaitExitFinished || launcher.count() != 1 {
+		t.Fatalf("follower 2: code=%d count=%d err=%v", code2, launcher.count(), err)
+	}
+	// Follower 3 starting later follows the existing resume and never wakes a second time.
+	res3, code3, err := service.Follow(ctx2, WaitRequest{JobID: parked.ID, CWD: cwd})
+	if err != nil || code3 != WaitExitFinished || res3.Metadata.JobID != res2.Metadata.JobID || launcher.count() != 1 {
+		t.Fatalf("follower 3: code=%d job=%s count=%d err=%v", code3, res3.Metadata.JobID, launcher.count(), err)
+	}
+	prompt, _ := jobs.NewStore(cwd).ReadPrompt(res2.Metadata.JobID)
+	if !strings.Contains(prompt, "restarted boom") || !strings.Contains(prompt, "peeragent park heavy:402") {
+		t.Fatalf("resume prompt:\n%s", prompt)
+	}
+}
+
+func TestWaitFolderNeverAndHeavyFailureInMixedSet(t *testing.T) {
+	followInterval, claimerPollEvery = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { followInterval, claimerPollEvery = 2*time.Second, time.Second })
+
+	t.Run("wait folder never wakes while heavy job stays open", func(t *testing.T) {
+		heavyDir := fakeHeavy(t)
+		writeFakeMarker(t, heavyDir, "held-501", "")
+		cwd := t.TempDir()
+		wDir := filepath.Join(cwd, "w-never")
+		writeWaitSpec(t, wDir, 1)
+
+		parked := suspendedTurnWithHandles(t, cwd, []string{"501", "wait:" + wDir}, nil, false)
+		launcher := &finishingLauncher{}
+		service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+
+		writeWaitResult(t, wDir, "1", "never", "main build failed")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		_, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+		if err != nil || code != WaitExitFinished || launcher.count() != 1 {
+			t.Fatalf("code=%d count=%d err=%v", code, launcher.count(), err)
+		}
+		prompt, _ := jobs.NewStore(cwd).ReadPrompt(launcher.started[0].ID)
+		for _, want := range []string{
+			"wait:" + wDir,
+			"ended: never",
+			"main build failed",
+			"Still open: heavy:501",
+			"peeragent park heavy:501",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("missing %q in prompt:\n%s", want, prompt)
+			}
+		}
+	})
+
+	t.Run("heavy failure wakes while wait folder stays open", func(t *testing.T) {
+		heavyDir := fakeHeavy(t)
+		writeFakeMarker(t, heavyDir, "held-502", "")
+		cwd := t.TempDir()
+		wDir := filepath.Join(cwd, "w-open")
+		writeWaitSpec(t, wDir, 1)
+
+		parked := suspendedTurnWithHandles(t, cwd, []string{"502", "wait:" + wDir}, nil, false)
+		launcher := &finishingLauncher{}
+		service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+
+		writeFakeMarker(t, heavyDir, "failed-502", "1\ncompile error\n")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		_, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+		if err != nil || code != WaitExitFinished || launcher.count() != 1 {
+			t.Fatalf("code=%d count=%d err=%v", code, launcher.count(), err)
+		}
+		prompt, _ := jobs.NewStore(cwd).ReadPrompt(launcher.started[0].ID)
+		for _, want := range []string{
+			"heavy:502",
+			"compile error",
+			"wait " + wDir + " still waiting",
+			"Still open: wait:" + wDir,
+			"peeragent park wait:" + wDir,
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("missing %q in prompt:\n%s", want, prompt)
+			}
+		}
+	})
+}
+
+type callbackLauncher struct {
+	launch func(string, jobs.Job) error
+}
+
+func (c *callbackLauncher) Launch(bin string, job jobs.Job) error {
+	return c.launch(bin, job)
+}

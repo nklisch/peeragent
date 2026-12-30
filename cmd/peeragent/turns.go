@@ -86,7 +86,7 @@ func runTurnCommand(ctx context.Context, req input.Request) error {
 
 func park(ctx context.Context, req input.Request) error {
 	turn := req.Turn
-	parkReq := app.ParkRequest{Handles: turn.Handles, Optional: turn.Optional, First: turn.First}
+	parkReq := app.ParkRequest{Handles: turn.Handles, Optional: turn.Optional, First: turn.First, All: turn.All}
 	if turn.JobID != "" {
 		parkReq.Store, parkReq.JobID, parkReq.Follower = jobs.NewStore(turn.CWD), turn.JobID, true
 	} else {
@@ -118,9 +118,18 @@ func park(ctx context.Context, req input.Request) error {
 		fmt.Printf("peeragent: job %s's wait set now holds %d handle(s) (%s); its follower resumes it once when they end\n", receipt.JobID, len(receipt.Members), receipt.Mode)
 		return nil
 	}
-	fmt.Printf("peeragent: this turn waits on %d handle(s) (%s). End your turn now: peeragent resumes you once when they end, with their results.\n", len(receipt.Members), receipt.Mode)
+	switch receipt.Mode {
+	case jobs.WaitFirst:
+		fmt.Printf("peeragent: this turn waits on %d handle(s) (%s). End your turn now: peeragent resumes you once the first ends, with their results.\n", len(receipt.Members), receipt.Mode)
+	case jobs.WaitEvery:
+		fmt.Printf("peeragent: this turn waits on %d handle(s) (%s). End your turn now: peeragent resumes you once they all end, with their results.\n", len(receipt.Members), receipt.Mode)
+	default:
+		fmt.Printf("peeragent: this turn waits on %d handle(s) (%s). End your turn now: peeragent resumes you at the first failure or once they all end, with their results.\n", len(receipt.Members), receipt.Mode)
+	}
 	if receipt.Ended == len(receipt.Members) {
 		fmt.Println("peeragent: every one has already ended: read their results now and carry on instead of ending your turn.")
+	} else if receipt.Mode == jobs.WaitAll && receipt.Failed > 0 {
+		fmt.Println("peeragent: a required handle has already failed: read its result now instead of parking on it.")
 	}
 	return nil
 }

@@ -120,6 +120,68 @@ func (a heavyAnswer) ended() bool {
 	}
 }
 
+// failed reports whether a heavy handle failed by itself: its command ended
+// other than 0, or the job was lost. A job somebody cancelled or replaced
+// (`state == "cancelled"` with `verdict != "lost"`) does not count as a failure:
+// it counts as ended and lets the remaining handles go on.
+func (a heavyAnswer) failed() bool {
+	if a.Verdict == "lost" {
+		return true
+	}
+	if !a.ended() || a.Verdict == "stalled" {
+		return false
+	}
+	if a.State == "cancelled" {
+		return false
+	}
+	if a.Exit != nil && *a.Exit != 0 {
+		return true
+	}
+	return a.State != "" && a.State != "succeeded"
+}
+
+func memberStateFailed(m jobs.WaitMember) bool {
+	if m.Kind == RunnerWait {
+		return m.State == "never"
+	}
+	switch m.State {
+	case "failed", "errored", "timed_out", "not_found", "wait_refused":
+		return true
+	default:
+		return false
+	}
+}
+
+func memberHandleToken(m jobs.WaitMember) string {
+	switch m.Kind {
+	case RunnerWait:
+		return RunnerWait + ":" + m.Handle
+	case RunnerHeavy:
+		return RunnerHeavy + ":" + strings.TrimPrefix(m.Handle, RunnerHeavy+":")
+	default:
+		return m.Handle
+	}
+}
+
+func shellQuoteToken(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`!&|;()<>*?[]{}") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func reparkCommand(openRequired, openOptional []jobs.WaitMember) string {
+	parts := make([]string, 0, 2+len(openRequired)+2*len(openOptional))
+	parts = append(parts, "peeragent", "park")
+	for _, m := range openRequired {
+		parts = append(parts, shellQuoteToken(memberHandleToken(m)))
+	}
+	for _, m := range openOptional {
+		parts = append(parts, "--optional", shellQuoteToken(memberHandleToken(m)))
+	}
+	return strings.Join(parts, " ")
+}
+
 func (a heavyAnswer) summary(optional bool) string {
 	label := "heavy job #" + a.Handle
 	if optional {
@@ -179,11 +241,15 @@ func checkHandlesForScope(ctx context.Context, dir string, handles []RunnerHandl
 		return members, nil
 	}
 	code, out, errText := runCommand(ctx, dir, "heavy", args...)
-	if code == 2 || code == 125 || code == 127 {
-		return nil, fmt.Errorf("heavy refused a handle: %s", firstLine(errText+out))
-	}
 	var parsed heavyWaitResult
-	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+	parsedOK := json.Unmarshal([]byte(out), &parsed) == nil
+	if parsedOK && parsed.Contract.Kind == "Refused" {
+		return nil, fmt.Errorf("heavy refused a handle: %s", firstLine(cmp.Or(parsed.Contract.Cause.Facts.Message, errText+out)))
+	}
+	if !parsedOK || len(parsed.Handles) == 0 {
+		if code == 2 || code == 125 || code == 127 {
+			return nil, fmt.Errorf("heavy refused a handle: %s", firstLine(errText+out))
+		}
 		return nil, fmt.Errorf("heavy wait gave no JSON answer (exit %d): %s", code, firstLine(errText+out))
 	}
 	selfUnit := executil.ScopeUnitName(selfScope)
@@ -309,6 +375,7 @@ func waitPollEvery() time.Duration {
 
 func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitSet) waitOutcome {
 	first := set.Mode == jobs.WaitFirst
+	failFast := !first && set.Mode != jobs.WaitEvery
 	var waited, optional []jobs.WaitMember
 	for _, member := range set.Members {
 		if first || member.Required {
@@ -330,36 +397,87 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 	}
 	var heavyResults map[string]heavyAnswer
 	var files waitFilesSeen
-	if first && len(heavyWaited) > 0 && len(waitWaited) > 0 {
+	if len(heavyWaited) > 0 && len(waitWaited) > 0 {
 		raceCtx, raceCancel := context.WithCancel(ctx)
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			got := w.waitForEnds(raceCtx, heavyWaited, true)
-			for _, a := range got {
-				if a.ended() {
-					heavyResults = got
-					raceCancel()
-					return
+			got := w.waitForEnds(raceCtx, heavyWaited, first, failFast)
+			heavyResults = got
+			if first {
+				for _, a := range got {
+					if a.ended() {
+						raceCancel()
+						return
+					}
+				}
+			} else if failFast {
+				for _, a := range got {
+					if a.failed() {
+						raceCancel()
+						return
+					}
 				}
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			files = waitForWaitFiles(raceCtx, waitWaited, true)
-			if len(files.hits) > 0 { // Heavy can still win where no wait counts any more.
+			got := waitForWaitFiles(raceCtx, waitWaited, first, failFast)
+			files = got
+			if first && len(got.hits) > 0 { // Heavy can still win where no wait counts any more.
 				raceCancel()
+				return
+			}
+			if failFast {
+				if got.broken {
+					raceCancel()
+					return
+				}
+				for _, hit := range got.hits {
+					if hit.res.failed() {
+						raceCancel()
+						return
+					}
+				}
 			}
 		}()
 		wg.Wait()
 		raceCancel()
+		if ctx.Err() == nil {
+			// When one side ended early, capture a quick snapshot of the other
+			// side so every still-open or already-ended handle is reported cleanly.
+			needHeavySnap := len(heavyResults) < len(heavyWaited)
+			if !needHeavySnap {
+				for _, m := range heavyWaited {
+					if _, ok := heavyResults[m.Handle]; !ok {
+						needHeavySnap = true
+						break
+					}
+				}
+			}
+			if needHeavySnap {
+				if snap := w.slice(ctx, heavyWaited, false, time.Second); len(snap) > 0 {
+					if heavyResults == nil {
+						heavyResults = make(map[string]heavyAnswer, len(snap))
+					}
+					for handle, ans := range snap {
+						if prev, ok := heavyResults[handle]; !ok || !prev.ended() {
+							heavyResults[handle] = ans
+						}
+					}
+				}
+			}
+			if files.hits == nil && files.gone == nil {
+				files = snapshotWaitFiles(waitWaited)
+			}
+		}
 	} else {
 		if len(heavyWaited) > 0 {
-			heavyResults = w.waitForEnds(ctx, heavyWaited, first)
+			heavyResults = w.waitForEnds(ctx, heavyWaited, first, failFast)
 		}
 		if ctx.Err() == nil && len(waitWaited) > 0 {
-			files = waitForWaitFiles(ctx, waitWaited, first)
+			files = waitForWaitFiles(ctx, waitWaited, first, failFast)
 		}
 	}
 	if ctx.Err() != nil {
@@ -370,9 +488,14 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		if m.Kind == RunnerWait {
 			if hit, ok := files.hits[m.Handle]; ok {
 				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, hit.res, true, false))
+				if hit.res.failed() {
+					outcome.Failed = true
+					outcome.FailedHandles = append(outcome.FailedHandles, memberHandleToken(m))
+				}
 			} else if err, gone := files.gone[m.Handle]; gone {
 				outcome.Lines = append(outcome.Lines, goneSummary(m.Handle, err))
-			} else if first || files.broken {
+			} else {
+				outcome.Open = append(outcome.Open, m)
 				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, parsedWaitResult{}, false, false))
 			}
 			continue
@@ -381,7 +504,17 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 			outcome.Lines = append(outcome.Lines, a.summary(false))
 			if a.ended() {
 				outcome.NonWaitEnded = true
+				if a.failed() {
+					outcome.Failed = true
+					outcome.FailedHandles = append(outcome.FailedHandles, memberHandleToken(m))
+				}
 			}
+			if !a.ended() || a.Verdict == "stalled" {
+				outcome.Open = append(outcome.Open, m)
+			}
+		} else {
+			outcome.Open = append(outcome.Open, m)
+			outcome.Lines = append(outcome.Lines, fmt.Sprintf("heavy job #%s still going", m.Handle))
 		}
 	}
 	outcome.GaveUp = files.broken && !(first && (outcome.NonWaitEnded || len(files.hits) > 0))
@@ -413,16 +546,42 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 						outcome.Results = make(map[string]waitPollHit)
 					}
 					outcome.Results[m.Handle] = waitPollHit{rev: rev, res: res}
+				} else {
+					outcome.OpenOptional = append(outcome.OpenOptional, m)
 				}
 				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, res, ended, true))
 				continue
 			}
 			if a, ok := heavyOpt[m.Handle]; ok {
 				outcome.Lines = append(outcome.Lines, a.summary(true))
+				if !a.ended() {
+					outcome.OpenOptional = append(outcome.OpenOptional, m)
+				}
+			} else {
+				outcome.OpenOptional = append(outcome.OpenOptional, m)
 			}
 		}
 	}
 	return outcome
+}
+
+// snapshotWaitFiles polls each wait folder once without blocking.
+func snapshotWaitFiles(pending []jobs.WaitMember) waitFilesSeen {
+	seen := waitFilesSeen{hits: make(map[string]waitPollHit, len(pending)), gone: make(map[string]error)}
+	for _, m := range pending {
+		rev, res, ended, err := pollWaitMember(m.Handle)
+		if err != nil {
+			seen.gone[m.Handle] = err
+			if !errors.Is(err, errWaitWithdrawn) {
+				seen.broken = true
+			}
+			continue
+		}
+		if ended {
+			seen.hits[m.Handle] = waitPollHit{rev: rev, res: res}
+		}
+	}
+	return seen
 }
 
 // waitFilesSeen is what the wait folders of a set came to: settled results, and
@@ -434,15 +593,17 @@ type waitFilesSeen struct {
 	broken bool
 }
 
-// waitForWaitFiles waits until every member that counts (all) or any member
-// (first) has a non-withdrawn result for its wait.json's current revision
-// simultaneously. A withdrawn wait stops counting and the rest go on; with none
-// left it returns. A folder that cannot be read may hide an answer, so with all
-// it ends the wait, and with first once nothing else is left.
-func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first bool) waitFilesSeen {
+// waitForWaitFiles waits until every member that counts (all), any failed
+// member (failFast, state "never"), or any member (first) has a non-withdrawn
+// result for its wait.json's current revision simultaneously. A withdrawn wait
+// stops counting and the rest go on; with none left it returns. A folder that
+// cannot be read may hide an answer, so with all it ends the wait, and with
+// first once nothing else is left.
+func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first, failFast bool) waitFilesSeen {
 	for {
 		seen := waitFilesSeen{hits: make(map[string]waitPollHit, len(pending)), gone: make(map[string]error)}
 		unreadable := false
+		anyFailed := false
 		for _, m := range pending {
 			rev, res, ended, err := pollWaitMember(m.Handle)
 			if err != nil {
@@ -452,6 +613,9 @@ func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first bool
 			}
 			if ended {
 				seen.hits[m.Handle] = waitPollHit{rev: rev, res: res}
+				if res.failed() {
+					anyFailed = true
+				}
 				if first {
 					return seen
 				}
@@ -459,6 +623,9 @@ func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first bool
 		}
 		if unreadable && !first || len(seen.gone) == len(pending) {
 			seen.broken = unreadable
+			return seen
+		}
+		if failFast && anyFailed {
 			return seen
 		}
 		if !first && len(seen.hits)+len(seen.gone) == len(pending) {
@@ -472,28 +639,32 @@ func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first bool
 	}
 }
 
-func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember, first bool) map[string]heavyAnswer {
+func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember, first, failFast bool) map[string]heavyAnswer {
 	results := make(map[string]heavyAnswer)
 	for len(pending) > 0 {
 		answers := w.slice(ctx, pending, first, 30*time.Second)
 		var remaining []jobs.WaitMember
+		anyFailed := false
 
 		for _, m := range pending {
 			a, ok := answers[m.Handle]
 			if ok {
 				results[m.Handle] = a
 			}
+			if a.failed() {
+				anyFailed = true
+			}
 			if !a.ended() {
 				remaining = append(remaining, m)
 			}
 		}
-		if len(remaining) == 0 || first && len(remaining) < len(pending) {
+		if len(remaining) == 0 || first && len(remaining) < len(pending) || failFast && anyFailed {
 			break
 		}
 		pending = remaining
 		select {
 		case <-ctx.Done():
-			return nil
+			return results
 		case <-time.After(time.Second):
 		}
 	}

@@ -44,11 +44,15 @@ type waitFileResult struct {
 // latter ended the wait while others were still open: the turn is woken to hear
 // it, since nothing else would.
 type waitOutcome struct {
-	Lines        []string
-	Results      map[string]waitPollHit
-	Gone         map[string]error
-	GaveUp       bool
-	NonWaitEnded bool
+	Lines         []string
+	Results       map[string]waitPollHit
+	Gone          map[string]error
+	GaveUp        bool
+	NonWaitEnded  bool
+	Failed        bool
+	FailedHandles []string
+	Open          []jobs.WaitMember
+	OpenOptional  []jobs.WaitMember
 }
 
 func resolveWaitFolder(dir, raw string) (string, error) {
@@ -161,6 +165,10 @@ type parsedWaitResult struct {
 
 func (r parsedWaitResult) settled() bool {
 	return waitStateSettled(r.State)
+}
+
+func (r parsedWaitResult) failed() bool {
+	return r.State == "never"
 }
 
 func readWaitResult(folder, revision string) (parsedWaitResult, bool, error) {
@@ -277,7 +285,7 @@ func claimWithWaitResults(set *jobs.WaitSet, outcome waitOutcome, claim func() e
 				}
 				continue
 			}
-			if outcome.GaveUp {
+			if outcome.GaveUp || (outcome.Failed && set.Mode != jobs.WaitEvery) {
 				continue
 			}
 			if set.Mode == jobs.WaitFirst {

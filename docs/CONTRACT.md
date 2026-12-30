@@ -189,7 +189,7 @@ running; `turn_end.reason` says which, and a report it did hand back is kept),
 acts on the kind alone; no report text is parsed.
 
 ```text
-peeragent park <handle>... [--first] [--optional <handle>]...
+peeragent park <handle>... [--first | --all] [--optional <handle>]...
 peeragent park --job <job-id> <handle>...
 peeragent finish --report <file>
 peeragent wait <job-id> [--cwd DIR] [--fresh-in DIR] [--json | --text]
@@ -212,8 +212,18 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   files: `wait.json` (which must exist with a valid `revision` as the turn
   parks) and `<revision>/result`; a settled result (`true`, `never`, `limit`)
   for the current revision counts as ended, while `withdrawn` resumes nobody.
-  Members are required unless named with `--optional`; `--first` makes the whole
-  set wake at its first member's end. Parking again adds to the set. The turn
+  Members are required unless named with `--optional`. By default, a set of
+  required handles wakes at the first failure — a heavy job whose command ended
+  other than `0` or that was lost, or a `wait:FOLDER` member with `"never"` —
+  and otherwise when every required member has ended. A heavy job somebody
+  cancelled or replaced (`state: "cancelled"`, not lost) is not a failure: it
+  counts as ended and the rest of the set goes on. When an early failure wakes
+  the turn while other handles are still open, those jobs keep running without
+  being cancelled, and the resume prompt names what failed with its lines, what
+  is still open by handle, and the one `peeragent park ...` command that parks
+  on the open handles again. `--all` waits until every required member has
+  ended even after a failure; `--first` makes the whole set wake at its first
+  member's end. Parking again adds to the set. The turn
   then ends; its worker seals the set into `turn_end` with the result.
 - The sealed end lists in `turn_end.unwatched` the live heavy jobs the turn
   submitted that its set leaves out, in any state that has not ended.
@@ -244,7 +254,9 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   service, `wait` acts as the follower directly. When a turn ends suspended, the
   follower waits on its heavy members with `heavy wait` and on its `wait:FOLDER`
   members until their `wait.json` current revision has a non-withdrawn result
-  (`--all` over the required members, or at the first end with `--first`). If
+  (waking at the first required failure or when all required members end by
+  default, when every required member ends with `--all`, or at the first end
+  with `--first`). If
   heavy refuses the set, the follower checks each handle separately. Only a
   handle refused with `not_found` or `wait_refused` counts as lost. A scheduler
   outage leaves the wait active. Before `resumeTurn` claims the one resume

@@ -26,10 +26,18 @@ const (
 	TurnFailed     = "failed"
 )
 
-// Wait set modes: resume when every required member has ended, or at the first
-// member to end.
+// Wait set modes:
+//   - WaitAll ("all", default): wake on the first required failure (a heavy job
+//     whose command ended other than 0 or was lost, or a wait:FOLDER member with
+//     "never"), otherwise when every required member has ended. Turns parked
+//     under earlier releases already hold "all" and inherit this rule on their
+//     follower's next start.
+//   - WaitEvery ("every", set by `park --all`): wait until every required member
+//     has ended even if one fails.
+//   - WaitFirst ("first", set by `park --first`): wake at the first member to end.
 const (
 	WaitAll   = "all"
+	WaitEvery = "every"
 	WaitFirst = "first"
 )
 

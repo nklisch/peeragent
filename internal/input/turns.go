@@ -41,13 +41,14 @@ type TurnRequest struct {
 	Handles  []string
 	Optional []string
 	First    bool
+	All      bool
 	// finish: the report file.
 	Report string
 	// wait: continue a turn whose folder was removed in this folder instead.
 	FreshIn string
 }
 
-const turnUsage = "job JOB | list (--session S | --checkout DIR | --parked | [--repo DIR] [--checkout DIR]... [--record-root DIR]... [--session S] [--snapshot | --live] [--active] [--since DUR] [--envelope]) | park HANDLE... [--first] [--optional HANDLE]... [--job JOB] | finish --report FILE | wait (JOB [--fresh-in DIR] | --parked)"
+const turnUsage = "job JOB | list (--session S | --checkout DIR | --parked | [--repo DIR] [--checkout DIR]... [--record-root DIR]... [--session S] [--snapshot | --live] [--active] [--since DUR] [--envelope]) | park HANDLE... [--first | --all] [--optional HANDLE]... [--job JOB] | finish --report FILE | wait (JOB [--fresh-in DIR] | --parked)"
 
 func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 	turn := &TurnRequest{Command: args[0]}
@@ -124,6 +125,8 @@ func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 			}
 		case arg == "--first":
 			turn.First = true
+		case arg == "--all" && turn.Command == "park":
+			turn.All = true
 		case arg == "--parked":
 			turn.Parked = true
 		case arg == "--help" || arg == "-h":
@@ -171,6 +174,9 @@ func parseTurn(args []string, getwd func() (string, error)) (Request, error) {
 			return req, err
 		}
 	case "park":
+		if turn.First && turn.All {
+			return req, errors.New("park takes at most one of --first and --all")
+		}
 		turn.Handles = positionals
 		if len(turn.Handles)+len(turn.Optional) == 0 {
 			return req, errors.New("park names what this turn waits on: heavy:JOB_ID, a job number, an exit file, pid:PID or wait:FOLDER")

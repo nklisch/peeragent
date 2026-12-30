@@ -8,9 +8,19 @@ import (
 func TestTurnCommandsParseTheirOneShape(t *testing.T) {
 	getwd := func() (string, error) { return "/work", nil }
 	park, err := Parse([]string{"park", "197233", "--optional", "/s/x.exit", "heavy:124bcd616fc04d5ab21a11891f75cc55", "--first", "--text"}, nil, getwd)
-	if err != nil || park.Turn == nil || park.Turn.Command != "park" || !park.Turn.First || park.JSON ||
+	if err != nil || park.Turn == nil || park.Turn.Command != "park" || !park.Turn.First || park.Turn.All || park.JSON ||
 		strings.Join(park.Turn.Handles, ",") != "197233,heavy:124bcd616fc04d5ab21a11891f75cc55" || strings.Join(park.Turn.Optional, ",") != "/s/x.exit" {
 		t.Fatalf("park %#v %v", park.Turn, err)
+	}
+	parkAll, err := Parse([]string{"park", "--all", "197233", "197234"}, nil, getwd)
+	if err != nil || parkAll.Turn == nil || !parkAll.Turn.All || parkAll.Turn.First || strings.Join(parkAll.Turn.Handles, ",") != "197233,197234" {
+		t.Fatalf("park --all %#v %v", parkAll.Turn, err)
+	}
+	if _, err := Parse([]string{"park", "--first", "--all", "197233"}, nil, getwd); err == nil {
+		t.Fatal("park accepted both --first and --all")
+	}
+	if _, err := Parse([]string{"list", "--all"}, nil, getwd); err == nil {
+		t.Fatal("list accepted --all")
 	}
 	list, err := Parse([]string{"list", "--session", "abc"}, nil, getwd)
 	if err != nil || list.Turn.Session != "abc" || !list.JSON {

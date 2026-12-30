@@ -914,8 +914,10 @@ bin/peeragent wait <job-id>
 A peer that waits on a long heavy job runs `peeragent park <handle>...`
 (`heavy:JOB_ID` as heavy's receipt prints it, a job number or an exit file) and
 ends its turn;
-`wait` resumes its session once when those jobs end, with their results, and
-follows the new job, until a turn hands back. A turn that names its report with
+`wait` resumes its session once at the first required failure (or when all
+required handles end; `--all` waits through failures, `--first` wakes on the
+first end), with their results and the command to re-park on any still-open
+handles, and follows the new job, until a turn hands back. A turn that names its report with
 `peeragent finish --report <file>` hands it back in `turn_end.report`, of the
 kind the launch declared with `--returns`. `wait` exits `0` finished, `1`
 unfinished (no declared report, or its heavy jobs still run), failed, canceled or limited, and `4` when a resume could not start (a removed
