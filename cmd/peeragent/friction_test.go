@@ -39,7 +39,7 @@ func TestLostWorkerControlsTerminateAndResume(t *testing.T) {
 	}
 	t.Setenv("PEERAGENT_FAKE_MODE", "ordinary")
 	stdout, stderr, err := controlOutput(t, cwd, "--resume", job.AgentSession, "continue")
-	if strings.Contains(stdout+stderr, "already has running job") {
+	if strings.Contains(stdout+stderr, "nothing was started") {
 		t.Fatalf("resume refused: %s %s %v", stdout, stderr, err)
 	}
 	resumed := decodeResult(t, []byte(stdout))

@@ -539,7 +539,7 @@ logs are written after each attempt, keeping full output separate.
 Resumed launches hold a short per-session filesystem lock across the live-job
 check and worker launch/PID persistence. The check scans the requested worktree
 and directories known to the per-user index, ignoring terminal jobs and exited
-recorded processes. It refuses with usage exit 2 and wait/cancel instructions to
+recorded processes. It refuses with usage exit 2, saying where the other job runs, to
 prevent interleaved session work; `--allow-concurrent-session` bypasses the check
 and lock. Blocking and async CLI calls share this boundary.
 

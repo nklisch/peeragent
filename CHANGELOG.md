@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.43.3
+
+- A launch that starts nothing answers `"status": "refused"` in place of `failed`, with a nonzero exit, and its text spells out no job id: the busy session's job is named by its folder, start and the end of its id. Its whole id used to stand there, and was taken for the job just launched.
+- `--resume JOB --if-idle` also refuses a session whose last turn is parked. A plain resume by hand takes that turn over, so a launcher that passed on a new task took it from the work it belonged to.
+
 ## v0.43.2
 
 - Each async worker holds a kernel lock on `worker.lock` for its entire lifetime, proving liveness across PID namespaces so a living worker is never sealed as `worker_interrupted`. PID checks also treat PID namespace mismatches, nested PID namespaces, and unreadable probes as unknown rather than proof of death.

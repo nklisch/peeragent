@@ -22,8 +22,12 @@ const (
 	StatusSuccess      Status = "success"
 	StatusFailed       Status = "failed"
 	StatusBlocked      Status = "blocked"
-	StatusCancelled    Status = "cancelled"
-	StatusRunning      Status = "running"
+	// StatusRefused is a launch that started nothing. It has no job, and its
+	// summary spells out no other job's id: a caller that reads the id out of
+	// the output would take that one for its own.
+	StatusRefused   Status = "refused"
+	StatusCancelled Status = "cancelled"
+	StatusRunning   Status = "running"
 	// StatusUnreadable is a listed job whose record could not be read, with
 	// no indexed state to show instead; JobStatus.ReadError says why.
 	StatusUnreadable Status = "unreadable"

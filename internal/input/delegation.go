@@ -18,6 +18,8 @@ type Delegation struct {
 	NoPreamble             bool
 	KeepTerminalEnv        bool
 	AllowConcurrentSession bool
+	// IfIdle refuses a resume of a session with a running or a parked turn.
+	IfIdle bool
 	RetryCapacity          int
 	CapacityBackoff        time.Duration
 	TaskText               string

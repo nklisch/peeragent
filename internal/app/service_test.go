@@ -105,7 +105,7 @@ func TestDelegateRejectsCancelledContextBeforeExecution(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context canceled", err)
 	}
-	if got.Status != result.StatusFailed || executor.called {
+	if got.Status != result.StatusRefused || executor.called {
 		t.Fatalf("result = %#v, executor called = %v", got, executor.called)
 	}
 }

@@ -183,6 +183,8 @@ Flags:
                                   Delivers unread session messages after the prompt.
   --no-preamble                   Send task text without the standard execution/messaging preamble.
   --keep-terminal-env             Retain inherited terminal-control variables (default strips them).
+  --if-idle                       With --resume: refuse a session whose last turn still runs
+                                  or is parked, so that a new task never takes a turn over.
   --allow-concurrent-session       Allow another job to write the same agent session.
   --sandbox                       Use the default target mode (Gemini still
                                   auto-approves tools but sandboxes terminals).
@@ -295,8 +297,8 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 	}
 	if err != nil {
 		if writeErr := writeResult(input.Request{JSON: true}, result.Result{
-			Status:       result.StatusFailed,
-			Summary:      err.Error(),
+			Status:       result.StatusRefused,
+			Summary:      jobs.ShortenIDs(err.Error()),
 			ChangedFiles: []string{},
 			Verification: []result.Verification{},
 			Metadata: result.Metadata{
@@ -370,7 +372,7 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 	}
 	if req.Worktree {
 		if err := writeResult(req, result.Result{
-			Status:       result.StatusFailed,
+			Status:       result.StatusRefused,
 			Summary:      "worktree mode is recognized but not implemented yet",
 			ChangedFiles: []string{},
 			Verification: []result.Verification{},
@@ -474,8 +476,8 @@ func launchAsync(ctx context.Context, req input.Request, unreadJobID string) err
 		fmt.Fprintln(os.Stderr, "Hint: --text selects the output format; put prompts after -- or in --prompt-file.")
 	}
 	if err != nil {
-		if res.Metadata.ExitCode == 2 {
-			return &usageError{}
+		if res.Metadata.ExitCode == 2 || res.Status == result.StatusRefused {
+			return &usageError{} // Said above, in full.
 		}
 		return err
 	}
@@ -950,6 +952,7 @@ func delegationFromRequest(req input.Request) input.Delegation {
 		NoPreamble:             req.NoPreamble,
 		KeepTerminalEnv:        req.KeepTerminalEnv,
 		AllowConcurrentSession: req.AllowConcurrentSession,
+		IfIdle:                 req.IfIdle,
 		RetryCapacity:          req.RetryCapacity,
 		CapacityBackoff:        req.CapacityBackoff,
 		TaskText:               req.TaskText,

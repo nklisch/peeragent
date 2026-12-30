@@ -1100,8 +1100,8 @@ records without a process start time can still be marked cancelled, but their
 unverified PID is not signalled. A process can exit between identity verification
 and signalling; kernel process handles are not retained across CLI invocations.
 
-Resuming a session with a live running job exits `2` before launch, naming that
-job and its `--wait` and `--cancel` commands. This prevents two agents from
+Resuming a session with a live running job is refused before launch with exit
+`2`, saying where that job runs. This prevents two agents from
 interleaving edits and session history. Terminal jobs and jobs whose recorded
 process is gone do not block resumption. Use `--allow-concurrent-session` to
 permit intentional overlap or bypass a stale launch lock. The check covers the

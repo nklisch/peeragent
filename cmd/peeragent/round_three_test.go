@@ -172,7 +172,7 @@ func TestResumeGuardCLIExitAndOverride(t *testing.T) {
 			t.Fatalf("guard exit: %v %s", err, output)
 		}
 		res := decodeResult(t, output)
-		if res.Metadata.ExitCode != 2 || !strings.Contains(res.Summary, id) || !strings.Contains(res.Summary, "--cancel") {
+		if res.Status != result.StatusRefused || res.Metadata.ExitCode != 2 || strings.Contains(string(output), id) || !strings.Contains(res.Summary, id[len(id)-8:]) {
 			t.Fatalf("guard explanation: %#v", res)
 		}
 	}

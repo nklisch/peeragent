@@ -122,8 +122,8 @@ func claimSuspendedTurn(delegation *input.Delegation, previous []jobs.Job) (*job
 				return nil // Explicit concurrent override leaves the existing claim alone.
 			}
 			conflict = true
-			return fmt.Errorf("session %s suspended turn %s already has resume job %s in %q; follow it with `peeragent wait %s` or override with --allow-concurrent-session",
-				delegation.Resume, latest.ID, existing.Job, existing.CWD, existing.Job)
+			return fmt.Errorf("nothing was started: another job in %q already goes on with that session's parked turn; %s", existing.CWD,
+				otherwise(jobs.Job{ID: existing.Job, CWD: existing.CWD}, writeBeside))
 		}
 		if delegation.JobID == "" {
 			id, err := jobs.NewJobID()
@@ -194,6 +194,27 @@ func checkUnreadResume(d *input.Delegation, previous []jobs.Job) error {
 	return nil
 }
 
+// otherwise says how to find the job that has the session, without its id, and
+// what to do in its place.
+func otherwise(job jobs.Job, also string) string {
+	return fmt.Sprintf("its id ends in %s, `peeragent list --checkout %q` shows it. For a new conversation name --agent and --model in place of --resume; %s", job.ID[len(job.ID)-8:], job.CWD, also)
+}
+
+const writeBeside = "--allow-concurrent-session writes beside it all the same"
+
+// parkedTurn is the session's last turn where that waits for jobs to end, or nil.
+func parkedTurn(previous []jobs.Job) (*jobs.Job, error) {
+	latest, ok := latestSessionJob(previous)
+	if !ok || latest.IndexedOnly {
+		return nil, nil
+	}
+	end, err := jobs.NewStore(latest.CWD).DeriveTurnEnd(latest)
+	if err != nil || end == nil || end.Kind != jobs.TurnSuspended {
+		return nil, err
+	}
+	return &latest, nil
+}
+
 // protectSession prevents lost/interleaved work from two agents writing the
 // same session and gives a manual resume of a suspended turn its claim before
 // the new job folder exists. --allow-concurrent-session bypasses the session
@@ -218,7 +239,17 @@ func protectSession(delegation input.Delegation, launch func(input.Delegation, [
 			}
 			if found {
 				conflict = true
-				return fmt.Errorf("session %s already has running job %s in %q; wait with --wait %s --cwd %q or cancel with --cancel %s --cwd %q; override with --allow-concurrent-session", delegation.Resume, job.ID, job.CWD, job.ID, job.CWD, job.ID, job.CWD)
+				return fmt.Errorf("nothing was started: that session is busy with another job, in %q since %s; %s", job.CWD, job.CreatedAt.UTC().Format("15:04 UTC"), otherwise(job, writeBeside))
+			}
+		}
+		if delegation.IfIdle {
+			parked, err := parkedTurn(matches)
+			if err != nil {
+				return err
+			}
+			if parked != nil {
+				conflict = true
+				return fmt.Errorf("nothing was started: that session is parked in %q and goes on by itself once its jobs end; %s", parked.CWD, otherwise(*parked, "without --if-idle this launch takes the parked turn over"))
 			}
 		}
 		if delegation.UnreadJobID != "" {
@@ -252,9 +283,9 @@ func protectSession(delegation input.Delegation, launch func(input.Delegation, [
 	}
 	if err != nil && res.Status == "" {
 		if !delegation.AllowConcurrentSession {
-			err = fmt.Errorf("protect resumed session (override with --allow-concurrent-session): %w", err)
+			err = fmt.Errorf("protect resumed session: %w", err)
 		}
-		res = failedDelegationResult(delegation, err)
+		res = refusedLaunch(delegation, err)
 		if conflict {
 			res.Metadata.ExitCode = 2
 		}

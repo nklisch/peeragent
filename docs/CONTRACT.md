@@ -132,10 +132,17 @@ Options:
   configured shims. Malformed config or non-absolute entries fail before launch
   with exit `2`.
 - `--allow-concurrent-session`: Permit concurrent jobs in one agent session.
-  Without it, a resume with a live running job is usage exit `2`, with the job
-  id, wait/cancel commands and override in the error. Terminal jobs and exited
+  Without it, a resume with a live running job is `refused` with usage exit `2`;
+  the summary names that job by its folder, start and the end of its id. Terminal jobs and exited
   recorded processes do not block. The short check/start lock covers concurrent
   resumed launches; the override also bypasses an interrupted launcher's lock.
+- `--if-idle`, with `--resume`: also refuse a session whose last turn is parked.
+  A plain resume by hand takes a parked turn over; a launcher that hands a new
+  task to an earlier session passes this, so that it never takes over a turn of
+  other work, and starts a new conversation when refused.
+- A launch that starts nothing answers `"status": "refused"` with a nonzero
+  exit, has no `job_id`, and spells out no other job's id in its text, so that
+  nobody takes that one for the job he launched.
 - `--resume <job-id|agent-session>` accepts a peeragent job ID or an agent session ID
   known to peeragent. A job ID selects that job's recorded session, agent, model,
   account and directory. Conflicting `--agent` or `--model` values are refused.
@@ -284,7 +291,7 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   fails before its job folder exists, the claim is cleared and the turn stays
   parked; once the folder exists, the claim keeps naming it. A manual resume
   replaces a failed claim and refuses when another claim already names a
-  different job (naming that job to follow; `--allow-concurrent-session`
+  different job (`--allow-concurrent-session`
   launches without modifying that claim). Older suspended turns whose session
   went on without a claim still resolve through `continued_by` until no
   pre-claim parked turn remains.

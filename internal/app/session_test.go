@@ -53,7 +53,8 @@ func TestResumeGuardRunningTerminalGoneAndOverride(t *testing.T) {
 				return result.Result{Status: result.StatusRunning}, nil
 			})
 			if mode == "running" {
-				if err == nil || launched || res.Metadata.ExitCode != 2 || !strings.Contains(res.Summary, job.ID) || !strings.Contains(res.Summary, "--wait") || !strings.Contains(res.Summary, "--cancel") || !strings.Contains(res.Summary, "--allow-concurrent-session") {
+				if err == nil || launched || res.Status != result.StatusRefused || res.Metadata.ExitCode != 2 || strings.Contains(res.Summary, job.ID) ||
+					!strings.Contains(res.Summary, job.ID[len(job.ID)-8:]) || !strings.Contains(res.Summary, "--checkout") || !strings.Contains(res.Summary, "--allow-concurrent-session") {
 					t.Fatalf("guard: %#v %v launched=%t", res, err, launched)
 				}
 			} else if err != nil || !launched {

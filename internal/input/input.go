@@ -25,7 +25,7 @@ const LaunchNeedsAgentAndModel = "a new job names both --agent and --model; ther
 // not found and that does not name both its agent and model.
 const ResumeSessionNotFound = "no earlier job was found for session "
 
-const ValidOptions = "--agent --key --returns --async --sandbox --full-access --worktree --effort --model --profile --account --resume --allow-concurrent-session --keep-terminal-env --no-preamble --cwd --prompt-file --json --text --status --result --wait --wait-any --cancel --retry-capacity --capacity-backoff --jobs --all --version --help -h"
+const ValidOptions = "--agent --key --returns --async --sandbox --full-access --worktree --effort --model --profile --account --resume --if-idle --allow-concurrent-session --keep-terminal-env --no-preamble --cwd --prompt-file --json --text --status --result --wait --wait-any --cancel --retry-capacity --capacity-backoff --jobs --all --version --help -h"
 
 type JobReference struct {
 	JobID string
@@ -46,6 +46,7 @@ type Request struct {
 	NoPreamble             bool
 	KeepTerminalEnv        bool
 	AllowConcurrentSession bool
+	IfIdle                 bool
 	StatusJobs             []JobReference
 	WaitAnyJobs            []JobReference
 	RetryCapacity          int
@@ -199,6 +200,9 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 	if !controlRequest && parsed.resume == "" && (!parsed.agentGiven || strings.TrimSpace(parsed.model) == "") {
 		return Request{}, errors.New(LaunchNeedsAgentAndModel)
 	}
+	if parsed.ifIdle && parsed.resume == "" {
+		return Request{}, errors.New("--if-idle goes with --resume: a new conversation has no other turn")
+	}
 	delegation := Delegation{
 		NoPreamble:      parsed.noPreamble,
 		KeepTerminalEnv: parsed.keepTerminalEnv,
@@ -237,6 +241,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		NoPreamble:             delegation.NoPreamble,
 		KeepTerminalEnv:        delegation.KeepTerminalEnv,
 		AllowConcurrentSession: parsed.allowConcurrentSession,
+		IfIdle:                 parsed.ifIdle,
 		StatusJobs:             parsed.statusJobs,
 		WaitAnyJobs:            parsed.waitAnyJobs,
 		RetryCapacity:          parsed.retryCapacity,
@@ -374,6 +379,7 @@ type parsedArgs struct {
 	noPreamble              bool
 	keepTerminalEnv         bool
 	allowConcurrentSession  bool
+	ifIdle                  bool
 	statusIDs, waitAnyIDs   []string
 	statusJobs, waitAnyJobs []JobReference
 	retryCapacity           int
@@ -498,6 +504,8 @@ func parseArgs(args []string) (parsedArgs, error) {
 			parsed.keepTerminalEnv = true
 		case "--allow-concurrent-session":
 			parsed.allowConcurrentSession = true
+		case "--if-idle":
+			parsed.ifIdle = true
 		case "--async":
 			parsed.async = true
 		case "--job-run":

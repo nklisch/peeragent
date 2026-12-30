@@ -786,12 +786,12 @@ func TestManualResumeRespectsExistingClaimAndConcurrentOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Refused without override, naming the follower's job.
+	// Refused without override, saying which job has the turn but not its whole id.
 	res, err := service.Launch(t.Context(), normalizedDelegation(t, input.Delegation{
 		Agent: "codex", Model: "astra", CWD: cwd, TaskText: "carry on", Resume: parked.Session(),
 	}))
-	if err == nil || res.Metadata.ExitCode != 2 || !strings.Contains(err.Error(), followerJob) || launcher.count() != 0 {
-		t.Fatalf("expected refusal naming %s, got res=%+v err=%v launches=%d", followerJob, res, err, launcher.count())
+	if err == nil || res.Metadata.ExitCode != 2 || strings.Contains(err.Error(), followerJob) || !strings.Contains(err.Error(), "f0110000") || launcher.count() != 0 {
+		t.Fatalf("expected refusal naming the end of %s, got res=%+v err=%v launches=%d", followerJob, res, err, launcher.count())
 	}
 
 	// With --allow-concurrent-session, launches and leaves follower's claim intact.

@@ -68,7 +68,10 @@ ZAI provider and retry.
   counts all additional attempts.
 - A resume refuses with exit `2` while another job for that agent/session has a
   live recorded process; use `--allow-concurrent-session` only for intentional
-  overlap.
+  overlap. With `--if-idle` it refuses a parked session too: use it whenever the
+  new task isn't the one the parked turn waits for.
+- `"status": "refused"` means that nothing was started. The job its text
+  mentions is the one in the way, not yours.
 - For streaming targets (Codex and Gemini/`agy`), session IDs are recorded and
   indexed as soon as the stream initializes, including while running and after
   cancellation. For Codex, a terminal event or explicitly final message starts a

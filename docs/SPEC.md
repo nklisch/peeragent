@@ -263,8 +263,9 @@ either lookup; older unindexed jobs remain accessible with `--cwd`.
 
 Session resume is intended for continuity inside a single multi-pass workflow
 such as peer review. A resume refuses with exit `2` if a running job for the
-same agent/session has a live recorded process; the error names the job and
-wait/cancel commands. `--allow-concurrent-session` permits intentional overlap. Resume should not
+same agent/session has a live recorded process; the refusal says where that job
+runs, never its whole id. `--if-idle` refuses a parked session too.
+`--allow-concurrent-session` permits intentional overlap. Resume should not
 be used when the user wants an independent second opinion, because resumed sessions carry forward the prior critique and
 can anchor later passes.
 

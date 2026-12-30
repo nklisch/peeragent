@@ -134,14 +134,14 @@ func retryResumeStart(ctx context.Context, start func() (started bool, err error
 // making raw target output part of the application result contract.
 func (s *Service) DelegateWithExecution(ctx context.Context, delegation input.Delegation) (result.Result, executil.Result, error) {
 	if s == nil || s.executor == nil {
-		return failedDelegationResult(delegation, errors.New("delegation service has no executor")), executil.Result{ExitCode: 1}, errors.New("delegation service has no executor")
+		return refusedLaunch(delegation, errors.New("delegation service has no executor")), executil.Result{ExitCode: 1}, errors.New("delegation service has no executor")
 	}
 	if ctx == nil {
 		err := errors.New("delegation context is nil")
-		return failedDelegationResult(delegation, err), executil.Result{ExitCode: 1}, err
+		return refusedLaunch(delegation, err), executil.Result{ExitCode: 1}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return failedDelegationResult(delegation, err), executil.Result{ExitCode: 1}, err
+		return refusedLaunch(delegation, err), executil.Result{ExitCode: 1}, err
 	}
 
 	var execResult executil.Result
@@ -202,14 +202,14 @@ func (s *Service) LaunchBlocking(ctx context.Context, delegation input.Delegatio
 func (s *Service) launchJob(ctx context.Context, delegation input.Delegation, start func(string, jobs.Job) error, withFollower bool) (result.Result, error) {
 	if s == nil || start == nil {
 		err := errors.New("delegation service has no job launcher")
-		return failedDelegationResult(delegation, err), err
+		return refusedLaunch(delegation, err), err
 	}
 	if ctx == nil {
 		err := errors.New("delegation context is nil")
-		return failedDelegationResult(delegation, err), err
+		return refusedLaunch(delegation, err), err
 	}
 	if err := ctx.Err(); err != nil {
-		return failedDelegationResult(delegation, err), err
+		return refusedLaunch(delegation, err), err
 	}
 	launch := func() (result.Result, error) {
 		return protectSession(delegation, func(delegation input.Delegation, previous []jobs.Job) (result.Result, error) {
@@ -240,12 +240,12 @@ func (s *Service) launchJob(ctx context.Context, delegation input.Delegation, st
 		return res, launchErr
 	}
 	if err != nil {
-		return failedDelegationResult(delegation, err), err
+		return refusedLaunch(delegation, err), err
 	}
 	if reused {
 		prior, err := s.JobStatus(ctx, JobRequest{CWD: keyed.CWD, JobID: keyed.ID})
 		if err != nil {
-			return failedDelegationResult(delegation, err), err
+			return refusedLaunch(delegation, err), err
 		}
 		prior.KeyReused = true
 		prior.Metadata.WaitCommand = waitCommand(keyed.ID)
@@ -264,7 +264,7 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 				// A resumed conversation needs the replacement worktree, not a
 				// silently recreated empty directory where the old source lived.
 				err := fmt.Errorf("previous job directory %q was removed; use --cwd <existing replacement worktree> to resume without recreating an empty directory", delegation.CWD)
-				return failedDelegationResult(delegation, err), err
+				return refusedLaunch(delegation, err), err
 			}
 		}
 	}
@@ -273,7 +273,7 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 		err = checkAccount(delegation.Agent, delegation.Account)
 	}
 	if err != nil {
-		res := failedDelegationResult(delegation, err)
+		res := refusedLaunch(delegation, err)
 		res.Metadata.ExitCode = 2
 		return res, err
 	}
@@ -285,7 +285,7 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	job, err := store.CreateWithID(delegation.JobID, delegation.CWD, execSpecFromDelegation(delegation), delegation.TaskText)
 	if err != nil {
 		wrapped := fmt.Errorf("create async job: %w", err)
-		return failedDelegationResult(delegation, wrapped), wrapped
+		return refusedLaunch(delegation, wrapped), wrapped
 	}
 	job.ResumeWarning = warning
 	// The session and its account are one pair from the start: a resume
@@ -428,10 +428,11 @@ func runningJobResult(delegation input.Delegation, job jobs.Job) result.Result {
 	}
 }
 
-func failedDelegationResult(delegation input.Delegation, err error) result.Result {
+// refusedLaunch answers a launch that started nothing.
+func refusedLaunch(delegation input.Delegation, err error) result.Result {
 	return result.Result{
-		Status:       result.StatusFailed,
-		Summary:      err.Error(),
+		Status:       result.StatusRefused,
+		Summary:      jobs.ShortenIDs(err.Error()),
 		ChangedFiles: []string{},
 		Verification: []result.Verification{},
 		Metadata: result.Metadata{
@@ -448,7 +449,8 @@ func failedDelegationResult(delegation input.Delegation, err error) result.Resul
 }
 
 func failedJobResult(delegation input.Delegation, job jobs.Job, err error) result.Result {
-	res := failedDelegationResult(delegation, err)
+	res := refusedLaunch(delegation, err)
+	res.Status, res.Summary = result.StatusFailed, err.Error() // It has its job.
 	res.Metadata.ResumeWarning = job.ResumeWarning
 	res.Metadata.JobID = job.ID
 	if errors.Is(err, executil.ErrScopeUnavailable) {
