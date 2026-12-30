@@ -242,8 +242,12 @@ this command as `metadata.wait_command`):
 
 `wait` follows the job through every suspended turn: a peer that ran `peeragent
 park HANDLE...` (heavy handles or `wait:FOLDER` wait directories, mixed freely)
-and ended its turn is resumed once, when those members end, with their results,
-and `wait` prints the result of the turn that finally hands back, with
+and ended its turn is resumed once at the first required failure (a heavy job
+ending other than `0` or lost, or a `wait:FOLDER` with `never`) or when all
+required members end (pass `--all` to wait through failures, or `--first` for
+the first end), with their results and, on an early failure, the one command to
+park on any still-open handles again (leaving them running). `wait` prints the
+result of the turn that finally hands back, with
 `turn_end` (`finished` with the report it declared through `--returns`, or
 `unfinished`, `canceled`, `limited`, `failed`). A job launched asynchronously
 with `--returns` is followed by a per-job systemd user service
