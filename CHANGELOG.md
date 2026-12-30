@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.43.4
+
+- A parked turn whose wait is withdrawn goes on waiting for the others, and wakes once when none is left. The follower used to take a withdrawn wait for an error and leave, so whatever else the turn waited on woke nobody.
+- A wait folder that cannot be read wakes the turn once with the reason. A parked turn that cannot be resumed at all is told to its launcher. Both used to end the follower with a line in its own log.
+
 ## v0.43.3
 
 - A launch that starts nothing answers `"status": "refused"` in place of `failed`, with a nonzero exit, and its text spells out no job id: the busy session's job is named by its folder, start and the end of its id. Its whole id used to stand there, and was taken for the job just launched.

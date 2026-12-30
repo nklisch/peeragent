@@ -483,6 +483,9 @@ func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, i
 	for {
 		res, code, err := s.follow(ctx, &req)
 		if !errors.Is(err, jobs.ErrLockBusy) || ctx.Err() != nil {
+			if err != nil && ctx.Err() == nil {
+				s.tellGivenUp(ctx, req, err)
+			}
 			return res, code, err
 		}
 		if req.JobID != reached {
@@ -497,6 +500,36 @@ func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, i
 		case <-time.After(pause):
 		}
 		pause = min(2*pause, time.Minute)
+	}
+}
+
+// tellGivenUp tells the launcher, once a turn, that a parked turn is followed no
+// longer and why: its session cannot be resumed, so nobody else would hear it.
+func (s *Service) tellGivenUp(ctx context.Context, req WaitRequest, cause error) {
+	store := jobs.NewStore(req.CWD)
+	job, err := store.Load(req.JobID)
+	if err != nil {
+		return
+	}
+	end, err := store.DeriveTurnEnd(job)
+	if err != nil || end == nil || end.Kind != jobs.TurnSuspended {
+		return
+	}
+	if cont, err := store.FindContinuation(job, sessionRefs); err != nil || cont.Claim != nil || cont.ContinuedBy != nil {
+		return
+	}
+	if s.activeFollowerService(ctx, job, req.ServiceUnit) != "" {
+		return // This caller only listened.
+	}
+	note, err := os.OpenFile(filepath.Join(filepath.Dir(job.LogPath), "given-up-told"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	_ = note.Close()
+	text := fmt.Sprintf("peeragent says this, not the agent: its turn is parked and nothing follows it any more, so it will not wake by itself: %v. "+
+		"Resume it with peeragent --resume %s, or end it with peeragent --cancel %s.", cause, job.ID, job.ID)
+	if _, err := s.Say(ctx, JobRequest{CWD: job.CWD, JobID: job.ID}, text); err != nil && req.Say != nil {
+		req.Say(fmt.Sprintf("peeragent wait: the launcher of job %s could not be told that it is followed no longer: %v", job.ID, err))
 	}
 }
 
@@ -634,9 +667,6 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		}
 		if moved {
 			continue // resumed or canceled elsewhere, or parked on more: read it again
-		}
-		if outcome.Err != nil {
-			return res, WaitExitRefused, fmt.Errorf("job %s stays parked: %w; restore the wait and run peeragent wait %s, or cancel the job", id, outcome.Err, id)
 		}
 		next, err := s.resumeTurnWithOutcome(ctx, store, job, session, workdir, fresh, resumePrompt(job, end, outcome.Lines, fresh), outcome)
 		if errors.Is(err, jobs.ErrClaimed) || errors.Is(err, errWaitSetChanged) || errors.Is(err, errWaitResultChanged) {

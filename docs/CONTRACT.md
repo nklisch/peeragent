@@ -254,8 +254,12 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   Publishers replace whole files atomically and withdraw a settled result before
   changing the revision. On Unix they take an exclusive flock on the old result
   before replacing it. The follower holds a shared lock through claim publication.
-  An incomplete result is pending. A missing required wait folder or withdrawn
-  wait.json stops the follower with exit 4 and leaves the turn parked.
+  An incomplete result is pending. A wait whose `wait.json` says `"state":
+  "withdrawn"` stops counting, before or after the turn parked, and the rest go
+  on; with none left the turn is resumed once and told so. A required wait folder
+  that cannot be read also resumes the turn once, which hears which one it is and
+  what was still open. Where the session cannot be resumed at all, the follower
+  ends with exit 4 and tells the launcher, once a turn.
   When the set settles, the follower
   resumes the session once with a prompt holding each member's lines, each
   optional member's state, a line to read its inbox first, and a line that where

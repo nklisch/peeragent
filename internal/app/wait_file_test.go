@@ -592,8 +592,8 @@ func TestWaitClaimUsesCurrentResults(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
 				_, code, err := service.Follow(ctx, WaitRequest{CWD: cwd, JobID: parked.ID})
-				if code != WaitExitRefused || !errors.Is(err, os.ErrNotExist) || launcher.count() != 0 {
-					t.Fatalf("missing wait: exit %d, %v, %d starts", code, err, launcher.count())
+				if code != WaitExitFinished || err != nil || launcher.count() != 1 {
+					t.Fatalf("a turn whose wait is gone was not woken once: exit %d, %v, %d starts", code, err, launcher.count())
 				}
 			}
 		})

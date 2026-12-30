@@ -23,6 +23,9 @@ const RunnerWait = "wait"
 // between reading it and claiming the turn's resume under the turn's lock.
 var errWaitResultChanged = errors.New("wait revision or result changed before resume")
 
+// errWaitWithdrawn says a wait's writer closed it: nobody will answer it.
+var errWaitWithdrawn = errors.New("wait withdrawn")
+
 type waitFileSpec struct {
 	Revision json.RawMessage `json:"revision"`
 	State    string          `json:"state,omitempty"`
@@ -36,11 +39,15 @@ type waitFileResult struct {
 // waitOutcome carries what a wait set produced when its members settled: the
 // text lines for the resume prompt, the revision and result observed for each settled
 // wait folder (rechecked under the turn's lock), and whether any required
-// non-wait member ended.
+// non-wait member ended. Gone holds the wait folders that no longer count:
+// withdrawn ones, and those that cannot be read. GaveUp says that one of the
+// latter ended the wait while others were still open: the turn is woken to hear
+// it, since nothing else would.
 type waitOutcome struct {
 	Lines        []string
 	Results      map[string]waitPollHit
-	Err          error
+	Gone         map[string]error
+	GaveUp       bool
 	NonWaitEnded bool
 }
 
@@ -125,13 +132,26 @@ func readWaitRevision(folder string) (string, error) {
 		return "", fmt.Errorf("decode %s: %w", path, err)
 	}
 	if spec.State == "withdrawn" {
-		return "", fmt.Errorf("%s: wait canceled", path)
+		return "", fmt.Errorf("%s: %w%s", path, errWaitWithdrawn, withdrawnBecause(folder, spec))
 	}
 	rev, err := parseWaitRevision(spec.Revision)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
 	return rev, nil
+}
+
+// withdrawnBecause is the reason a writer left in a withdrawn wait's result.
+func withdrawnBecause(folder string, spec waitFileSpec) string {
+	rev, err := parseWaitRevision(spec.Revision)
+	if err != nil {
+		return ""
+	}
+	res, found, err := readWaitResult(folder, rev)
+	if err != nil || !found || res.State != "withdrawn" || len(res.Lines) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(res.Lines, "; ")
 }
 
 type parsedWaitResult struct {
@@ -230,6 +250,13 @@ func waitResultSummary(folder string, res parsedWaitResult, ended, optional bool
 	return line
 }
 
+func goneSummary(folder string, err error) string {
+	if errors.Is(err, errWaitWithdrawn) {
+		return fmt.Sprintf("wait %s no longer counts (%v)", folder, err)
+	}
+	return fmt.Sprintf("wait %s can't be followed (%v)", folder, err)
+}
+
 // claimWithWaitResults runs under the job lock. Keep each settled result
 // pinned through publication of the claim. Publishers withdraw the old
 // result before advancing the revision. Waiting for a writer here could
@@ -244,6 +271,15 @@ func claimWithWaitResults(set *jobs.WaitSet, outcome waitOutcome, claim func() e
 		}
 		hit, ok := outcome.Results[m.Handle]
 		if !ok {
+			if _, gone := outcome.Gone[m.Handle]; gone {
+				if _, _, _, err := pollWaitMember(m.Handle); err == nil {
+					return errWaitResultChanged // It was written anew.
+				}
+				continue
+			}
+			if outcome.GaveUp {
+				continue
+			}
 			if set.Mode == jobs.WaitFirst {
 				if !outcome.NonWaitEnded && len(outcome.Results) == 0 {
 					return errWaitResultChanged

@@ -329,8 +329,7 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}
 	}
 	var heavyResults map[string]heavyAnswer
-	var waitResults map[string]waitPollHit
-	var waitErr error
+	var files waitFilesSeen
 	if first && len(heavyWaited) > 0 && len(waitWaited) > 0 {
 		raceCtx, raceCancel := context.WithCancel(ctx)
 		var wg sync.WaitGroup
@@ -348,9 +347,8 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}()
 		go func() {
 			defer wg.Done()
-			got, _ := waitForWaitFiles(raceCtx, waitWaited, true) // Heavy can still win if every folder disappeared.
-			if len(got) > 0 {
-				waitResults = got
+			files = waitForWaitFiles(raceCtx, waitWaited, true)
+			if len(files.hits) > 0 { // Heavy can still win where no wait counts any more.
 				raceCancel()
 			}
 		}()
@@ -361,18 +359,20 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 			heavyResults = w.waitForEnds(ctx, heavyWaited, first)
 		}
 		if ctx.Err() == nil && len(waitWaited) > 0 {
-			waitResults, waitErr = waitForWaitFiles(ctx, waitWaited, first)
+			files = waitForWaitFiles(ctx, waitWaited, first)
 		}
 	}
 	if ctx.Err() != nil {
 		return waitOutcome{}
 	}
-	outcome := waitOutcome{Results: waitResults, Err: waitErr}
+	outcome := waitOutcome{Results: files.hits, Gone: files.gone}
 	for _, m := range waited {
 		if m.Kind == RunnerWait {
-			if hit, ok := waitResults[m.Handle]; ok {
+			if hit, ok := files.hits[m.Handle]; ok {
 				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, hit.res, true, false))
-			} else if first {
+			} else if err, gone := files.gone[m.Handle]; gone {
+				outcome.Lines = append(outcome.Lines, goneSummary(m.Handle, err))
+			} else if first || files.broken {
 				outcome.Lines = append(outcome.Lines, waitResultSummary(m.Handle, parsedWaitResult{}, false, false))
 			}
 			continue
@@ -383,6 +383,12 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 				outcome.NonWaitEnded = true
 			}
 		}
+	}
+	outcome.GaveUp = files.broken && !(first && (outcome.NonWaitEnded || len(files.hits) > 0))
+	if outcome.GaveUp {
+		outcome.Lines = append(outcome.Lines, "You are woken for the wait that can't be followed. What still waits above is followed no longer: park on it again if you need it.")
+	} else if len(waited) > 0 && len(files.gone) == len(waited) {
+		outcome.Lines = append(outcome.Lines, "Every wait you parked on was withdrawn, so nothing is left to wait for.")
 	}
 	if len(optional) > 0 {
 		var optHeavy []jobs.WaitMember
@@ -397,7 +403,11 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}
 		for _, m := range optional {
 			if m.Kind == RunnerWait {
-				rev, res, ended, _ := pollWaitMember(m.Handle)
+				rev, res, ended, err := pollWaitMember(m.Handle)
+				if err != nil {
+					outcome.Lines = append(outcome.Lines, goneSummary(m.Handle, err))
+					continue
+				}
 				if ended {
 					if outcome.Results == nil {
 						outcome.Results = make(map[string]waitPollHit)
@@ -415,38 +425,48 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 	return outcome
 }
 
-// waitForWaitFiles waits until every member (all) or any member (first) has a
-// non-withdrawn result for its wait.json's current revision simultaneously.
-func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first bool) (map[string]waitPollHit, error) {
-	hits := make(map[string]waitPollHit, len(pending))
+// waitFilesSeen is what the wait folders of a set came to: settled results, and
+// the folders that no longer count with the reason. broken says one of those is
+// unreadable, not withdrawn, and holds the set up.
+type waitFilesSeen struct {
+	hits   map[string]waitPollHit
+	gone   map[string]error
+	broken bool
+}
+
+// waitForWaitFiles waits until every member that counts (all) or any member
+// (first) has a non-withdrawn result for its wait.json's current revision
+// simultaneously. A withdrawn wait stops counting and the rest go on; with none
+// left it returns. A folder that cannot be read may hide an answer, so with all
+// it ends the wait, and with first once nothing else is left.
+func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first bool) waitFilesSeen {
 	for {
-		clear(hits)
-		var unavailable []error
+		seen := waitFilesSeen{hits: make(map[string]waitPollHit, len(pending)), gone: make(map[string]error)}
+		unreadable := false
 		for _, m := range pending {
 			rev, res, ended, err := pollWaitMember(m.Handle)
 			if err != nil {
-				if !first {
-					return nil, err
-				}
-				unavailable = append(unavailable, err)
+				seen.gone[m.Handle] = err
+				unreadable = unreadable || !errors.Is(err, errWaitWithdrawn)
 				continue
 			}
 			if ended {
-				hits[m.Handle] = waitPollHit{rev: rev, res: res}
+				seen.hits[m.Handle] = waitPollHit{rev: rev, res: res}
 				if first {
-					return hits, nil
+					return seen
 				}
 			}
 		}
-		if len(unavailable) != 0 && len(unavailable) == len(pending) {
-			return nil, errors.Join(unavailable...)
+		if unreadable && !first || len(seen.gone) == len(pending) {
+			seen.broken = unreadable
+			return seen
 		}
-		if !first && len(hits) == len(pending) {
-			return hits, nil
+		if !first && len(seen.hits)+len(seen.gone) == len(pending) {
+			return seen
 		}
 		select {
 		case <-ctx.Done():
-			return nil, nil
+			return waitFilesSeen{}
 		case <-time.After(waitPollEvery()):
 		}
 	}
