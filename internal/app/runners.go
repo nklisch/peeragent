@@ -289,11 +289,17 @@ func firstLine(text string) string {
 	return text
 }
 
+var (
+	heavySliceDuration   = 30 * time.Second
+	upgradeCheckInterval = 10 * time.Second
+)
+
 type heavyWaiter struct {
-	dir    string
-	run    func(context.Context, string, string, ...string) (int, string, string)
-	say    func(string)
-	warned bool
+	dir           string
+	run           func(context.Context, string, string, ...string) (int, string, string)
+	say           func(string)
+	shouldUpgrade func() bool
+	warned        bool
 }
 
 // A fresh wait re-reads heavy's records after a scheduler restart. Bound the
@@ -396,6 +402,7 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}
 	}
 	var heavyResults map[string]heavyAnswer
+	var heavyUpgrade bool
 	var files waitFilesSeen
 	if len(heavyWaited) > 0 && len(waitWaited) > 0 {
 		raceCtx, raceCancel := context.WithCancel(ctx)
@@ -403,8 +410,12 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			got := w.waitForEnds(raceCtx, heavyWaited, first, failFast)
-			heavyResults = got
+			got, upg := w.waitForEnds(raceCtx, heavyWaited, first, failFast)
+			heavyResults, heavyUpgrade = got, upg
+			if upg {
+				raceCancel()
+				return
+			}
 			if first {
 				for _, a := range got {
 					if a.ended() {
@@ -423,8 +434,12 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}()
 		go func() {
 			defer wg.Done()
-			got := waitForWaitFiles(raceCtx, waitWaited, first, failFast)
+			got := waitForWaitFiles(raceCtx, waitWaited, first, failFast, w.shouldUpgrade)
 			files = got
+			if got.upgrade {
+				raceCancel()
+				return
+			}
 			if first && len(got.hits) > 0 { // Heavy can still win where no wait counts any more.
 				raceCancel()
 				return
@@ -444,6 +459,12 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}()
 		wg.Wait()
 		raceCancel()
+		if ctx.Err() != nil {
+			return waitOutcome{}
+		}
+		if heavyUpgrade || files.upgrade {
+			return waitOutcome{Upgrade: true}
+		}
 		if ctx.Err() == nil {
 			// When one side ended early, capture a quick snapshot of the other
 			// side so every still-open or already-ended handle is reported cleanly.
@@ -474,10 +495,16 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}
 	} else {
 		if len(heavyWaited) > 0 {
-			heavyResults = w.waitForEnds(ctx, heavyWaited, first, failFast)
+			heavyResults, heavyUpgrade = w.waitForEnds(ctx, heavyWaited, first, failFast)
+			if heavyUpgrade {
+				return waitOutcome{Upgrade: true}
+			}
 		}
 		if ctx.Err() == nil && len(waitWaited) > 0 {
-			files = waitForWaitFiles(ctx, waitWaited, first, failFast)
+			files = waitForWaitFiles(ctx, waitWaited, first, failFast, w.shouldUpgrade)
+			if files.upgrade {
+				return waitOutcome{Upgrade: true}
+			}
 		}
 	}
 	if ctx.Err() != nil {
@@ -588,9 +615,10 @@ func snapshotWaitFiles(pending []jobs.WaitMember) waitFilesSeen {
 // the folders that no longer count with the reason. broken says one of those is
 // unreadable, not withdrawn, and holds the set up.
 type waitFilesSeen struct {
-	hits   map[string]waitPollHit
-	gone   map[string]error
-	broken bool
+	hits    map[string]waitPollHit
+	gone    map[string]error
+	broken  bool
+	upgrade bool
 }
 
 // waitForWaitFiles waits until every member that counts (all), any failed
@@ -599,8 +627,15 @@ type waitFilesSeen struct {
 // stops counting and the rest go on; with none left it returns. A folder that
 // cannot be read may hide an answer, so with all it ends the wait, and with
 // first once nothing else is left.
-func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first, failFast bool) waitFilesSeen {
+func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first, failFast bool, shouldUpgrade func() bool) waitFilesSeen {
+	lastUpgrade := time.Now()
 	for {
+		if shouldUpgrade != nil && time.Since(lastUpgrade) >= upgradeCheckInterval {
+			lastUpgrade = time.Now()
+			if shouldUpgrade() {
+				return waitFilesSeen{upgrade: true}
+			}
+		}
 		seen := waitFilesSeen{hits: make(map[string]waitPollHit, len(pending)), gone: make(map[string]error)}
 		unreadable := false
 		anyFailed := false
@@ -617,18 +652,30 @@ func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first, fai
 					anyFailed = true
 				}
 				if first {
+					if shouldUpgrade != nil && shouldUpgrade() {
+						return waitFilesSeen{upgrade: true}
+					}
 					return seen
 				}
 			}
 		}
 		if unreadable && !first || len(seen.gone) == len(pending) {
+			if shouldUpgrade != nil && shouldUpgrade() {
+				return waitFilesSeen{upgrade: true}
+			}
 			seen.broken = unreadable
 			return seen
 		}
 		if failFast && anyFailed {
+			if shouldUpgrade != nil && shouldUpgrade() {
+				return waitFilesSeen{upgrade: true}
+			}
 			return seen
 		}
 		if !first && len(seen.hits)+len(seen.gone) == len(pending) {
+			if shouldUpgrade != nil && shouldUpgrade() {
+				return waitFilesSeen{upgrade: true}
+			}
 			return seen
 		}
 		select {
@@ -639,10 +686,13 @@ func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first, fai
 	}
 }
 
-func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember, first, failFast bool) map[string]heavyAnswer {
+func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember, first, failFast bool) (map[string]heavyAnswer, bool) {
 	results := make(map[string]heavyAnswer)
 	for len(pending) > 0 {
-		answers := w.slice(ctx, pending, first, 30*time.Second)
+		answers := w.slice(ctx, pending, first, heavySliceDuration)
+		if w.shouldUpgrade != nil && w.shouldUpgrade() {
+			return results, true
+		}
 		var remaining []jobs.WaitMember
 		anyFailed := false
 
@@ -664,9 +714,12 @@ func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember
 		pending = remaining
 		select {
 		case <-ctx.Done():
-			return results
+			return results, false
 		case <-time.After(time.Second):
 		}
+		if w.shouldUpgrade != nil && w.shouldUpgrade() {
+			return results, true
+		}
 	}
-	return results
+	return results, false
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -233,5 +234,220 @@ esac
 			t.Fatalf("follower service %s stayed %s after report", unit, state)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// End-to-end two-release hand-over proof: a job launched through current/
+// starts its follower unit on current/peeragent (pointing to release v1),
+// parks across a release deploy that atomically flips current/ to release v2,
+// re-execs itself in place into v2 without restarting the unit or losing/doubling
+// the wake, and resumes the parked turn once when one of its heavy jobs fails.
+func TestFollowerServiceHandsOverAcrossReleaseDeploy(t *testing.T) {
+	if _, err := exec.LookPath("systemd-run"); err != nil {
+		t.Skip("systemd-run unavailable")
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		t.Skip("systemctl unavailable")
+	}
+	if out, err := exec.Command("systemctl", "--user", "is-system-running").CombinedOutput(); err != nil {
+		state := strings.TrimSpace(string(out))
+		if state != "running" && state != "degraded" {
+			t.Skipf("systemd user manager unavailable (%s: %v)", state, err)
+		}
+	}
+
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	t.Setenv("PEERAGENT_STATE_DIR", stateDir)
+	t.Setenv("HEAVYD_DASHBOARD", "http://127.0.0.1:1")
+	t.Setenv("PEERAGENT_TEST_HELPER_MAIN", "1")
+	t.Setenv("PEERAGENT_SCOPE", "best-effort")
+
+	// Install two distinct release binaries beside a current/ symlink.
+	selfBytes, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Dir := filepath.Join(root, "releases", "v1")
+	v2Dir := filepath.Join(root, "releases", "v2")
+	for _, dir := range []string{v1Dir, v2Dir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v1Bin := filepath.Join(v1Dir, "peeragent")
+	v2Bin := filepath.Join(v2Dir, "peeragent")
+	if err := os.WriteFile(v1Bin, selfBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v2Bin, selfBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	currentLink := filepath.Join(root, "current")
+	if err := os.Symlink(filepath.Join("releases", "v1"), currentLink); err != nil {
+		t.Fatal(err)
+	}
+	currentBin := filepath.Join(currentLink, "peeragent")
+
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fail101 := filepath.Join(root, "fail-101")
+	reportFile := filepath.Join(root, "handoff.md")
+	promptLog := filepath.Join(root, "resumed-prompt.txt")
+	turnCounter := filepath.Join(root, "turns.log")
+
+	// Fake heavy script: 101 fails once fail101 exists; 102 stays running.
+	heavyScript := `#!/bin/sh
+[ "$1" = wait ] || exit 2
+if [ -f "` + fail101 + `" ]; then
+  echo '{"handles":[{"handle":"101","job":101,"job_id":"id101","state":"failed","verdict":"ended","exit":1,"tail":["boom in 101"]},{"handle":"102","job":102,"job_id":"id102","state":"running","verdict":"going"}]}'
+  exit 0
+fi
+echo '{"handles":[{"handle":"101","job":101,"job_id":"id101","state":"running","verdict":"going"},{"handle":"102","job":102,"job_id":"id102","state":"running","verdict":"going"}]}'
+exit 82
+`
+	if err := os.WriteFile(filepath.Join(binDir, "heavy"), []byte(heavyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	codexScript := `#!/bin/sh
+set -eu
+echo "turn" >> "` + turnCounter + `"
+echo '{"type":"thread.started","thread_id":"release-handover-session"}'
+prompt=$(cat)
+case " $* " in
+  *" resume "*)
+    printf '%s' "$prompt" > "` + promptLog + `"
+    printf 'Item: handover\nCaught failure after release upgrade.\n' > "` + reportFile + `"
+    "` + currentBin + `" finish --report "` + reportFile + `" >&2
+    echo '{"type":"item.completed","item":{"type":"agent_message","text":"finished after release handover"}}'
+    ;;
+  *)
+    "` + currentBin + `" park heavy:101 heavy:102 >&2
+    echo '{"type":"item.completed","item":{"type":"agent_message","text":"parked on 101 and 102"}}'
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(codexScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	launchOut, err := exec.Command(currentBin, "--async", "--agent", "codex", "--model", "astra", "--returns", "handoff", "--cwd", root, "--", "start work").CombinedOutput()
+	if err != nil {
+		t.Fatalf("launch: %v\n%s", err, launchOut)
+	}
+	launched := decodeResult(t, launchOut)
+	jobID := launched.Metadata.JobID
+	unit := app.FollowerUnitName(jobID)
+	t.Cleanup(func() {
+		_ = exec.Command("systemctl", "--user", "stop", unit).Run()
+		_ = exec.Command("systemctl", "--user", "reset-failed", unit).Run()
+	})
+	cleanupAsyncJob(t, root, jobID)
+
+	// ExecStart must name the stable current/ path, never the dereferenced v1 path.
+	execStart, err := exec.Command("systemctl", "--user", "show", unit, "-p", "ExecStart", "--value").Output()
+	if err != nil {
+		t.Fatalf("show ExecStart: %v", err)
+	}
+	if !strings.Contains(string(execStart), currentBin) || strings.Contains(string(execStart), v1Bin) {
+		t.Fatalf("ExecStart pinned old release instead of current/: %s", execStart)
+	}
+
+	// Wait until Turn 1 is parked and its follower runs on release v1.
+	store := jobs.NewStore(root)
+	var followerPID int
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		job, err := store.Load(jobID)
+		if err == nil && job.TurnEnd != nil && job.TurnEnd.Kind == jobs.TurnSuspended {
+			followers := jobs.FollowersIn(filepath.Dir(job.LogPath))
+			if len(followers) == 1 && followers[0].Unit == unit {
+				exe, err := os.Readlink("/proc/" + strconv.Itoa(followers[0].PID) + "/exe")
+				if err == nil && exe == v1Bin {
+					followerPID = followers[0].PID
+					break
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("turn 1 never parked with v1 follower in %s", unit)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Atomically flip current -> releases/v2 without restarting the unit.
+	tmpLink := filepath.Join(root, "current.tmp")
+	if err := os.Symlink(filepath.Join("releases", "v2"), tmpLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpLink, currentLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same follower process re-execs itself in place into v2 while the turn stays parked.
+	upgradeDeadline := time.Now().Add(20 * time.Second)
+	for {
+		exe, err := os.Readlink("/proc/" + strconv.Itoa(followerPID) + "/exe")
+		if err == nil && exe == v2Bin {
+			break
+		}
+		if time.Now().After(upgradeDeadline) {
+			t.Fatalf("follower pid %d never switched to v2 (exe=%q err=%v)", followerPID, exe, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if claim, err := store.ReadResumeClaim(jobID); err != nil || claim != nil {
+		t.Fatalf("turn resumed prematurely during release handover: claim=%+v err=%v", claim, err)
+	}
+
+	// Now fail 101 while 102 stays open: v2 wakes the turn once with the failure and repark command.
+	if err := os.WriteFile(fail101, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	finishDeadline := time.Now().Add(20 * time.Second)
+	for {
+		if data, err := os.ReadFile(turnCounter); err == nil {
+			if len(strings.Split(strings.TrimSpace(string(data)), "\n")) >= 2 {
+				break
+			}
+		}
+		if time.Now().After(finishDeadline) {
+			t.Fatalf("turn never woke after 101 failed on v2")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	promptBytes, err := os.ReadFile(promptLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := string(promptBytes)
+	for _, want := range []string{"heavy:101", "boom in 101", "peeragent park heavy:102"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("missing %q in resumed prompt:\n%s", want, prompt)
+		}
+	}
+	// Unit exits cleanly and never wakes a second time.
+	stopDeadline := time.Now().Add(10 * time.Second)
+	for {
+		out, _ := exec.Command("systemctl", "--user", "is-active", unit).Output()
+		state := strings.TrimSpace(string(out))
+		if state != "active" && state != "activating" {
+			break
+		}
+		if time.Now().After(stopDeadline) {
+			t.Fatalf("follower service %s stayed %s after report", unit, state)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	turnsData, err := os.ReadFile(turnCounter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(turnsData)), "\n"); len(lines) != 2 {
+		t.Fatalf("expected exactly 2 turns across handover, got %d:\n%s", len(lines), turnsData)
 	}
 }

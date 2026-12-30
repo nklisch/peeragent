@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nklisch/peeragent/internal/app"
 	"github.com/nklisch/peeragent/internal/input"
@@ -143,7 +145,35 @@ func follow(ctx context.Context, req input.Request) error {
 		fmt.Fprintln(os.Stderr, line)
 	}
 	if !turn.Parked {
-		res, code, err := applicationService.Follow(ctx, app.WaitRequest{JobID: turn.JobID, CWD: turn.CWD, FreshIn: turn.FreshIn, Say: say})
+		upgrader := app.NewFollowerUpgrade(os.Args[0])
+		var (
+			res  result.Result
+			code int
+			err  error
+		)
+		for {
+			res, code, err = applicationService.Follow(ctx, app.WaitRequest{
+				JobID:         turn.JobID,
+				CWD:           turn.CWD,
+				FreshIn:       turn.FreshIn,
+				Say:           say,
+				ShouldUpgrade: upgrader.Needed,
+			})
+			if !errors.Is(err, app.ErrFollowerUpgrade) {
+				break
+			}
+			if target, ok := upgrader.Target(); ok {
+				say(fmt.Sprintf("peeragent wait: switching job %s to new release at %s", turn.JobID, target))
+				if execErr := upgrader.Reexec(os.Args, os.Environ()); execErr != nil {
+					say("peeragent wait: re-exec failed, continuing on current release: " + execErr.Error())
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
 		if err != nil {
 			say("peeragent wait: " + err.Error())
 		}
@@ -207,12 +237,35 @@ func followJobService(ctx context.Context, req input.Request) error {
 		defer mu.Unlock()
 		fmt.Fprintln(os.Stderr, line)
 	}
-	res, code, err := applicationService.Follow(ctx, app.WaitRequest{
-		JobID:       req.FollowJobID,
-		CWD:         req.CWD,
-		ServiceUnit: unit,
-		Say:         say,
-	})
+	upgrader := app.NewFollowerUpgrade(os.Args[0])
+	var (
+		res  result.Result
+		code int
+		err  error
+	)
+	for {
+		res, code, err = applicationService.Follow(ctx, app.WaitRequest{
+			JobID:         req.FollowJobID,
+			CWD:           req.CWD,
+			ServiceUnit:   unit,
+			Say:           say,
+			ShouldUpgrade: upgrader.Needed,
+		})
+		if !errors.Is(err, app.ErrFollowerUpgrade) {
+			break
+		}
+		if target, ok := upgrader.Target(); ok {
+			say(fmt.Sprintf("peeragent follower: switching job %s to new release at %s", req.FollowJobID, target))
+			if execErr := upgrader.Reexec(os.Args, os.Environ()); execErr != nil {
+				say("peeragent follower: re-exec failed, continuing on current release: " + execErr.Error())
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 	if err != nil {
 		say("peeragent follower: " + err.Error())
 		if code != 0 {

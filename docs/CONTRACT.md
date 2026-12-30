@@ -241,7 +241,11 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   `PEERAGENT_SCOPE=off` nor `PEERAGENT_FOLLOWER_SERVICE=off` is set) by a
   transient user service named `peeragent-follow-<job-id>.service` in
   `peerworkers.slice`, from its launch to its hand-off, outliving any session
-  restart (`metadata.follower_unit` and `job.follower_unit`). The service
+  restart (`metadata.follower_unit` and `job.follower_unit`). The unit executes
+  the stable release link (such as `current/peeragent` beside `releases/`), and
+  between wait slices (and while awaiting a running turn) re-executes itself in
+  place whenever that link moves to a newer binary, so parked turns adopt new
+  releases without restarting the unit or losing or doubling a wake. The service
   restarts after an unexpected process death. A refused launch or missing
   checkout needs intervention. Without a user manager the launch warns to run
   `peeragent wait <job-id>`. After a reboot or user manager shutdown, use

@@ -117,7 +117,8 @@ func (systemdFollowerManager) Start(executable string, job jobs.Job) (string, er
 	for _, entry := range followerServiceEnv(os.Environ()) {
 		args = append(args, "--setenv="+entry)
 	}
-	args = append(args, "--", executable, "--follow-job", job.ID, "--cwd", job.CWD)
+	launchExe := FollowerExecutable(os.Args[0], executable)
+	args = append(args, "--", launchExe, "--follow-job", job.ID, "--cwd", job.CWD)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, runner, args...).CombinedOutput()

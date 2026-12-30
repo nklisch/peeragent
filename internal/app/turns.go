@@ -475,11 +475,12 @@ func (s *Service) OpenContinuations(ctx context.Context) ([]result.Result, error
 // the per-job user service itself, which actively resumes turns while user
 // `peeragent wait` calls only listen beside it.
 type WaitRequest struct {
-	JobID       string
-	CWD         string
-	FreshIn     string
-	ServiceUnit string
-	Say         func(string)
+	JobID         string
+	CWD           string
+	FreshIn       string
+	ServiceUnit   string
+	Say           func(string)
+	ShouldUpgrade func() bool
 }
 
 // Follow waits for a job's turn to end and resumes each suspended turn once,
@@ -494,7 +495,7 @@ func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, i
 	for {
 		res, code, err := s.follow(ctx, &req)
 		if !errors.Is(err, jobs.ErrLockBusy) || ctx.Err() != nil {
-			if err != nil && ctx.Err() == nil {
+			if err != nil && ctx.Err() == nil && !errors.Is(err, ErrFollowerUpgrade) {
 				s.tellGivenUp(ctx, req, err)
 			}
 			return res, code, err
@@ -552,8 +553,14 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 	}
 	id, cwd := req.JobID, req.CWD
 	for {
+		if req.ShouldUpgrade != nil && req.ShouldUpgrade() {
+			return result.Result{}, 0, ErrFollowerUpgrade
+		}
 		req.JobID, req.CWD = id, cwd
-		res, err := s.awaitTerminal(ctx, JobRequest{CWD: cwd, JobID: id}, say)
+		res, err := s.awaitTerminal(ctx, JobRequest{CWD: cwd, JobID: id}, say, req.ShouldUpgrade)
+		if errors.Is(err, ErrFollowerUpgrade) {
+			return result.Result{}, 0, ErrFollowerUpgrade
+		}
 		if err != nil {
 			return res, WaitExitRefused, err
 		}
@@ -659,7 +666,7 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 			workdir, fresh = req.FreshIn, true
 		}
 		say(fmt.Sprintf("peeragent wait: job %s suspended on %s (%s); waiting on them", id, describeMembers(*end.WaitSet), end.WaitSet.Mode))
-		waiter := heavyWaiter{dir: workdir, run: runCommand, say: say}
+		waiter := heavyWaiter{dir: workdir, run: runCommand, say: say, shouldUpgrade: req.ShouldUpgrade}
 		followerSession := CurrentClaudeSessionName()
 		if req.ServiceUnit != "" {
 			followerSession = ""
@@ -675,6 +682,9 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		leave()
 		if ctx.Err() != nil {
 			return res, WaitExitRefused, ctx.Err()
+		}
+		if outcome.Upgrade || (req.ShouldUpgrade != nil && req.ShouldUpgrade()) {
+			return result.Result{}, 0, ErrFollowerUpgrade
 		}
 		if moved {
 			continue // resumed or canceled elsewhere, or parked on more: read it again
@@ -786,11 +796,18 @@ func (s *Service) listenForTurnMove(ctx context.Context, store jobs.Store, job j
 	}
 }
 
-func (s *Service) awaitTerminal(ctx context.Context, req JobRequest, say func(string)) (result.Result, error) {
+func (s *Service) awaitTerminal(ctx context.Context, req JobRequest, say func(string), shouldUpgrade func() bool) (result.Result, error) {
 	ticker := time.NewTicker(followInterval)
 	defer ticker.Stop()
 	looked := time.Now()
+	lastUpgrade := time.Now()
 	for {
+		if shouldUpgrade != nil && time.Since(lastUpgrade) >= upgradeCheckInterval {
+			lastUpgrade = time.Now()
+			if shouldUpgrade() {
+				return result.Result{}, ErrFollowerUpgrade
+			}
+		}
 		res, err := s.PollJobResult(ctx, req)
 		if err != nil || res.Status != result.StatusRunning {
 			if err == nil {

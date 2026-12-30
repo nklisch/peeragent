@@ -53,6 +53,7 @@ type waitOutcome struct {
 	FailedHandles []string
 	Open          []jobs.WaitMember
 	OpenOptional  []jobs.WaitMember
+	Upgrade       bool
 }
 
 func resolveWaitFolder(dir, raw string) (string, error) {
