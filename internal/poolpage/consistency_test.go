@@ -24,8 +24,8 @@ func TestPoolPageUnifiedStatesAndOrdering(t *testing.T) {
 	now := time.Date(2026, 12, 30, 13, 5, 0, 0, loc).UTC()
 	jan2 := time.Date(2027, 1, 2, 3, 2, 0, 0, loc).UTC()
 	jan5 := time.Date(2027, 1, 5, 18, 38, 0, 0, loc).UTC()
-	dec27 := time.Date(2026, 12, 27, 12, 0, 0, 0, loc).UTC()
-	dec28 := time.Date(2026, 12, 28, 14, 0, 0, 0, loc).UTC()
+	dec27 := now.Add(-15 * time.Minute)
+	dec28 := now.Add(-5 * time.Minute)
 	dec30End := time.Date(2026, 12, 30, 16, 6, 0, 0, loc).UTC()
 	sunReset := time.Date(2027, 1, 3, 14, 3, 0, 0, loc).UTC()
 
@@ -188,7 +188,7 @@ func TestPoolPageUnifiedStatesAndOrdering(t *testing.T) {
 	if entries[1].Name != "cobalt" || entries[1].Reason != "then this one" {
 		t.Fatalf("rank 2: %+v", entries[1])
 	}
-	if entries[2].Name != "dusk" || entries[2].State != "held" || entries[2].Reason != "refused on Dec 27, readings say free since Dec 28, trying again" {
+	if entries[2].Name != "dusk" || entries[2].State != "held" || entries[2].Reason != "refused at 12:50, readings say free since 13:00, trying again" {
 		t.Fatalf("rank 3: %+v", entries[2])
 	}
 	if entries[3].Name != "cedar" || entries[3].State != "spent" {

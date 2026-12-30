@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.43.6
+
+- A window read at 0% with a stated reset date now stays spent until that reset date passes or a newer reading shows room, however old the reading is (instead of expiring after the 10-minute freshness window and counting a spent account as ready between hourly probes).
+- A refusal older than 30 minutes (or whose refusal time is unknown, such as a state file rewritten by an older worker without `held_at` / `free_reads`) now lifts on a single reading showing room, so old workers stripping new fields from `state.json` can no longer trap an account in a hold.
+
 ## v0.43.5
 
 - A quota refusal now holds an account until its named reset time or until two confirming later readings (past a 5-minute lag guard, spaced at least a minute apart) show room in every applicable window, whichever comes first — across Antigravity, Codex, and Claude. Accounts whose provider returned quota early no longer stand idle until the old refusal's deadline.

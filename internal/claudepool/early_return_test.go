@@ -40,19 +40,19 @@ func TestClaudeEarlyReturnAndLaggingReading(t *testing.T) {
 	}
 
 	// Reading confirming 0% weekly keeps hold.
-	tZero := now.Add(10 * time.Minute)
+	tZero := now.Add(6 * time.Minute)
 	recordWindows(&st, "amber", []accountpool.Window{
 		{Window: "weekly", Fraction: 0, ResetAt: heldUntil},
 	}, accountpool.QuotaFromProbe, tZero)
 
-	// Early return next day: 1st confirming read marks free_since, still held with explanation.
-	tFree1 := now.Add(26 * time.Hour)
+	// Within 5m..30m of refusal: 1st confirming read marks free_since, still held with explanation.
+	tFree1 := now.Add(12 * time.Minute)
 	recordWindows(&st, "amber", []accountpool.Window{
 		{Window: "5h", Fraction: 1.0},
 		{Window: "weekly", Fraction: 1.0, ResetAt: heldUntil},
 	}, accountpool.QuotaFromProbe, tFree1)
 	if st.Account("amber").Groups[general].HeldUntil.IsZero() {
-		t.Fatal("first free reading lifted Claude hold without confirmation")
+		t.Fatal("first free reading within 30m lifted Claude hold without confirmation")
 	}
 	v1 := snapshot(cfg, st, tFree1.Add(time.Minute))
 	ord1 := v1.spendOrder(general, tFree1.Add(time.Minute))
@@ -80,6 +80,31 @@ func TestClaudeEarlyReturnAndLaggingReading(t *testing.T) {
 	if ord2.Entries[1].Name != "cobalt" || ord2.Entries[1].Reason != "then this one" {
 		t.Fatalf("expected cobalt second ('then this one'), got %+v", ord2.Entries)
 	}
+
+	// A refusal older than 30m (or with unknown HeldAt) lifts on a single reading.
+	stOld := accountpool.State{
+		Accounts: map[string]accountpool.AccountState{
+			"amber": {Groups: map[string]accountpool.GroupState{
+				general: {HeldUntil: heldUntil, Stop: "provider"},
+			}},
+		},
+	}
+	recordWindows(&stOld, "amber", []accountpool.Window{
+		{Window: "weekly", Fraction: 1.0, ResetAt: heldUntil},
+	}, accountpool.QuotaFromProbe, now.Add(time.Hour))
+	if !stOld.Account("amber").Groups[general].HeldUntil.IsZero() {
+		t.Fatal("unknown-age Claude refusal did not lift on single free reading")
+	}
+
+	// A 0% window with a stated reset stays spent an hour after the last reading.
+	stSpent := accountpool.State{}
+	recordWindows(&stSpent, "amber", []accountpool.Window{
+		{Window: "weekly", Fraction: 0, ResetAt: heldUntil},
+	}, accountpool.QuotaFromProbe, now)
+	vSpent := snapshot(cfg, stSpent, now.Add(time.Hour))
+	if vSpent.Routes[general] == "amber" || vSpent.Accounts[0].Groups[0].State != "spent" {
+		t.Fatalf("Claude 0%% weekly with reset did not stay spent an hour later: route=%q state=%q", vSpent.Routes[general], vSpent.Accounts[0].Groups[0].State)
+	}
 }
 
 func TestClaudeModelHoldRequiresFreshModelReadingToLift(t *testing.T) {
@@ -97,7 +122,7 @@ func TestClaudeModelHoldRequiresFreshModelReadingToLift(t *testing.T) {
 
 	// Readings without a fresh fable window must never lift the fable hold.
 	for i := 1; i <= 3; i++ {
-		at := now.Add(time.Duration(i*10) * time.Minute)
+		at := now.Add(time.Duration(i*5) * time.Minute)
 		recordWindows(&st, "amber", []accountpool.Window{
 			{Window: "weekly", Fraction: 0.9, ResetAt: heldUntil},
 		}, accountpool.QuotaFromJob, at)
@@ -106,14 +131,14 @@ func TestClaudeModelHoldRequiresFreshModelReadingToLift(t *testing.T) {
 		}
 	}
 
-	// Two confirming readings that include fable > 0 lift the fable hold.
-	t1 := now.Add(40 * time.Minute)
+	// Within 30m: two confirming readings that include fable > 0 lift the fable hold.
+	t1 := now.Add(20 * time.Minute)
 	recordWindows(&st, "amber", []accountpool.Window{
 		{Window: "weekly", Fraction: 0.9, ResetAt: heldUntil},
 		{Window: "fable", Fraction: 1.0, ResetAt: heldUntil},
 	}, accountpool.QuotaFromProbe, t1)
 	if st.Account("amber").Groups["fable"].HeldUntil.IsZero() {
-		t.Fatal("first fable free reading lifted hold prematurely")
+		t.Fatal("first fable free reading within 30m lifted hold prematurely")
 	}
 	t2 := t1.Add(5 * time.Minute)
 	recordWindows(&st, "amber", []accountpool.Window{

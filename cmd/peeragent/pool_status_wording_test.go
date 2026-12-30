@@ -16,8 +16,8 @@ func TestPoolStatusTextWordingMatchesPage(t *testing.T) {
 	now := time.Date(2026, 12, 30, 13, 5, 0, 0, loc).UTC()
 	jan2 := time.Date(2027, 1, 2, 3, 2, 0, 0, loc).UTC()
 	jan5 := time.Date(2027, 1, 5, 18, 38, 0, 0, loc).UTC()
-	dec27 := time.Date(2026, 12, 27, 12, 0, 0, 0, loc).UTC()
-	dec28 := time.Date(2026, 12, 28, 14, 0, 0, 0, loc).UTC()
+	tRefusal := now.Add(-15 * time.Minute)
+	tFree := now.Add(-5 * time.Minute)
 	dec30End := time.Date(2026, 12, 30, 16, 6, 0, 0, loc).UTC()
 
 	cfg := agypool.Config{Accounts: []agypool.Account{
@@ -50,16 +50,16 @@ func TestPoolStatusTextWordingMatchesPage(t *testing.T) {
 		ResetsAt:   dec30End,
 		ResetFrom:  accountpool.ResetFromStop,
 		QuotaGroup: gemini.QuotaGroupGemini,
-	}, "job-1", dec27)
+	}, "job-1", tRefusal)
 	st = agypool.ApplyQuota(st, "dusk", agypool.Readings{
-		At: dec28,
+		At: tFree,
 		Groups: map[string]agypool.GroupQuota{
 			gemini.QuotaGroupGemini: {Windows: []agypool.Window{
 				{ID: "gemini-weekly", Window: "weekly", Fraction: 1.0, ResetAt: dec30End},
 				{ID: "gemini-5h", Window: "5h", Fraction: 0.99, ResetAt: now.Add(4 * time.Hour)},
 			}},
 		},
-	}, agypool.QuotaFromProbe, dec28)
+	}, agypool.QuotaFromProbe, tFree)
 
 	var out bytes.Buffer
 	err := renderPoolStatus(&out, agypool.Spec, "/tmp/test-pool", func(time.Time) (accountpool.Status, error) {
@@ -72,7 +72,7 @@ func TestPoolStatusTextWordingMatchesPage(t *testing.T) {
 	for _, want := range []string{
 		"1. amber · next job goes here",
 		"2. cobalt · then this one",
-		"3. dusk · refused on Dec 27, readings say free since Dec 28, trying again",
+		"3. dusk · refused at 12:50, readings say free since 13:00, trying again",
 		"5-hour 100% left, not started: begins at first use",
 	} {
 		if !strings.Contains(text, want) {

@@ -177,9 +177,18 @@ func TestAnEmptyReadingHoldsUntilItsResetWhileFresh(t *testing.T) {
 	if d := Choose(cfg, st, Request{Model: neon, Only: "a"}, t0.Add(time.Minute)); d.Refusal == nil || d.Refusal.Kind != gemini.KindQuota || !d.Refusal.ResetsAt.Equal(t0.Add(time.Minute)) {
 		t.Fatalf("pinned to an empty account: %+v", d)
 	}
-	// Stale, it holds nothing: a is a candidate again, first by priority.
-	if d := Choose(cfg, st, Request{Model: neon}, t0.Add(quotaLimits.fresh+time.Minute)); d.Account != "a" {
-		t.Fatalf("stale reading held: %+v", d)
+	// With a stated reset date, an empty reading stays spent even past Fresh,
+	// until the reset passes (or a newer reading shows room).
+	if d := Choose(cfg, st, Request{Model: neon}, t0.Add(quotaLimits.fresh+time.Minute)); d.Account != "b" {
+		t.Fatalf("stale empty reading with reset dropped hold: %+v", d)
+	}
+	if d := Choose(cfg, st, Request{Model: neon}, reset); d.Account != "a" {
+		t.Fatalf("after reset passed, a stayed held: %+v", d)
+	}
+	// Control: an empty reading with no stated reset still expires once stale.
+	undated := dryAt(0, time.Time{}, t0)
+	if d := Choose(cfg, undated, Request{Model: neon}, t0.Add(quotaLimits.fresh+time.Minute)); d.Account != "a" {
+		t.Fatalf("stale undated reading held: %+v", d)
 	}
 	// Its reset is a reset agy named.
 	if got, ok := NextReset(st.Accounts["a"].Groups[gemini.QuotaGroupGemini].Resets, t0); !ok || !got.Equal(reset) {

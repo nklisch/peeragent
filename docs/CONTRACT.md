@@ -977,10 +977,15 @@ is empty holds the account until that limit refills (the later of the two
 when both are), as a quota stop does, and an account whose lower limit is
 below a tenth left is passed over while another candidate is above it; with
 none above it the low accounts still take jobs. A limit past its reset counts
-as refilled. A stale reading holds nothing and moves nothing; it still
-orders. A refusal holds an account until its named time or until two confirming
-later readings (past a five-minute lag guard and spaced at least a minute apart)
-show room in every applicable window, whichever comes first. Hosts other than Linux read no quota, and readings carried in a
+as refilled. A window read at zero with a stated reset date stays spent until
+that reset date passes or a newer reading shows room, however old the reading
+is; undated empties and soft stop limits apply only while fresh. A stale reading
+still orders. A refusal holds an account until its named time or until later
+readings show room in every applicable window, whichever comes first: within
+five minutes of a refusal, lagging readings do not lift it; between five and
+thirty minutes, two confirming readings spaced at least a minute apart lift it;
+once a refusal is at least thirty minutes old (or its time is unknown), a single
+reading showing room lifts it. Hosts other than Linux read no quota, and readings carried in a
 state file from another host steer nothing.
 
 The order is a ruling: the account whose weekly limit resets soonest goes

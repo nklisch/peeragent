@@ -32,6 +32,11 @@ const RefusalConfirmReads = 2
 // readings past RefusalLag.
 const RefusalConfirmGap = time.Minute
 
+// RefusalOld is how old a refusal must be before a single reading showing room
+// lifts the hold immediately. An unknown refusal time (for example from an
+// older binary writing state.json without held_at) also counts as old.
+const RefusalOld = 30 * time.Minute
+
 // SlidingMargin is the tolerance used to distinguish an unstarted rolling
 // window (whose reset sits at readAt + window length) from a fixed reset clock.
 const SlidingMargin = 2 * time.Minute
@@ -90,10 +95,11 @@ func HasRoom(q *Quota, at time.Time) bool {
 }
 
 // ApplyFreeReading updates a refusal hold from a strictly newer reading at at.
-// A reading showing room in every applicable window lifts the hold early once
-// RefusalConfirmReads confirming readings arrive after HeldAt+RefusalLag,
-// spaced by at least RefusalConfirmGap. Any reading without room resets the
-// confirmation count.
+// A reading showing room in every applicable window lifts the hold immediately
+// once the refusal is at least RefusalOld old (or its time is unknown, as when
+// an older binary strips held_at). For fresher refusals it waits past
+// RefusalLag and requires RefusalConfirmReads readings spaced by at least
+// RefusalConfirmGap. Any reading without room resets the confirmation count.
 func ApplyFreeReading(state GroupState, at time.Time, hasRoom bool) GroupState {
 	if !at.Before(state.HeldUntil) {
 		return state
@@ -105,7 +111,13 @@ func ApplyFreeReading(state GroupState, at time.Time, hasRoom bool) GroupState {
 		state.FreeSince, state.FreeReads = time.Time{}, 0
 		return state
 	}
-	if !state.HeldAt.IsZero() && at.Sub(state.HeldAt) < RefusalLag {
+	if state.HeldAt.IsZero() || at.Sub(state.HeldAt) >= RefusalOld {
+		state.HeldAt, state.HeldUntil = time.Time{}, time.Time{}
+		state.FreeSince, state.FreeReads = time.Time{}, 0
+		state.Stop, state.Model = "", ""
+		return state
+	}
+	if at.Sub(state.HeldAt) < RefusalLag {
 		return state
 	}
 	if state.FreeReads == 0 {
@@ -364,17 +376,29 @@ func (a AccountState) DryUntil(spec *Spec, group string, now time.Time) time.Tim
 	return a.DryUntilFor(spec, Account{}, group, now, false)
 }
 
-// DryUntilFor is when a group a fresh reading found empty or (when
-// applyLimits is true) at or above the account's usage limit has room
-// again.
+// DryUntilFor is when a group found empty or (when applyLimits is true) at or
+// above the account's usage limit has room again. A window read at zero with a
+// stated reset date stays spent until that reset date passes or a newer reading
+// shows room, however old the reading is; undated empties and soft stop limits
+// apply only while the reading is fresh.
 func (a AccountState) DryUntilFor(spec *Spec, account Account, group string, now time.Time, applyLimits bool) time.Time {
-	q, ok := a.Reading(spec, group, now)
-	if !ok {
+	q := a.Groups[group].Quota
+	if q == nil || !spec.quotaReadable() {
 		return time.Time{}
 	}
+	fresh := now.Sub(q.ReadAt) <= spec.limits().Fresh
 	res := ResolveThresholds(spec, account)
 	var until time.Time
 	for _, w := range q.Live(now) {
+		if w.Fraction <= 0 && !w.ResetAt.IsZero() {
+			if w.ResetAt.After(until) {
+				until = w.ResetAt
+			}
+			continue
+		}
+		if !fresh {
+			continue
+		}
 		floor := 0.0
 		if applyLimits {
 			floor = limitFloor(res, w)
@@ -419,18 +443,20 @@ func (a AccountState) LowWindow(spec *Spec, group string, now time.Time) (Window
 	return a.LowWindowFor(spec, Account{}, group, now)
 }
 
-// LowWindowFor is the live limit of a fresh reading at or past account's stop
-// threshold, the emptiest where several are.
+// LowWindowFor is the live limit at or past account's stop threshold, the
+// emptiest where several are. A zero window with a stated reset date counts
+// even when the reading is stale.
 func (a AccountState) LowWindowFor(spec *Spec, account Account, group string, now time.Time) (Window, bool) {
-	q, ok := a.Reading(spec, group, now)
-	if !ok {
+	q := a.Groups[group].Quota
+	if q == nil || !spec.quotaReadable() {
 		return Window{}, false
 	}
+	fresh := now.Sub(q.ReadAt) <= spec.limits().Fresh
 	res := ResolveThresholds(spec, account)
 	var found Window
 	seen := false
 	for _, w := range q.Live(now) {
-		hit := w.Fraction <= limitFloor(res, w)+1e-9
+		hit := (w.Fraction <= 0 && !w.ResetAt.IsZero()) || (fresh && w.Fraction <= limitFloor(res, w)+1e-9)
 		if hit && (!seen || w.Fraction < found.Fraction) {
 			found, seen = w, true
 		}
@@ -485,31 +511,34 @@ func (a AccountState) HoldReasonFor(spec *Spec, account Account, group string, n
 		return state.Stop
 	}
 	if !a.DryUntilFor(spec, account, group, now, applyLimits).IsZero() {
-		q, _ := a.Reading(spec, group, now)
-		res := ResolveThresholds(spec, account)
-		var spent []string
-		var limited []string
-		for _, w := range q.Live(now) {
-			if w.Fraction <= 0 {
-				spent = append(spent, strings.ToLower(WindowName(w.Window)))
-				continue
-			}
-			if applyLimits {
-				floor := limitFloor(res, w)
-				if floor > 0 && w.Fraction <= floor+1e-9 {
-					pct := res.Stop5h
-					if w.Window == "weekly" {
-						pct = res.StopWeekly
+		q := a.Groups[group].Quota
+		if q != nil && spec.quotaReadable() {
+			fresh := now.Sub(q.ReadAt) <= spec.limits().Fresh
+			res := ResolveThresholds(spec, account)
+			var spent []string
+			var limited []string
+			for _, w := range q.Live(now) {
+				if w.Fraction <= 0 && (!w.ResetAt.IsZero() || fresh) {
+					spent = append(spent, strings.ToLower(WindowName(w.Window)))
+					continue
+				}
+				if fresh && applyLimits {
+					floor := limitFloor(res, w)
+					if floor > 0 && w.Fraction <= floor+1e-9 {
+						pct := res.Stop5h
+						if w.Window == "weekly" {
+							pct = res.StopWeekly
+						}
+						limited = append(limited, fmt.Sprintf("%s usage reached its %d%% limit", strings.ToLower(WindowName(w.Window)), pct))
 					}
-					limited = append(limited, fmt.Sprintf("%s usage reached its %d%% limit", strings.ToLower(WindowName(w.Window)), pct))
 				}
 			}
-		}
-		if len(spent) > 0 {
-			return spec.sourceName() + " reports the " + strings.Join(spent, " and ") + " limit used up"
-		}
-		if len(limited) > 0 {
-			return strings.Join(limited, "; ")
+			if len(spent) > 0 {
+				return spec.sourceName() + " reports the " + strings.Join(spent, " and ") + " limit used up"
+			}
+			if len(limited) > 0 {
+				return strings.Join(limited, "; ")
+			}
 		}
 	}
 	return state.Stop
