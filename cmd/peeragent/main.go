@@ -634,16 +634,28 @@ func writeJobControlResult(ctx context.Context, req input.Request, res result.Re
 
 func runAsyncJob(req input.Request) error {
 	store := jobs.NewStore(req.CWD)
+	workerLock, lockErr := store.AcquireWorkerLock(req.JobRunID)
+	if lockErr == nil {
+		defer workerLock.Close()
+	}
 	if req.JobRunAttempt != "" {
 		// Register before running the agent: a child of a failed, abandoned
 		// or superseded attempt exits here without running.
-		if err := store.RegisterWorker(req.JobRunID, req.JobRunAttempt, jobs.SelfIdentity()); err != nil {
-			if errors.Is(err, jobs.ErrAttemptSuperseded) {
+		var regErr error
+		if lockErr == nil {
+			regErr = store.RegisterWorkerWithLock(req.JobRunID, req.JobRunAttempt, jobs.SelfIdentity())
+		} else {
+			regErr = store.RegisterWorker(req.JobRunID, req.JobRunAttempt, jobs.SelfIdentity())
+		}
+		if regErr != nil {
+			if errors.Is(regErr, jobs.ErrAttemptSuperseded) {
 				fmt.Fprintf(os.Stderr, "peeragent: job %s no longer belongs to launch attempt %s; not running\n", req.JobRunID, req.JobRunAttempt)
 				return nil
 			}
-			return err
+			return regErr
 		}
+	} else if lockErr == nil {
+		_ = store.MarkWorkerLock(req.JobRunID)
 	}
 	job, err := store.Load(req.JobRunID)
 	if err != nil {

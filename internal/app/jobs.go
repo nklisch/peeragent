@@ -79,6 +79,10 @@ func (s *Service) JobStatus(ctx context.Context, raw JobRequest) (res result.Res
 			res.FailureReason = stored.FailureReason
 			res.Metadata.StopReason = stored.Metadata.StopReason
 			res.Metadata.StopMessage = stored.Metadata.StopMessage
+			res.Metadata.Seal = stored.Metadata.Seal
+			if res.Metadata.Seal == nil {
+				res.Metadata.Seal = job.Seal
+			}
 		}
 	}
 	if err := addMessagingWithStore(ctx, &res, jobStore, job, false); err != nil {
@@ -424,17 +428,39 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 		if err != nil {
 			return err
 		}
-		if jobs.IsTerminalStatus(current.Status) && current.Status != targetStatus {
-			return nil
-		}
 		prior, exists, err := readStoredResult(current.ResultPath)
 		if err != nil {
 			return err
 		}
-		if exists && isTerminalResultStatus(prior.Status) && prior.Status != res.Status {
-			current.Status = JobStatusFromResult(prior.Status)
-			_, err := store.SaveGuarded(current)
-			return err
+		// A worker that actually finishes disproves an earlier worker_interrupted
+		// seal; never discard its real result. Explicit cancellations and other
+		// terminal winners keep their precedence.
+		wrongSeal := current.Status == jobs.StatusInterrupted &&
+			((exists && prior.Metadata.StopReason == "worker_interrupted") ||
+				(current.Seal != nil && current.Seal.Reason == "worker_interrupted"))
+		if !wrongSeal {
+			if jobs.IsTerminalStatus(current.Status) && current.Status != targetStatus {
+				return nil
+			}
+			if exists && isTerminalResultStatus(prior.Status) && prior.Status != res.Status {
+				current.Status = JobStatusFromResult(prior.Status)
+				_, err := store.SaveGuarded(current)
+				return err
+			}
+		} else {
+			if res.Metadata.Seal == nil {
+				if exists && prior.Metadata.Seal != nil {
+					res.Metadata.Seal = prior.Metadata.Seal
+				} else {
+					res.Metadata.Seal = current.Seal
+				}
+			}
+			note := "worker finished after an earlier worker_interrupted seal; real result kept"
+			if res.Metadata.RecordWarning != "" {
+				res.Metadata.RecordWarning += "; " + note
+			} else {
+				res.Metadata.RecordWarning = note
+			}
 		}
 		res.Metadata.ResumeWarning = current.ResumeWarning
 		setResultJobMetadata(&res, current)
@@ -463,6 +489,9 @@ func FinishJob(store jobs.Store, job jobs.Job, res result.Result) error {
 		}
 		current.CapacityBackoffUntil = nil
 		current.Status = targetStatus
+		if wrongSeal {
+			return store.Save(current)
+		}
 		_, err = store.SaveGuarded(current)
 		return err
 	})

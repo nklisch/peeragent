@@ -26,6 +26,39 @@ func processStartTime(pid int) string {
 	}
 	return linuxStartTime(string(data))
 }
+
+func pidNamespace(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	target := "/proc/" + strconv.Itoa(pid) + "/ns/pid"
+	if pid == os.Getpid() {
+		target = "/proc/self/ns/pid"
+	}
+	ns, err := os.Readlink(target)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(ns)
+}
+
+func selfPIDNamespace() string { return pidNamespace(os.Getpid()) }
+
+// inNestedPIDNamespace reports whether this process sees more than one PID
+// level in /proc/self/status NSpid (i.e. it runs inside a container or sandbox
+// PID namespace and cannot trust ESRCH for a host PID).
+func inNestedPIDNamespace() bool {
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "NSpid:") {
+			return len(strings.Fields(strings.TrimPrefix(line, "NSpid:"))) > 1
+		}
+	}
+	return false
+}
 func linuxStartTime(stat string) string {
 	end := strings.LastIndexByte(stat, ')')
 	if end < 0 {

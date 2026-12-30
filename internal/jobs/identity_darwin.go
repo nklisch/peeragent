@@ -6,7 +6,10 @@ import (
 	"unsafe"
 )
 
-func bootID() string { return "" }
+func bootID() string            { return "" }
+func pidNamespace(int) string   { return "" }
+func selfPIDNamespace() string  { return "" }
+func inNestedPIDNamespace() bool { return false }
 func processStartTime(pid int) string {
 	// CTL_KERN / KERN_PROC / KERN_PROC_PID returns kinfo_proc, whose
 	// first member is extern_proc's start timeval (64-bit seconds, 32-bit usec).

@@ -42,6 +42,11 @@ type InboxSource struct {
 type Job struct {
 	Version string           `json:"version,omitempty"`
 	Worker  *ProcessIdentity `json:"worker,omitempty"`
+	// WorkerLock records that the worker holds <jobDir>/worker.lock for its
+	// entire lifetime, giving cross-namespace liveness proof.
+	WorkerLock bool `json:"worker_lock,omitempty"`
+	// Seal records who sealed the job as interrupted/abandoned and what they saw.
+	Seal *SealRecord `json:"seal,omitempty"`
 	// Attempt is the launch attempt that owns the start; Starter the process
 	// that reserved it (attempt.go). Both are empty on older records.
 	Attempt              string           `json:"attempt,omitempty"`

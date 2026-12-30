@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/executil"
@@ -15,11 +16,11 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 	if job.Status != jobs.StatusRunning {
 		return job, nil
 	}
-	gone, err := store.WorkerGone(job)
+	check, err := store.CheckWorker(job)
 	if err != nil {
 		return job, fmt.Errorf("check job %s worker: %w", job.ID, err)
 	}
-	if !gone {
+	if !check.Gone {
 		return job, nil
 	}
 	var settledResult *result.Result
@@ -33,8 +34,8 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 		if current.Status != jobs.StatusRunning {
 			return nil
 		}
-		gone, err := store.WorkerGone(current)
-		if err != nil || !gone {
+		check, err := store.CheckWorker(current)
+		if err != nil || !check.Gone {
 			return err
 		}
 		prior, exists, err := readStoredResult(current.ResultPath)
@@ -45,20 +46,38 @@ func reconcileWorker(store jobs.Store, job jobs.Job) (jobs.Job, error) {
 			current.Status = JobStatusFromResult(prior.Status)
 			settledResult = &prior
 		} else {
-			current.Status = jobs.StatusInterrupted
-			current.UpdatedAt = time.Now().UTC()
-			current.CapacityBackoffUntil = nil
-			current.FinalReceived = false
-			res := jobStatusResult(JobRequest{CWD: current.CWD, JobID: current.ID}, current)
-			res.Metadata.ExitCode = 1
-			res.Metadata.StopReason = "worker_interrupted"
-			res.Metadata.StopMessage = "recorded worker exited or belongs to an earlier boot or process"
+			now := time.Now().UTC()
+			stopReason := "worker_interrupted"
+			baseMsg := "recorded worker exited or belongs to an earlier boot or process"
 			if current.Worker == nil {
 				// The launcher died before any worker registered; a late
 				// child of this attempt is refused (the job is terminal).
-				res.Metadata.StopReason = "launch_abandoned"
-				res.Metadata.StopMessage = "its launcher exited before a worker registered"
+				stopReason = "launch_abandoned"
+				baseMsg = "its launcher exited before a worker registered"
 			}
+			by := jobs.SelfIdentity()
+			caller := jobs.DescribeCaller(os.Args)
+			seal := &jobs.SealRecord{
+				At:     now,
+				By:     by,
+				Caller: caller,
+				Reason: stopReason,
+				Check:  check,
+			}
+			callerNote := fmt.Sprintf("pid %d", by.PID)
+			if caller != "" {
+				callerNote += " (" + caller + ")"
+			}
+			current.Status = jobs.StatusInterrupted
+			current.UpdatedAt = now
+			current.CapacityBackoffUntil = nil
+			current.FinalReceived = false
+			current.Seal = seal
+			res := jobStatusResult(JobRequest{CWD: current.CWD, JobID: current.ID}, current)
+			res.Metadata.ExitCode = 1
+			res.Metadata.StopReason = stopReason
+			res.Metadata.StopMessage = fmt.Sprintf("%s (evidence: %s; sealed by %s)", baseMsg, check.Evidence, callerNote)
+			res.Metadata.Seal = seal
 			if err := enrichJobResult(&res, current); err != nil {
 				return err
 			}

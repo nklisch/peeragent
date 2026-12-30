@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.43.2
+
+- Each async worker holds a kernel lock on `worker.lock` for its entire lifetime, proving liveness across PID namespaces so a living worker is never sealed as `worker_interrupted`. PID checks also treat PID namespace mismatches, nested PID namespaces, and unreadable probes as unknown rather than proof of death.
+- Sealing a dead or abandoned worker now records who sealed it and what evidence it saw (`seal` in `job.json` and `result.json`, summarized in `stop_message`).
+- If a living worker finishes after an earlier wrong `worker_interrupted` seal, `FinishJob` keeps the worker's real result instead of discarding it, preserving the prior seal record in `metadata.seal` and noting it in `record_warning`.
+
 ## v0.43.1
 
 - `peeragent image` asks Codex or Gemini to generate or edit one picture, check it, and report the prompt. The job saves a PNG or JPEG with a JSON sidecar and retains the original when converting formats.

@@ -51,6 +51,29 @@ func sameProcess(a, b ProcessIdentity) bool {
 // only the job's current attempt, before any terminal result, with no other
 // worker registered; the same worker registering twice is accepted.
 func (s Store) RegisterWorker(id, attempt string, worker ProcessIdentity) error {
+	return s.registerWorker(id, attempt, worker, false)
+}
+
+// RegisterWorkerWithLock registers worker and marks that it holds worker.lock
+// for its entire lifetime.
+func (s Store) RegisterWorkerWithLock(id, attempt string, worker ProcessIdentity) error {
+	return s.registerWorker(id, attempt, worker, true)
+}
+
+// MarkWorkerLock marks an already-started job (such as one launched without an
+// attempt id) as holding worker.lock.
+func (s Store) MarkWorkerLock(id string) error {
+	return s.WithJobLockBlocking(id, func() error {
+		job, err := s.Load(id)
+		if err != nil || IsTerminalStatus(job.Status) || job.WorkerLock {
+			return err
+		}
+		job.WorkerLock = true
+		return s.Save(job)
+	})
+}
+
+func (s Store) registerWorker(id, attempt string, worker ProcessIdentity, hasLock bool) error {
 	dir, err := s.jobDir(id)
 	if err != nil {
 		return err
@@ -62,7 +85,17 @@ func (s Store) RegisterWorker(id, attempt string, worker ProcessIdentity) error 
 		}
 		if job.Attempt == attempt && job.Worker != nil && sameProcess(*job.Worker, worker) {
 			// Its own registration was first; it may even have finished, and
-			// a quick worker is no failed launch.
+			// a quick worker is no failed launch. Still record WorkerLock / PIDNS
+			// when the child itself confirms its lifetime lock while running.
+			if hasLock && !job.WorkerLock && !IsTerminalStatus(job.Status) {
+				job.WorkerLock = true
+				if worker.PIDNS != "" && job.Worker.PIDNS == "" {
+					updated := *job.Worker
+					updated.PIDNS = worker.PIDNS
+					job.Worker = &updated
+				}
+				return s.Save(job)
+			}
 			return nil
 		}
 		if IsTerminalStatus(job.Status) || job.Attempt != attempt {
@@ -72,6 +105,9 @@ func (s Store) RegisterWorker(id, attempt string, worker ProcessIdentity) error 
 			return ErrAttemptSuperseded
 		}
 		job.Worker = &worker
+		if hasLock {
+			job.WorkerLock = true
+		}
 		if job.Status == StatusRunning {
 			if _, err := WriteIndexedJob(JobIndexEntry(job)); err != nil {
 				job.IndexWarning = "index worker identity: " + err.Error()

@@ -89,6 +89,7 @@ type Metadata struct {
 	FinishedAt       *time.Time            `json:"finished_at,omitempty"`
 	StopReason       string                `json:"stop_reason,omitempty"`
 	StopMessage      string                `json:"stop_message,omitempty"`
+	Seal             *jobs.SealRecord      `json:"seal,omitempty"`
 	MessagingSource  string                `json:"messaging_source,omitempty"`
 	MessagingWarning string                `json:"messaging_warning,omitempty"`
 	Version          string                `json:"version"`

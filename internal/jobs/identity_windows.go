@@ -5,7 +5,10 @@ import (
 	"syscall"
 )
 
-func bootID() string { return "" }
+func bootID() string            { return "" }
+func pidNamespace(int) string   { return "" }
+func selfPIDNamespace() string  { return "" }
+func inNestedPIDNamespace() bool { return false }
 func processStartTime(pid int) string {
 	handle, err := syscall.OpenProcess(0x1000, false, uint32(pid)) // PROCESS_QUERY_LIMITED_INFORMATION
 	if err != nil {
