@@ -400,32 +400,10 @@ func recordUsage(st *State, name string, r *Readings, source string, began, now 
 		st.Accounts[name] = a
 		return
 	}
-	// A lagging usage endpoint can still report room immediately after an
-	// explicit stop. Only a refill can override that stop.
-	refilled := false
-	for _, w := range r.Groups[QuotaGroupCodex].Windows {
-		if g.Quota == nil {
-			refilled = refilled || w.Fraction == 1
-			continue
-		}
-		for _, old := range g.Quota.Windows {
-			if old.Window == w.Window && w.Fraction > old.Fraction {
-				refilled = true
-			}
-		}
-	}
 	a.UsageFailedAt = time.Time{}
 	a.ResetOptions = nil
 	st.Accounts[name] = a
 	*st = ApplyQuota(*st, name, *r, source, now)
-	a = st.Account(name)
-	// A fresh provider reading with room supersedes a previous usage stop.
-	if refilled && a.DryUntil(Spec, QuotaGroupCodex, now).IsZero() {
-		g = a.Groups[QuotaGroupCodex]
-		g.HeldUntil, g.Stop, g.Model = time.Time{}, "", ""
-		a.Groups[QuotaGroupCodex] = g
-	}
-	st.Accounts[name] = a
 }
 
 func recordTest(st *State, name string, outcome Outcome, readings *Readings, now time.Time) []Event {

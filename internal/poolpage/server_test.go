@@ -395,7 +395,7 @@ func TestThePageViewShowsEachAccountsState(t *testing.T) {
 		"c/gemini": "needs_sign_in", "c/non-google": "needs_sign_in",
 	}
 	if agypool.QuotaReadable() {
-		want["a/non-google"] = "spent"
+		want["a/non-google"] = "at_limit"
 	}
 	for key, state := range want {
 		if states[key] != state {

@@ -85,7 +85,10 @@ type AccountGroupStatus struct {
 	Group         string       `json:"group"`
 	State         string       `json:"state"`
 	Active        bool         `json:"active,omitempty"`
+	HeldAt        time.Time    `json:"held_at,omitzero"`
 	HeldUntil     time.Time    `json:"held_until,omitzero"`
+	FreeSince     time.Time    `json:"free_since,omitzero"`
+	RefusalHeld   bool         `json:"refusal_held,omitempty"`
 	Stop          string       `json:"stop,omitempty"`
 	NextReset     time.Time    `json:"next_reset,omitzero"`
 	Slot          time.Time    `json:"slot,omitzero"`
@@ -168,6 +171,9 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 			entry.NextReset, _ = NextReset(groupState.Resets, now)
 			if state.HeldFor(spec, account, group, now, true) {
 				entry.HeldUntil, entry.Stop = state.HoldUntilFor(spec, account, group, now, true), state.HoldReasonFor(spec, account, group, now, true)
+				if now.Before(groupState.HeldUntil) {
+					entry.HeldAt = groupState.HeldAt
+				}
 			}
 			var slotHold time.Time
 			if status.QuotaReadable {
@@ -210,7 +216,16 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 			case !account.Enabled:
 				entry.State = "disabled"
 			case state.HeldFor(spec, account, group, now, true):
-				entry.State = "spent"
+				if refusalHeld, heldAt, freeSince := state.RefusalHeld(spec, account, group, now); refusalHeld {
+					entry.State = "held"
+					entry.HeldAt = heldAt
+					entry.FreeSince = freeSince
+					entry.RefusalHeld = true
+				} else if state.HeldFor(spec, account, group, now, false) {
+					entry.State = "spent"
+				} else {
+					entry.State = "at_limit"
+				}
 			case state.NeedsVerification != nil:
 				entry.State = "needs_verification"
 			case !state.NeedsSignIn.IsZero():
@@ -234,7 +249,7 @@ func View(spec *Spec, cfg Config, st State, running map[string][]RunningJob, now
 			switch status.Accounts[j].Groups[i].State {
 			case "ready":
 				summary.Ready++
-			case "spent":
+			case "spent", "held", "at_limit":
 				summary.Spent++
 			case "waiting":
 				summary.Waiting++

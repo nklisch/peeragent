@@ -123,7 +123,7 @@ func recentLoad(sessions map[string]accountpool.ClaudeSession, now time.Time) ma
 	return load
 }
 
-func (v View) splitOrder(ranked []Account, family string) accountpool.SpendOrder {
+func (v View) splitOrder(ranked []Account, family string, now time.Time) accountpool.SpendOrder {
 	order := accountpool.SpendOrder{Group: family}
 	used := map[string]bool{}
 	var rest []accountpool.Place
@@ -132,7 +132,7 @@ func (v View) splitOrder(ranked []Account, family string) accountpool.SpendOrder
 		p := accountpool.Place{Name: a.Name, State: "ready", Reason: "standby"}
 		switch {
 		case !a.available(family, false):
-			rest = append(rest, a.unavailable(family))
+			rest = append(rest, a.unavailable(family, now))
 			continue
 		case a.Name == v.Routes[family]:
 			p.Reason = "split · next new session"
@@ -148,7 +148,7 @@ func (v View) splitOrder(ranked []Account, family string) accountpool.SpendOrder
 		if a.available(family, false) {
 			order.Entries = append(order.Entries, accountpool.Place{Name: a.Name, State: "ready", Reason: "outside split"})
 		} else {
-			rest = append(rest, a.unavailable(family))
+			rest = append(rest, a.unavailable(family, now))
 		}
 	}
 	order.Finish(rest)

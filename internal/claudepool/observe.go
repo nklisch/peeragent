@@ -18,9 +18,15 @@ func recordWindows(st *accountpool.State, name string, windows []accountpool.Win
 		return
 	}
 	old := st.Account(name).Groups[general].Quota
+	var prevReadAt time.Time
+	if old != nil {
+		prevReadAt = old.ReadAt
+	}
+	fresh := make(map[string]bool, len(windows))
 	when := at
 	for i := range windows {
 		windows[i].ReadAt = at
+		fresh[windows[i].Window] = true
 	}
 	if old != nil {
 		if old.ReadAt.After(when) {
@@ -35,12 +41,68 @@ func recordWindows(st *accountpool.State, name string, windows []accountpool.Win
 				windows = append(windows, w)
 			} else if w.ReadAt.After(at) {
 				windows[i] = w
+				delete(fresh, w.Window)
 			} else if windows[i].ResetAt.IsZero() {
 				windows[i].ResetAt = w.ResetAt
 			}
 		}
 	}
 	*st = accountpool.ApplyQuota(spec, *st, name, accountpool.Readings{Groups: map[string]accountpool.GroupQuota{general: {Windows: windows}}}, source, when)
+	if !prevReadAt.IsZero() && !at.After(prevReadAt) {
+		return
+	}
+	acc := st.Account(name)
+	q := acc.Groups[general].Quota
+	if q == nil {
+		return
+	}
+	changed := false
+	for key, gs := range acc.Groups {
+		if !at.Before(gs.HeldUntil) {
+			continue
+		}
+		updated := accountpool.ApplyFreeReading(gs, at, claudeHasRoom(q, fresh, key, gs.HeldAt, at))
+		if updated.HeldUntil != gs.HeldUntil || updated.FreeReads != gs.FreeReads || updated.FreeSince != gs.FreeSince {
+			acc.Groups[key] = updated
+			changed = true
+		}
+	}
+	if changed {
+		st.Accounts[name] = acc
+	}
+}
+
+func claudeHasRoom(q *accountpool.Quota, fresh map[string]bool, key string, heldAt, at time.Time) bool {
+	if q == nil {
+		return false
+	}
+	live := q.Live(at)
+	if len(live) == 0 {
+		return false
+	}
+	sawFresh := false
+	sawModel := !model(key)
+	for _, w := range live {
+		if model(w.Window) && w.Window != key {
+			continue
+		}
+		if w.Fraction <= 0 {
+			return false
+		}
+		readAt := w.ReadAt
+		if readAt.IsZero() {
+			readAt = q.ReadAt
+		}
+		if w.Window == key && model(key) {
+			if fresh[key] && (heldAt.IsZero() || readAt.After(heldAt)) {
+				sawModel = true
+				sawFresh = true
+			}
+		} else if !model(w.Window) && fresh[w.Window] && (heldAt.IsZero() || readAt.After(heldAt)) {
+			sawFresh = true
+		}
+	}
+	return sawModel && sawFresh
 }
 
 const unified = "Anthropic-Ratelimit-Unified-"
@@ -148,10 +210,12 @@ func (g *gateway) record(name string, o observation, now time.Time) error {
 		case len(o.holds) > 0:
 			for key, t := range o.holds {
 				g := a.Groups[key]
-				if t.After(g.HeldUntil) {
+				if t.After(g.HeldUntil) || !now.Before(g.HeldUntil) {
 					g.HeldUntil = t
 					g.Stop = "provider"
 				}
+				g.HeldAt = now.UTC()
+				g.FreeSince, g.FreeReads = time.Time{}, 0
 				a.Groups[key] = g
 			}
 		case o.failover():

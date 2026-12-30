@@ -91,7 +91,7 @@ func TestClaudeOverviewAndDetails(t *testing.T) {
 	for _, order := range v.Orders {
 		p := order.Entries[0]
 		if order.Group == "fable" {
-			if p.State != "spent" || p.Reason != "fable limit until" {
+			if p.State != "at_limit" || p.Reason != "fable limit until" {
 				t.Fatal(p)
 			}
 		} else if p.State != "ready" {

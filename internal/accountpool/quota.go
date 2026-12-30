@@ -19,6 +19,149 @@ const (
 	QuotaFromProbe = "probe"
 )
 
+// RefusalLag is how long after a refusal a reading showing room must wait
+// before it counts toward lifting the hold, guarding against lagging usage
+// reports immediately after a refusal.
+const RefusalLag = 5 * time.Minute
+
+// RefusalConfirmReads is how many confirming readings (spaced by at least
+// RefusalConfirmGap) past RefusalLag are needed to lift a refusal hold early.
+const RefusalConfirmReads = 2
+
+// RefusalConfirmGap is the minimum span between the first and confirming free
+// readings past RefusalLag.
+const RefusalConfirmGap = time.Minute
+
+// SlidingMargin is the tolerance used to distinguish an unstarted rolling
+// window (whose reset sits at readAt + window length) from a fixed reset clock.
+const SlidingMargin = 2 * time.Minute
+
+// WindowLength returns the nominal length of a quota window, or 0 if unknown.
+func WindowLength(window string) time.Duration {
+	switch window {
+	case "5h":
+		return 5 * time.Hour
+	case "daily":
+		return 24 * time.Hour
+	case "weekly", "fable", "opus", "sonnet", "haiku", "apps":
+		return WeekLength
+	}
+	return 0
+}
+
+// HasFixedReset reports whether w has a fixed reset clock already ticking
+// (as opposed to an unstarted rolling window whose reset slides with readAt).
+func (w Window) HasFixedReset(readAt time.Time) bool {
+	if w.ResetAt.IsZero() {
+		return false
+	}
+	if w.Fraction < 1 {
+		return true
+	}
+	if !w.ReadAt.IsZero() {
+		readAt = w.ReadAt
+	}
+	if readAt.IsZero() {
+		return false
+	}
+	length := WindowLength(w.Window)
+	if length <= 0 {
+		return false
+	}
+	return w.ResetAt.Sub(readAt) < length-SlidingMargin
+}
+
+// HasRoom reports whether q has at least one live window at at and every live
+// window has room (> 0 remaining).
+func HasRoom(q *Quota, at time.Time) bool {
+	if q == nil {
+		return false
+	}
+	live := q.Live(at)
+	if len(live) == 0 {
+		return false
+	}
+	for _, w := range live {
+		if w.Fraction <= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// ApplyFreeReading updates a refusal hold from a strictly newer reading at at.
+// A reading showing room in every applicable window lifts the hold early once
+// RefusalConfirmReads confirming readings arrive after HeldAt+RefusalLag,
+// spaced by at least RefusalConfirmGap. Any reading without room resets the
+// confirmation count.
+func ApplyFreeReading(state GroupState, at time.Time, hasRoom bool) GroupState {
+	if !at.Before(state.HeldUntil) {
+		return state
+	}
+	if !state.HeldAt.IsZero() && !at.After(state.HeldAt) {
+		return state
+	}
+	if !hasRoom {
+		state.FreeSince, state.FreeReads = time.Time{}, 0
+		return state
+	}
+	if !state.HeldAt.IsZero() && at.Sub(state.HeldAt) < RefusalLag {
+		return state
+	}
+	if state.FreeReads == 0 {
+		state.FreeSince = at.UTC()
+		state.FreeReads = 1
+		return state
+	}
+	if at.Sub(state.FreeSince) < RefusalConfirmGap {
+		return state
+	}
+	state.FreeReads++
+	if state.FreeReads >= RefusalConfirmReads {
+		state.HeldAt, state.HeldUntil = time.Time{}, time.Time{}
+		state.FreeSince, state.FreeReads = time.Time{}, 0
+		state.Stop, state.Model = "", ""
+	}
+	return state
+}
+
+// WindowRank defines canonical display order: 5-hour first, then weekly, then
+// any model-specific or other windows.
+func WindowRank(window string) int {
+	switch window {
+	case "5h":
+		return 0
+	case "weekly":
+		return 1
+	case "fable":
+		return 2
+	case "opus":
+		return 3
+	case "sonnet":
+		return 4
+	case "haiku":
+		return 5
+	case "apps":
+		return 6
+	case "daily":
+		return 7
+	default:
+		return 8
+	}
+}
+
+// SortWindows returns a copy of windows in canonical display order (5h, weekly, ...).
+func SortWindows(windows []Window) []Window {
+	out := slices.Clone(windows)
+	slices.SortStableFunc(out, func(a, b Window) int {
+		if d := WindowRank(a.Window) - WindowRank(b.Window); d != 0 {
+			return d
+		}
+		return strings.Compare(a.Window, b.Window)
+	})
+	return out
+}
+
 // Quota is one quota group's reading on one account: each of the group's
 // limits (weekly, 5-hour, etc.), as the provider reported it.
 type Quota struct {
@@ -165,6 +308,10 @@ func ApplyQuota(spec *Spec, st State, name string, readings Readings, source str
 		if state.NewestRead.After(at) || state.Quota != nil && state.Quota.ReadAt.After(at) {
 			continue
 		}
+		var prevReadAt time.Time
+		if state.Quota != nil {
+			prevReadAt = state.Quota.ReadAt
+		}
 		newest = true
 		state.NewestRead = at
 		q := &Quota{Windows: slices.Clone(reading.Windows), ReadAt: at, Source: source}
@@ -174,7 +321,7 @@ func ApplyQuota(spec *Spec, st State, name string, readings Readings, source str
 		}
 		if state.Prime != nil && (state.Prime.Failures > 0 || state.Prime.Error != "") {
 			for _, w := range q.Live(at) {
-				if w.Window == "weekly" && w.Fraction < 1 && w.ResetAt.After(at) {
+				if w.Window == "weekly" && w.HasFixedReset(at) && w.ResetAt.After(at) {
 					state.Prime.Failures, state.Prime.FailedAt, state.Prime.Error = 0, time.Time{}, ""
 					if state.Prime.Empty() {
 						state.Prime = nil
@@ -182,6 +329,9 @@ func ApplyQuota(spec *Spec, st State, name string, readings Readings, source str
 					break
 				}
 			}
+		}
+		if spec.Provider != "claude" && (prevReadAt.IsZero() || at.After(prevReadAt)) {
+			state = ApplyFreeReading(state, at, HasRoom(q, at))
 		}
 		account.Groups[group] = state
 	}
@@ -395,15 +545,37 @@ func (a AccountState) AvailableFor(spec *Spec, account Account, group string, no
 	return !a.SignInBlocked() && !a.Cooling(now) && !a.HeldFor(spec, account, group, now, applyLimits)
 }
 
+// RefusalHeld reports whether group is held by a provider refusal while its
+// current live reading shows room in every window (within stop limits too).
+func (a AccountState) RefusalHeld(spec *Spec, account Account, group string, now time.Time) (held bool, heldAt, freeSince time.Time) {
+	state := a.Groups[group]
+	if !now.Before(state.HeldUntil) {
+		return false, time.Time{}, time.Time{}
+	}
+	if !a.DryUntilFor(spec, account, group, now, true).IsZero() {
+		return false, time.Time{}, time.Time{}
+	}
+	q := state.Quota
+	if q == nil || !spec.quotaReadable() || !HasRoom(q, now) {
+		return false, time.Time{}, time.Time{}
+	}
+	freeSince = state.FreeSince
+	if freeSince.IsZero() && (state.HeldAt.IsZero() || q.ReadAt.After(state.HeldAt)) {
+		freeSince = q.ReadAt
+	}
+	return true, state.HeldAt, freeSince
+}
+
 // WeeklyReset is when the group's weekly limit on the account refills, from
-// the latest reading of it, stale or not.
+// the latest reading of it, stale or not. A week with a fixed end and quota
+// left counts as started whatever its percentage.
 func (a AccountState) WeeklyReset(spec *Spec, group string, now time.Time) (time.Time, bool) {
 	q := a.Groups[group].Quota
 	if q == nil || !spec.quotaReadable() {
 		return time.Time{}, false
 	}
 	for _, w := range q.Live(now) {
-		if w.Window == "weekly" && w.Fraction < 1 && w.ResetAt.After(now) {
+		if w.Window == "weekly" && w.HasFixedReset(q.ReadAt) && w.ResetAt.After(now) {
 			return w.ResetAt, true
 		}
 	}
@@ -507,7 +679,7 @@ func QuotaLine(spec *Spec, st State, name string, now time.Time) string {
 		var limits []string
 		for _, w := range q.Live(now) {
 			limit := fmt.Sprintf("%s %d%%", strings.ToLower(WindowName(w.Window)), int(w.Fraction*100))
-			if w.Fraction >= 1 {
+			if !w.HasFixedReset(q.ReadAt) {
 				limit += " (" + NotStarted + ")"
 			}
 			limits = append(limits, limit)
@@ -665,4 +837,35 @@ func clock(at, now time.Time) string {
 		return local.Format("Mon 15:04")
 	}
 	return local.Format("Jan 2 15:04")
+}
+
+func dayOrClock(at, now time.Time) string {
+	local, today := at.Local(), now.Local()
+	if local.YearDay() == today.YearDay() && local.Year() == today.Year() {
+		return local.Format("15:04")
+	}
+	return local.Format("Jan 2")
+}
+
+func onDayOrAtClock(at, now time.Time) string {
+	local, today := at.Local(), now.Local()
+	if local.YearDay() == today.YearDay() && local.Year() == today.Year() {
+		return "at " + local.Format("15:04")
+	}
+	return "on " + local.Format("Jan 2")
+}
+
+// RefusalHoldSummary describes a refusal hold whose live bars currently show
+// room, in plain language shared by the page and CLI.
+func RefusalHoldSummary(heldAt, freeSince, until, now time.Time) string {
+	switch {
+	case !heldAt.IsZero() && !freeSince.IsZero():
+		return fmt.Sprintf("refused %s, readings say free since %s, trying again", onDayOrAtClock(heldAt, now), dayOrClock(freeSince, now))
+	case heldAt.IsZero() && !freeSince.IsZero():
+		return fmt.Sprintf("held until %s, readings say free since %s, trying again", clock(until, now), dayOrClock(freeSince, now))
+	case !heldAt.IsZero():
+		return fmt.Sprintf("refused %s, waiting for a fresh reading", onDayOrAtClock(heldAt, now))
+	default:
+		return "held until " + clock(until, now)
+	}
 }

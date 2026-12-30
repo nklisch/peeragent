@@ -219,7 +219,10 @@ type Verification struct {
 
 // GroupState is one quota group on one account.
 type GroupState struct {
+	HeldAt     time.Time    `json:"held_at,omitzero"`
 	HeldUntil  time.Time    `json:"held_until,omitzero"`
+	FreeSince  time.Time    `json:"free_since,omitzero"`
+	FreeReads  int          `json:"free_reads,omitempty"`
 	Stop       string       `json:"stop,omitempty"`
 	Model      string       `json:"model,omitempty"`
 	Resets     []Reset      `json:"resets,omitempty"`
@@ -322,7 +325,9 @@ func Tidy(spec *Spec, cfg Config, st State, now time.Time) State {
 		}
 		for group, state := range account.Groups {
 			if !now.Before(state.HeldUntil) {
-				state.HeldUntil, state.Stop, state.Model = time.Time{}, "", ""
+				state.HeldAt, state.HeldUntil = time.Time{}, time.Time{}
+				state.FreeSince, state.FreeReads = time.Time{}, 0
+				state.Stop, state.Model = "", ""
 			}
 			if state.Quota != nil && len(state.Quota.Live(now)) == 0 {
 				state.Quota = nil

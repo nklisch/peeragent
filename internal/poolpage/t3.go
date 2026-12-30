@@ -59,7 +59,7 @@ func T3Feed(cfg agypool.Config, status agypool.Status) T3Quota {
 				for _, w := range q.Windows {
 					window := T3Window{ID: group.Group + "-" + w.Window, Kind: t3Kind(w.Window), Label: name + " " + strings.ToLower(agypool.WindowName(w.Window)),
 						UsedPercent: math.Round((1-w.Fraction)*1000) / 10}
-					if w.Fraction < 1 {
+					if w.HasFixedReset(q.ReadAt) {
 						window.ResetsAt = iso(w.ResetAt)
 					}
 					empty = empty || w.Fraction <= 0
@@ -67,7 +67,7 @@ func T3Feed(cfg agypool.Config, status agypool.Status) T3Quota {
 				}
 			}
 			switch {
-			case group.State == "spent" && !empty:
+			case (group.State == "spent" || group.State == "at_limit" || group.State == "held") && !empty:
 				entry.Windows = append(entry.Windows, T3Window{ID: group.Group, Kind: "other", Label: name + " spent", UsedPercent: 100, ResetsAt: iso(group.HeldUntil)})
 			case group.State == "cooling":
 				entry.Windows = append(entry.Windows, T3Window{ID: group.Group + "-cooling", Kind: "other", Label: name + " cooling", UsedPercent: 100, ResetsAt: iso(account.CooldownUntil)})
@@ -147,14 +147,14 @@ func t3CodexAccounts(cfg codexpool.Config, status codexpool.Status) []T3Account 
 						Label:       "Codex " + strings.ToLower(codexpool.WindowName(w.Window)),
 						UsedPercent: math.Round((1-w.Fraction)*1000) / 10,
 					}
-					if w.Fraction < 1 {
+					if w.HasFixedReset(q.ReadAt) {
 						window.ResetsAt = iso(w.ResetAt)
 					}
 					empty = empty || w.Fraction <= 0
 					entry.Windows = append(entry.Windows, window)
 				}
 			}
-			if group.State == "spent" && !empty {
+			if (group.State == "spent" || group.State == "at_limit" || group.State == "held") && !empty {
 				entry.Windows = append(entry.Windows, T3Window{ID: "codex-spent", Kind: "other", Label: "Codex spent", UsedPercent: 100, ResetsAt: iso(group.HeldUntil)})
 			}
 		}

@@ -208,7 +208,9 @@ func (s Store) ReleaseRefilled(v View, now time.Time) error {
 			state := st.Account(a.Name)
 			for _, key := range a.refilledHolds() {
 				g := state.Groups[key]
-				g.HeldUntil, g.Stop = time.Time{}, ""
+				g.HeldAt, g.HeldUntil = time.Time{}, time.Time{}
+				g.FreeSince, g.FreeReads = time.Time{}, 0
+				g.Stop = ""
 				state.Groups[key] = g
 				st.Accounts[a.Name] = state
 			}

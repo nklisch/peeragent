@@ -125,7 +125,9 @@ func (s Store) consume(ctx context.Context, name, id string, reason claimReason)
 					delete(cfg.Accounts[i].ScheduledResets, id)
 					a := st.Account(name)
 					g := a.Groups[QuotaGroupCodex]
-					g.HeldUntil, g.Stop, g.Model = time.Time{}, "", ""
+					g.HeldAt, g.HeldUntil = time.Time{}, time.Time{}
+					g.FreeSince, g.FreeReads = time.Time{}, 0
+					g.Stop, g.Model = "", ""
 					g.Quota, g.NewestRead = nil, now
 					a.Groups[QuotaGroupCodex] = g
 					a.ResetOptions = nil

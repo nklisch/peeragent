@@ -2,6 +2,7 @@ package accountpool
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -17,6 +18,34 @@ type Place struct {
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at,omitzero"`
 	State  string    `json:"state"`
+}
+
+// NextJobReason returns the shared order wording for the idx-th ready account.
+func NextJobReason(idx int) string {
+	switch idx {
+	case 0:
+		return "next job goes here"
+	case 1:
+		return "then this one"
+	default:
+		return "after that"
+	}
+}
+
+// FormatPlaceReason renders p.Reason with its timestamp when the reason expects
+// one. Complete sentences (such as refusal summaries or ready-order lines) are
+// returned unchanged.
+func FormatPlaceReason(p Place, now time.Time) string {
+	if p.At.IsZero() {
+		return p.Reason
+	}
+	if p.Reason == "waiting for its slot" {
+		return p.Reason + " until " + clock(p.At, now)
+	}
+	if strings.HasSuffix(p.Reason, " until") || strings.HasSuffix(p.Reason, " expires") {
+		return p.Reason + " " + clock(p.At, now)
+	}
+	return p.Reason
 }
 
 // Finish appends unavailable accounts by return time, then those requiring
@@ -50,18 +79,36 @@ func Unavailable(a AccountStatus, state string, until time.Time) Place {
 		p.State, p.Reason = "disabled", "disabled"
 	case !a.Automatic:
 		p.State, p.Reason = "manual", "manual only"
+	case a.SignIn == "needs_verification":
+		p.State, p.Reason = a.SignIn, "needs verifying"
 	case a.SignIn != "signed_in":
 		p.State, p.Reason = a.SignIn, "needs sign-in"
 	case state == "waiting":
 		p.Reason, p.At = "waiting for its slot", until
 	case !a.CooldownUntil.IsZero() && !a.CooldownUntil.Before(until):
 		p.State, p.Reason, p.At = "cooling", "cooling until", a.CooldownUntil
+	case state == "at_limit" && !until.IsZero():
+		p.State, p.Reason, p.At = "at_limit", "limit reached until", until
+	case state == "at_limit":
+		p.State, p.Reason = "at_limit", "limit reached"
 	case !until.IsZero():
 		p.State, p.Reason, p.At = "spent", "spent until", until
 	default:
 		p.State, p.Reason = "unknown", "usage unavailable"
 	}
 	return p
+}
+
+func unavailableGroup(a AccountStatus, g AccountGroupStatus, until, now time.Time) Place {
+	if a.Enabled && a.Automatic && a.SignIn == "signed_in" && g.State == "held" && !until.IsZero() {
+		return Place{
+			Name:   a.Name,
+			State:  "held",
+			Reason: RefusalHoldSummary(g.HeldAt, g.FreeSince, until, now),
+			At:     until,
+		}
+	}
+	return Unavailable(a, g.State, until)
 }
 
 func spendOrder(spec *Spec, cfg Config, st State, accounts []AccountStatus, index int, now time.Time) SpendOrder {
@@ -77,10 +124,7 @@ func spendOrder(spec *Spec, cfg Config, st State, accounts []AccountStatus, inde
 		}
 		first := candidates[0]
 		tried[first.Name] = true
-		p := Place{Name: first.Name, State: "ready", Reason: "last available"}
-		if len(order.Entries) == 0 {
-			p.Reason = "taking work"
-		}
+		p := Place{Name: first.Name, State: "ready", Reason: NextJobReason(len(order.Entries))}
 		state := st.Account(first.Name)
 		if !SlotHoldUntil(spec, cfg, st, group, first.Name, now).IsZero() {
 			p.State, p.Reason = "waiting", "waiting for its slot"
@@ -90,9 +134,7 @@ func spendOrder(spec *Spec, cfg Config, st State, accounts []AccountStatus, inde
 			without.PlannedResets = nil
 			if d, _ := compareNext(spec, st, group, without, second, now); d > 0 {
 				credit, _ := state.PlannedCredit(first, now)
-				p.Reason, p.At = "marked credit expires", credit.ExpiresAt
-			} else if len(order.Entries) > 0 {
-				_, p.Reason = compareNext(spec, st, group, first, second, now)
+				p.Reason, p.At = p.Reason+" · marked credit expires", credit.ExpiresAt
 			}
 		}
 		order.Entries = append(order.Entries, p)
@@ -106,7 +148,7 @@ func spendOrder(spec *Spec, cfg Config, st State, accounts []AccountStatus, inde
 			if g.SlotHoldUntil.After(until) {
 				until = g.SlotHoldUntil
 			}
-			rest = append(rest, Unavailable(a, g.State, until))
+			rest = append(rest, unavailableGroup(a, *g, until, now))
 		} else if len(order.Entries) > 0 && order.Entries[0].Name == a.Name {
 			g.FirstByCredit = order.Entries[0].At
 		}

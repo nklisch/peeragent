@@ -978,15 +978,19 @@ when both are), as a quota stop does, and an account whose lower limit is
 below a tenth left is passed over while another candidate is above it; with
 none above it the low accounts still take jobs. A limit past its reset counts
 as refilled. A stale reading holds nothing and moves nothing; it still
-orders. A reading never lifts a stop's hold. Hosts other than Linux read no quota, and readings carried in a
+orders. A refusal holds an account until its named time or until two confirming
+later readings (past a five-minute lag guard and spaced at least a minute apart)
+show room in every applicable window, whichever comes first. Hosts other than Linux read no quota, and readings carried in a
 state file from another host steer nothing.
 
 The order is a ruling: the account whose weekly limit resets soonest goes
 first, so a week's quota is used before it is lost, and a 5-hour limit only
 steps around an account, never orders it. Within a group, candidates are
-ordered by their weekly limit's reset from agy's latest reading (known while
-that week is in use; resets within five minutes count as one); an account
-whose weekly reset is unknown comes after every known one; then lower
+ordered by their weekly limit's fixed reset from the latest reading (known
+whenever the week has a fixed end, whatever its percentage used, excluding only
+unstarted rolling windows whose reset sits a full week ahead; resets within
+five minutes count as one); an account whose weekly reset is unknown comes
+after every known one; then lower
 priority, then least recently used, then name. The first in that order takes
 every job of the group and is its active account, parallel jobs included, so
 jobs stay on one account for the prompt cache until a limit (5-hour or weekly)

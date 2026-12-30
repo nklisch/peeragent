@@ -16,6 +16,8 @@ type Account struct {
 	Canceled  bool                 `json:"canceled,omitempty"`
 	Limits    map[string]int       `json:"limits"`
 	Holds     map[string]time.Time `json:"holds,omitempty"`
+	HoldAt    map[string]time.Time `json:"hold_at,omitempty"`
+	FreeSince map[string]time.Time `json:"free_since,omitempty"`
 	SkipShort bool                 `json:"skip_short,omitempty"`
 	Subagents bool                 `json:"subagents,omitempty"`
 	// SavedResets is filled by AddSavedResets; nil means nothing noted.
@@ -78,8 +80,87 @@ func (a Account) available(family string, pinned bool) bool {
 	return !blocked && (pinned || a.Automatic && q != nil && len(q.Windows) > 0)
 }
 
-func (a Account) unavailable(family string) accountpool.Place {
+func (a Account) refusalHeldFor(family string) (held bool, heldAt, freeSince, until time.Time) {
+	key := ""
+	if t := a.Holds[general]; !t.IsZero() {
+		key, until = general, t
+	}
+	if t := a.Holds[family]; t.After(until) {
+		key, until = family, t
+	}
+	if until.IsZero() {
+		return false, time.Time{}, time.Time{}, time.Time{}
+	}
+	q := a.Groups[0].Quota
+	if q == nil || len(q.Windows) == 0 {
+		return false, time.Time{}, time.Time{}, time.Time{}
+	}
+	sawApplicable := false
+	for _, w := range q.Windows {
+		if model(w.Window) && family != w.Window {
+			continue
+		}
+		sawApplicable = true
+		if a.room(w, false) <= 1e-9 {
+			return false, time.Time{}, time.Time{}, time.Time{}
+		}
+	}
+	if !sawApplicable {
+		return false, time.Time{}, time.Time{}, time.Time{}
+	}
+	heldAt = a.HoldAt[key]
+	freeSince = a.FreeSince[key]
+	if freeSince.IsZero() && (heldAt.IsZero() || q.ReadAt.After(heldAt)) {
+		freeSince = q.ReadAt
+	}
+	return true, heldAt, freeSince, until
+}
+
+func (a Account) atSoftLimit(family string) bool {
+	if !a.Holds[general].IsZero() || !a.Holds[family].IsZero() || !a.CooldownUntil.IsZero() {
+		return false
+	}
+	q := a.Groups[0].Quota
+	if q == nil || len(q.Windows) == 0 {
+		return false
+	}
+	hitLimit := false
+	for _, w := range q.Windows {
+		if model(w.Window) && family != w.Window {
+			continue
+		}
+		if w.Fraction <= 0 {
+			return false
+		}
+		if a.room(w, false) <= 1e-9 {
+			hitLimit = true
+		}
+	}
+	return hitLimit
+}
+
+func (a Account) unavailable(family string, now time.Time) accountpool.Place {
 	blocked, until := a.blocked(family, false)
+	if a.Enabled && a.Automatic && a.SignIn == "signed_in" {
+		if refusalHeld, heldAt, freeSince, holdUntil := a.refusalHeldFor(family); refusalHeld && a.CooldownUntil.IsZero() {
+			return accountpool.Place{
+				Name:   a.Name,
+				State:  "held",
+				Reason: accountpool.RefusalHoldSummary(heldAt, freeSince, holdUntil, now),
+				At:     holdUntil,
+			}
+		}
+		if a.atSoftLimit(family) {
+			reason := "limit reached"
+			if !until.IsZero() {
+				reason = "limit reached until"
+				if a.available(general, false) {
+					reason = family + " limit until"
+				}
+			}
+			return accountpool.Place{Name: a.Name, State: "at_limit", Reason: reason, At: until}
+		}
+	}
 	p := accountpool.Unavailable(a.AccountStatus, "spent", until)
 	if blocked && p.State == "unknown" {
 		p.State, p.Reason = "spent", "limit reached"
@@ -91,14 +172,15 @@ func (a Account) unavailable(family string) accountpool.Place {
 
 func (a Account) reset(family string) time.Time {
 	var weekly time.Time
-	if a.Groups[0].Quota == nil {
+	q := a.Groups[0].Quota
+	if q == nil {
 		return weekly
 	}
-	for _, w := range a.Groups[0].Quota.Windows {
-		if w.Window == family && !w.ResetAt.IsZero() {
+	for _, w := range q.Windows {
+		if w.Window == family && w.HasFixedReset(q.ReadAt) {
 			return w.ResetAt
 		}
-		if w.Window == "weekly" {
+		if w.Window == "weekly" && w.HasFixedReset(q.ReadAt) {
 			weekly = w.ResetAt
 		}
 	}
@@ -166,7 +248,7 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 			Name: acc.Name, Priority: acc.Priority, Automatic: acc.Automatic, Enabled: acc.Enabled,
 			SignIn: "signed_in", Thresholds: t, QuotaProbeDue: now.Sub(state.QuotaProbedAt) >= interval,
 			LastUsedAt: state.LastUsedAt,
-		}, Limits: limits, Holds: map[string]time.Time{}}
+		}, Limits: limits, Holds: map[string]time.Time{}, HoldAt: map[string]time.Time{}, FreeSince: map[string]time.Time{}}
 		if acc.Claude != nil {
 			a.source = acc.Claude.Source
 			a.Canceled = acc.Claude.Canceled
@@ -192,9 +274,17 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 		for key, group := range state.Groups {
 			if group.HeldUntil.After(now) {
 				a.Holds[key] = group.HeldUntil
+				if !group.HeldAt.IsZero() {
+					a.HoldAt[key] = group.HeldAt
+				}
+				if !group.FreeSince.IsZero() {
+					a.FreeSince[key] = group.FreeSince
+				}
 			}
 		}
 		g.HeldUntil = a.Holds[general]
+		g.HeldAt = a.HoldAt[general]
+		g.FreeSince = a.FreeSince[general]
 		if q := state.Groups[general].Quota; q != nil {
 			g.Quota = &accountpool.QuotaView{Quota: *q, Stale: now.Sub(q.ReadAt) > 2*interval}
 			g.Quota.Windows = q.Live(now)
@@ -208,6 +298,11 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 			}
 		}
 		a.Groups = []accountpool.AccountGroupStatus{g}
+		if refusalHeld, heldAt, freeSince, _ := a.refusalHeldFor(general); refusalHeld {
+			a.Groups[0].HeldAt = heldAt
+			a.Groups[0].FreeSince = freeSince
+			a.Groups[0].RefusalHeld = true
+		}
 		switch {
 		case !acc.Enabled:
 			a.Groups[0].State = "disabled"
@@ -222,7 +317,11 @@ func snapshot(cfg accountpool.Config, st accountpool.State, now time.Time) View 
 		case a.available(general, false):
 			a.Groups[0].State = "ready"
 		case g.Quota != nil && len(g.Quota.Windows) > 0:
-			a.Groups[0].State = "spent"
+			if a.atSoftLimit(general) {
+				a.Groups[0].State = "at_limit"
+			} else {
+				a.Groups[0].State = "spent"
+			}
 		}
 		v.Accounts = append(v.Accounts, a)
 	}
@@ -261,7 +360,7 @@ func (v View) firstBack(family string, accounts []Account, now time.Time) {
 
 // Reuse the gateway's sticky route and failover selection, including its
 // preference for preserving Fable capacity on other subscriptions.
-func (v View) spendOrder(family string) accountpool.SpendOrder {
+func (v View) spendOrder(family string, now time.Time) accountpool.SpendOrder {
 	order := accountpool.SpendOrder{Group: family}
 	remaining := v
 	remaining.Accounts = slices.Clone(v.Accounts)
@@ -271,24 +370,16 @@ func (v View) spendOrder(family string) accountpool.SpendOrder {
 			break
 		}
 		i := slices.IndexFunc(remaining.Accounts, func(a Account) bool { return a.Name == name })
-		a := remaining.Accounts[i]
 		remaining.Accounts = slices.Delete(remaining.Accounts, i, i+1)
-		reason := "last available"
-		if len(order.Entries) == 0 {
-			reason = "taking work"
-		} else if next := remaining.Choose(family, "", ""); next != "" {
-			for _, b := range remaining.Accounts {
-				if b.Name == next {
-					_, reason = preferAccount(a, b, family)
-					break
-				}
-			}
-		}
-		order.Entries = append(order.Entries, accountpool.Place{Name: name, State: "ready", Reason: reason})
+		order.Entries = append(order.Entries, accountpool.Place{
+			Name:   name,
+			State:  "ready",
+			Reason: accountpool.NextJobReason(len(order.Entries)),
+		})
 	}
 	var rest []accountpool.Place
 	for _, a := range remaining.Accounts {
-		rest = append(rest, a.unavailable(family))
+		rest = append(rest, a.unavailable(family, now))
 	}
 	order.Finish(rest)
 	return order
@@ -317,9 +408,9 @@ func (s Store) Snapshot(now time.Time) (View, error) {
 				v.Members[family] = append(v.Members[family], a.Name)
 			}
 			v.Routes[family] = splitChoice(members, family, v.Recent)
-			v.Orders = append(v.Orders, v.splitOrder(ranked, family))
+			v.Orders = append(v.Orders, v.splitOrder(ranked, family, now))
 		} else {
-			v.Orders = append(v.Orders, v.spendOrder(family))
+			v.Orders = append(v.Orders, v.spendOrder(family, now))
 		}
 	}
 	if data, err := os.ReadFile(s.Path("gateway.pid")); err == nil {

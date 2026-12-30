@@ -408,7 +408,7 @@ func orderedAccounts[T any](accounts []T, orders []accountpool.SpendOrder, name 
 	return out
 }
 
-func printOrders(out io.Writer, orders []accountpool.SpendOrder) {
+func printOrders(out io.Writer, orders []accountpool.SpendOrder, now time.Time) {
 	for _, order := range orders {
 		if len(order.Entries) == 0 {
 			continue
@@ -419,11 +419,7 @@ func printOrders(out io.Writer, orders []accountpool.SpendOrder) {
 		}
 		fmt.Fprintf(out, "%s spend order\n", label)
 		for i, p := range order.Entries {
-			reason := p.Reason
-			if !p.At.IsZero() {
-				reason += " " + p.At.Local().Format("Jan 2 15:04")
-			}
-			fmt.Fprintf(out, "  %d. %s · %s\n", i+1, p.Name, reason)
+			fmt.Fprintf(out, "  %d. %s · %s\n", i+1, p.Name, accountpool.FormatPlaceReason(p, now))
 		}
 	}
 }
@@ -476,7 +472,7 @@ func renderPoolStatus(out io.Writer, spec *accountpool.Spec, root string, snapsh
 		fmt.Fprintln(out, line)
 	}
 	fmt.Fprintln(out)
-	printOrders(out, status.Orders)
+	printOrders(out, status.Orders, status.Now)
 	fmt.Fprintln(out)
 	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, account := range status.Accounts {
@@ -624,10 +620,10 @@ func quotaLines(group accountpool.AccountGroupStatus, status accountpool.Status)
 		return nil
 	}
 	var lines []string
-	for _, w := range q.Windows {
+	for _, w := range accountpool.SortWindows(q.Windows) {
 		line := fmt.Sprintf("%s %d%% left", accountpool.WindowName(w.Window), int(w.Fraction*100))
 		switch {
-		case w.Fraction >= 1 || w.ResetAt.IsZero():
+		case !w.HasFixedReset(q.ReadAt):
 			line += ", " + accountpool.NotStarted
 		default:
 			line += ", resets " + when(w.ResetAt, status.Now)
@@ -647,6 +643,13 @@ func quotaLines(group accountpool.AccountGroupStatus, status accountpool.Status)
 func groupState(account accountpool.AccountStatus, group accountpool.AccountGroupStatus, now time.Time) string {
 	state := group.State
 	switch group.State {
+	case "held":
+		state = accountpool.RefusalHoldSummary(group.HeldAt, group.FreeSince, group.HeldUntil, now)
+	case "at_limit":
+		state = "limit reached until " + when(group.HeldUntil, now)
+		if group.Stop != "" {
+			state += ": " + group.Stop
+		}
 	case "spent":
 		state = "spent until " + when(group.HeldUntil, now)
 		if group.Stop != "" {
@@ -665,7 +668,7 @@ func groupState(account accountpool.AccountStatus, group accountpool.AccountGrou
 	if group.Active {
 		state += " (active)"
 	}
-	if !group.NextReset.IsZero() && group.State != "spent" && (group.Quota == nil || group.Quota.Stale) {
+	if !group.NextReset.IsZero() && group.State != "spent" && group.State != "held" && (group.Quota == nil || group.Quota.Stale) {
 		state += "; next known reset " + when(group.NextReset, now)
 	}
 	return state
@@ -827,16 +830,25 @@ func claudeStatus(out io.Writer, store claudepool.Store, asJSON bool) error {
 		}
 		fmt.Fprintf(out, "Split new sessions across %d of %s · Fable independent\n", v.Split.Across, scope)
 	}
-	printOrders(out, v.Orders)
+	now := time.Now().UTC()
+	printOrders(out, v.Orders, now)
 	for _, a := range v.Accounts {
 		g := a.Groups[0]
-		fmt.Fprintf(out, "%s  %s", a.Name, g.State)
+		state := g.State
+		if g.RefusalHeld {
+			state = "held (" + accountpool.RefusalHoldSummary(g.HeldAt, g.FreeSince, g.HeldUntil, now) + ")"
+		}
+		fmt.Fprintf(out, "%s  %s", a.Name, state)
 		if g.Quota != nil {
 			if g.Quota.Stale {
 				fmt.Fprint(out, "  (stale)")
 			}
-			for _, w := range g.Quota.Windows {
-				fmt.Fprintf(out, "  %s %.0f%% left (limit %d%% used)", w.Window, w.Fraction*100, a.Limits[w.Window])
+			for _, w := range accountpool.SortWindows(g.Quota.Windows) {
+				reset := "not started"
+				if w.HasFixedReset(g.Quota.ReadAt) {
+					reset = "resets " + when(w.ResetAt, now)
+				}
+				fmt.Fprintf(out, "  %s %.0f%% left (limit %d%% used, %s)", w.Window, w.Fraction*100, a.Limits[w.Window], reset)
 			}
 		}
 		fmt.Fprintln(out)

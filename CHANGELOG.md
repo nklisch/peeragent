@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.43.5
+
+- A quota refusal now holds an account until its named reset time or until two confirming later readings (past a 5-minute lag guard, spaced at least a minute apart) show room in every applicable window, whichever comes first — across Antigravity, Codex, and Claude. Accounts whose provider returned quota early no longer stand idle until the old refusal's deadline.
+- Weekly spend ordering now counts any week with a fixed end and quota left as started, whatever its percentage used (while unstarted rolling windows whose reset sits a full week ahead stay unstarted), so the pool always uses first what would lapse first.
+- Every row on the accounts page and in `peeragent *-pool status` now reads as one consistent statement: bars always appear in the same order (5-hour, then weekly) with each bar's own reset underneath, unused windows say `not started` instead of a dash, refusal holds whose bars look free state both dates in words (`Held`, `refused on …, readings say free since …, trying again`), limits below 100% show `At limit` rather than `Spent`, and spend-order wording (`next job goes here`, `then this one`, `after that`) agrees with running job counts (`N running now`).
+
 ## v0.43.4
 
 - A parked turn whose wait is withdrawn goes on waiting for the others, and wakes once when none is left. The follower used to take a withdrawn wait for an error and leave, so whatever else the turn waited on woke nobody.

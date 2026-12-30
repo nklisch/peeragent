@@ -78,6 +78,8 @@ func Observe(spec *Spec, st State, name, model string, outcome Outcome, job stri
 		if until.After(state.HeldUntil) || !now.Before(state.HeldUntil) {
 			state.HeldUntil, state.Stop, state.Model = until.UTC(), outcome.Message, model
 		}
+		state.HeldAt = now.UTC()
+		state.FreeSince, state.FreeReads = time.Time{}, 0
 		if outcome.ResetObserved() {
 			state.Resets = AddReset(state.Resets, Reset{At: until.UTC(), Told: now})
 		}
