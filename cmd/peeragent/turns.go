@@ -238,6 +238,9 @@ func followJobService(ctx context.Context, req input.Request) error {
 		fmt.Fprintln(os.Stderr, line)
 	}
 	upgrader := app.NewFollowerUpgrade(os.Args[0])
+	if err := app.TakeParkedFollower(req.FollowJobID); err != nil {
+		say("peeragent follower: could not take back the shared follower's note: " + err.Error())
+	}
 	var (
 		res  result.Result
 		code int
@@ -250,7 +253,13 @@ func followJobService(ctx context.Context, req input.Request) error {
 			ServiceUnit:   unit,
 			Say:           say,
 			ShouldUpgrade: upgrader.Needed,
+			Park: func(turnID, cwd string) error {
+				return applicationService.ParkFollower(req.FollowJobID, req.CWD, turnID, cwd)
+			},
 		})
+		if errors.Is(err, app.ErrFollowerParked) {
+			return nil
+		}
 		if !errors.Is(err, app.ErrFollowerUpgrade) {
 			break
 		}
@@ -279,6 +288,32 @@ func followJobService(ctx context.Context, req input.Request) error {
 	}
 	say(fmt.Sprintf("peeragent follower: job %s reached %s (final turn %s)", req.FollowJobID, endKind, res.Metadata.JobID))
 	return nil
+}
+
+// waitForParkedFollowers runs the one service that waits for every job whose
+// own follower has nothing to do.
+func waitForParkedFollowers(ctx context.Context) error {
+	var mu sync.Mutex
+	say := func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		fmt.Fprintln(os.Stderr, time.Now().Format("Jan 2 15:04:05 ")+line)
+	}
+	upgrader := app.NewFollowerUpgrade(os.Args[0])
+	for {
+		err := applicationService.WaitForParked(ctx, say, upgrader.Needed)
+		if !errors.Is(err, app.ErrFollowerUpgrade) {
+			return err
+		}
+		if execErr := upgrader.Reexec(os.Args, os.Environ()); execErr != nil {
+			say("re-exec failed, continuing on current release: " + execErr.Error())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func writeTurnResults(req input.Request, results []result.Result) error {

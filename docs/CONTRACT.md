@@ -240,7 +240,16 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   `PEERAGENT_SCOPE=off` nor `PEERAGENT_FOLLOWER_SERVICE=off` is set) by a
   transient user service named `peeragent-follow-<job-id>.service` in
   `peerworkers.slice`, from its launch to its hand-off, outliving any session
-  restart (`metadata.follower_unit` and `job.follower_unit`). The unit executes
+  restart (`metadata.follower_unit` and `job.follower_unit`). Once that service
+  has waited 45 seconds in one place, on a running turn or on a wait set, it
+  leaves a note in `<state>/followers/<job-id>.json` and exits, and the one
+  service `peeragent-followers.service` waits for all such jobs, with one
+  `heavy wait` for all their heavy members. It resumes nothing itself: when a
+  turn ends or a wait set settles, it starts the job's own service again with
+  the environment of the job's launch, and that service takes the note back and
+  goes on. The shared service restarts by itself, and the notes outlive it. A
+  job counts as followed while its note stands and the shared service lives.
+  The unit executes
   the stable release link (such as `current/peeragent` beside `releases/`), and
   between wait slices (and while awaiting a running turn) re-executes itself in
   place whenever that link moves to a newer binary, so parked turns adopt new

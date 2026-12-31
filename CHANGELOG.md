@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.43.10
+
+- Jobs that only wait share one process. Each `--returns` job used to keep a service of its own for as long as it waited, some 40 threads and a new `heavy wait` every 30 seconds each. A job's service now exits after waiting 45 seconds in one place, and `peeragent-followers.service` waits for all of them with one `heavy wait`. When a turn ends or its wait set settles, the job's own service starts again, with the environment it was launched with, and resumes the turn as before. Followers of an earlier release switch over by themselves.
+- A turn parked with `--all`, or whose first failure has already happened, wakes at once. Its follower used to notice only when a 30-second slice was over.
+- `peeragent wait JOB` beside a follower reads a file to see whether the follower lives. It used to start `systemctl` every two seconds.
+
 ## v0.43.9
 
 - New jobs and manual resumes run with full access by default, including sessions previously sandboxed. Pass `--sandbox` on each launch that needs isolation. Automatic followers keep explicit sandbox requests.

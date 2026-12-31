@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -82,7 +83,58 @@ func followerServiceEnv(base []string) []string {
 	return out
 }
 
-func (systemdFollowerManager) Start(executable string, job jobs.Job) (string, error) {
+func (systemdFollowerManager) Environment() []string { return followerServiceEnv(os.Environ()) }
+
+func (m systemdFollowerManager) Start(executable string, job jobs.Job) (string, error) {
+	return m.startJob(ParkedFollower{JobID: job.ID, CWD: job.CWD, Executable: FollowerExecutable(os.Args[0], executable),
+		LogPath: followerLog(job), Env: m.Environment()})
+}
+
+func (m systemdFollowerManager) StartParked(p ParkedFollower) error {
+	unit, err := m.startJob(p)
+	if err == nil && unit == "" {
+		return errors.New("no systemd user manager")
+	}
+	return err
+}
+
+func (m systemdFollowerManager) startJob(p ParkedFollower) (string, error) {
+	directory := p.CWD
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		directory = "/" // The follower itself says what a removed folder means for its job.
+	}
+	return m.startService(FollowerUnitName(p.JobID), directory, "Peeragent follower for job "+p.JobID, p.LogPath, p.Env, []string{
+		"Restart=on-failure",
+		"RestartPreventExitStatus=4 200", // Refusal or missing working directory (CHDIR) needs the caller.
+		"RestartForceExitStatus=SIGTERM SIGHUP SIGINT SIGPIPE",
+	}, p.Executable, "--follow-job", p.JobID, "--cwd", p.CWD)
+}
+
+// EnsureShared starts the one service that waits for all parked followers. It
+// carries no job's own settings: what it wakes runs with the job's own.
+func (m systemdFollowerManager) EnsureShared(executable string) error {
+	dir, err := parkedDir()
+	if err != nil {
+		return err
+	}
+	var env []string
+	for _, entry := range m.Environment() {
+		key, _, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(key, "PEERAGENT_") && key != "HEAVY_PARENT_SESSIONS" || key == "PEERAGENT_STATE_DIR" || strings.HasPrefix(key, "PEERAGENT_TEST_") {
+			env = append(env, entry)
+		}
+	}
+	unit, err := m.startService(sharedFollowerUnitName(), "/", "Peeragent followers of all waiting jobs", filepath.Join(dir, "shared.log"), env, []string{
+		"Restart=always",
+		"StartLimitIntervalSec=0",
+	}, executable, "--follow-parked")
+	if err == nil && unit == "" {
+		return errors.New("no systemd user manager")
+	}
+	return err
+}
+
+func (m systemdFollowerManager) startService(unit, directory, about, logPath string, env, properties []string, command ...string) (string, error) {
 	if followerServiceDisabled() || !hasSystemdUserBus() {
 		return "", nil
 	}
@@ -93,8 +145,6 @@ func (systemdFollowerManager) Start(executable string, job jobs.Job) (string, er
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return "", nil
 	}
-	unit := FollowerUnitName(job.ID)
-	logPath := filepath.Join(filepath.Dir(job.LogPath), "follower.log")
 	args := []string{
 		"--user",
 		"--unit=" + unit,
@@ -102,28 +152,28 @@ func (systemdFollowerManager) Start(executable string, job jobs.Job) (string, er
 		"--collect",
 		"--quiet",
 		"--expand-environment=no",
-		"--working-directory=" + job.CWD,
-		"--description=Peeragent follower for job " + job.ID,
-		"-p", "Type=exec",
-		"-p", "CollectMode=inactive-or-failed",
-		"-p", "Restart=on-failure",
-		"-p", "RestartPreventExitStatus=4 200", // Refusal or missing working directory (CHDIR) needs the caller.
-		"-p", "RestartForceExitStatus=SIGTERM SIGHUP SIGINT SIGPIPE",
-		"-p", "RestartSec=" + followRetryPause.String(),
-		"-p", "OOMScoreAdjust=200",
-		"-p", "StandardOutput=append:" + logPath,
-		"-p", "StandardError=append:" + logPath,
+		"--working-directory=" + directory,
+		"--description=" + about,
 	}
-	for _, entry := range followerServiceEnv(os.Environ()) {
+	for _, property := range append([]string{
+		"Type=exec",
+		"CollectMode=inactive-or-failed",
+		"RestartSec=" + followRetryPause.String(),
+		"OOMScoreAdjust=200",
+		"StandardOutput=append:" + logPath,
+		"StandardError=append:" + logPath,
+	}, properties...) {
+		args = append(args, "-p", property)
+	}
+	for _, entry := range env {
 		args = append(args, "--setenv="+entry)
 	}
-	launchExe := FollowerExecutable(os.Args[0], executable)
-	args = append(args, "--", launchExe, "--follow-job", job.ID, "--cwd", job.CWD)
+	args = append(append(args, "--"), command...)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, runner, args...).CombinedOutput()
 	if err != nil {
-		if (systemdFollowerManager{}).Active(context.Background(), unit) {
+		if unitActive(context.Background(), unit) {
 			return unit, nil
 		}
 		msg := strings.TrimSpace(string(out))
@@ -135,10 +185,19 @@ func (systemdFollowerManager) Start(executable string, job jobs.Job) (string, er
 	return unit, nil
 }
 
+// Active reads the parked follower's note before it asks systemd: a listener
+// asks every two seconds, and nearly every job it listens to is parked.
 func (systemdFollowerManager) Active(ctx context.Context, unit string) bool {
 	if !isValidFollowerUnit(unit) || !hasSystemdUserBus() {
 		return false
 	}
+	if parkedFollower(unit) {
+		return sharedFollowerLives() || unitActive(ctx, sharedFollowerUnitName())
+	}
+	return unitActive(ctx, unit)
+}
+
+func unitActive(ctx context.Context, unit string) bool {
 	control, err := exec.LookPath("systemctl")
 	if err != nil {
 		return false

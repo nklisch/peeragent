@@ -481,6 +481,9 @@ type WaitRequest struct {
 	ServiceUnit   string
 	Say           func(string)
 	ShouldUpgrade func() bool
+	// Park hands a wait that has lasted FollowParkAfter to the shared follower,
+	// naming the turn it stands at. Follow then returns ErrFollowerParked.
+	Park func(turnID, cwd string) error
 }
 
 // Follow waits for a job's turn to end and resumes each suspended turn once,
@@ -495,7 +498,7 @@ func (s *Service) Follow(ctx context.Context, req WaitRequest) (result.Result, i
 	for {
 		res, code, err := s.follow(ctx, &req)
 		if !errors.Is(err, jobs.ErrLockBusy) || ctx.Err() != nil {
-			if err != nil && ctx.Err() == nil && !errors.Is(err, ErrFollowerUpgrade) {
+			if err != nil && ctx.Err() == nil && !errors.Is(err, ErrFollowerUpgrade) && !errors.Is(err, ErrFollowerParked) {
 				s.tellGivenUp(ctx, req, err)
 			}
 			return res, code, err
@@ -557,9 +560,18 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 			return result.Result{}, 0, ErrFollowerUpgrade
 		}
 		req.JobID, req.CWD = id, cwd
-		res, err := s.awaitTerminal(ctx, JobRequest{CWD: cwd, JobID: id}, say, req.ShouldUpgrade)
+		waiting, stopParking := req.parkLater(ctx)
+		res, err := s.awaitTerminal(waiting, JobRequest{CWD: cwd, JobID: id}, say, req.ShouldUpgrade)
+		parks := errors.Is(context.Cause(waiting), errFollowerParks)
+		stopParking()
 		if errors.Is(err, ErrFollowerUpgrade) {
 			return result.Result{}, 0, ErrFollowerUpgrade
+		}
+		if parks && err != nil && ctx.Err() == nil {
+			if req.parked(id, cwd, say) {
+				return result.Result{}, 0, ErrFollowerParked
+			}
+			continue
 		}
 		if err != nil {
 			return res, WaitExitRefused, err
@@ -675,10 +687,20 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		if err != nil {
 			say("peeragent wait: could not note this follower, waiting all the same: " + err.Error())
 		}
-		waiting, stop := waitUntilClaimed(ctx, store, id, end.WaitSet)
+		parking, stopParking := req.parkLater(ctx)
+		waiting, stop := waitUntilClaimed(parking, store, id, end.WaitSet)
 		outcome := waiter.waitMembersWithOutcome(waiting, *end.WaitSet)
-		moved := movedMeanwhile(waiting)
+		moved, parks := movedMeanwhile(waiting), errors.Is(context.Cause(waiting), errFollowerParks)
 		stop(nil)
+		stopParking()
+		if parks && ctx.Err() == nil {
+			parked := req.parked(id, workdir, say)
+			leave()
+			if parked {
+				return result.Result{}, 0, ErrFollowerParked
+			}
+			continue
+		}
 		leave()
 		if ctx.Err() != nil {
 			return res, WaitExitRefused, ctx.Err()
@@ -699,6 +721,24 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		say(fmt.Sprintf("peeragent wait: resumed job %s as job %s", id, next))
 		id, cwd = next, workdir
 	}
+}
+
+// parkLater ends the returned context once a wait has lasted FollowParkAfter,
+// where this follower can hand it over.
+func (r *WaitRequest) parkLater(ctx context.Context) (context.Context, func()) {
+	if r.Park == nil {
+		return ctx, func() {}
+	}
+	waiting, end := context.WithTimeoutCause(ctx, FollowParkAfter, errFollowerParks)
+	return waiting, end
+}
+
+func (r *WaitRequest) parked(id, cwd string, say func(string)) bool {
+	err := r.Park(id, cwd)
+	if err != nil {
+		say(fmt.Sprintf("peeragent follower: job %s waits in its own service: %v", id, err))
+	}
+	return err == nil
 }
 
 // activeFollowerService returns the active per-job follower user service unit

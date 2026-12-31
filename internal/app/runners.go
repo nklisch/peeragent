@@ -92,6 +92,7 @@ type heavyWaitResult struct {
 			Code   string `json:"code"`
 			Facts  struct {
 				Message string `json:"message"`
+				Handle  string `json:"handle"`
 			} `json:"facts"`
 		} `json:"cause"`
 	} `json:"contract"`
@@ -299,13 +300,17 @@ type heavyWaiter struct {
 	run           func(context.Context, string, string, ...string) (int, string, string)
 	say           func(string)
 	shouldUpgrade func() bool
+	hub           *heavyHub // asks for every wait in this process at once
 	warned        bool
 }
 
 // A fresh wait re-reads heavy's records after a scheduler restart. Bound the
 // client separately because an unreachable scheduler can outlast --longest.
 func (w *heavyWaiter) slice(ctx context.Context, members []jobs.WaitMember, first bool, longest time.Duration) map[string]heavyAnswer {
-	args := []string{"wait", "--json", "--longest", longest.String()}
+	if w.hub != nil {
+		return w.hub.ask(ctx, members, longest)
+	}
+	args := []string{"wait", "--json", "--longest", heavyDuration(longest)}
 	if !first {
 		args = append(args, "--all")
 	}
@@ -688,8 +693,14 @@ func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first, fai
 
 func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember, first, failFast bool) (map[string]heavyAnswer, bool) {
 	results := make(map[string]heavyAnswer)
+	// What has ended already is known at once. A slice for all of them says nothing until its time is up.
+	longest, after := time.Second, heavySliceDuration
+	if w.hub != nil { // It answers with each end, and holds one client however long this waits.
+		longest, after = hubLongest, hubLongest
+	}
 	for len(pending) > 0 {
-		answers := w.slice(ctx, pending, first, heavySliceDuration)
+		answers := w.slice(ctx, pending, first, longest)
+		longest = after
 		if w.shouldUpgrade != nil && w.shouldUpgrade() {
 			return results, true
 		}

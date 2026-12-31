@@ -54,6 +54,9 @@ func TestMain(m *testing.M) {
 	}
 	if testHelperMainRequested(os.Getenv("PEERAGENT_TEST_HELPER_MAIN"), os.Args) {
 		recordTestWorkerPID()
+		if after, err := time.ParseDuration(os.Getenv("PEERAGENT_TEST_PARK_AFTER")); err == nil {
+			app.FollowParkAfter = after
+		}
 		if len(os.Args) > 1 && os.Args[1] == "--job-run" && os.Getenv("PEERAGENT_FAKE_WORKER_EXIT") == "1" {
 			fmt.Fprintln(os.Stderr, "fake worker exited before writing its result")
 			os.Exit(23)

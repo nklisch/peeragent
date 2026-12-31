@@ -245,7 +245,7 @@ func isWorkerArgs(args []string) bool {
 		if arg == "--" {
 			return false
 		}
-		if arg == "--job-run" || arg == "--follow-job" {
+		if arg == "--job-run" || arg == "--follow-job" || arg == "--follow-parked" {
 			return true
 		}
 	}
@@ -347,6 +347,9 @@ func runCommand(parent context.Context, args []string) (runErr error) {
 	}
 	if req.JobRunID != "" {
 		return runAsyncJob(req)
+	}
+	if req.FollowParked {
+		return waitForParkedFollowers(ctx)
 	}
 	if req.FollowJobID != "" {
 		return followJobService(ctx, req)

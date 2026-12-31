@@ -72,11 +72,13 @@ type Request struct {
 	JobRunAttempt string
 	// FollowJobID runs the per-job follower user service (--follow-job).
 	FollowJobID string
-	StatusJobID string
-	ResultJobID string
-	WaitJobID   string
-	CancelJobID string
-	Help        bool
+	// FollowParked runs the shared follower user service (--follow-parked).
+	FollowParked bool
+	StatusJobID  string
+	ResultJobID  string
+	WaitJobID    string
+	CancelJobID  string
+	Help         bool
 	// Key and Returns ride a launch: the caller's key for this turn, and the
 	// kind of report the turn hands back with finish --report.
 	Key     string
@@ -182,7 +184,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 
 	taskText := strings.Join(parts, "\n\n")
 	controlRequest := len(parsed.statusIDs) > 0 || len(parsed.waitAnyIDs) > 0 || parsed.statusJobID != "" || parsed.resultJobID != "" ||
-		parsed.waitJobID != "" || parsed.cancelJobID != "" || parsed.jobRunID != "" || parsed.followJobID != ""
+		parsed.waitJobID != "" || parsed.cancelJobID != "" || parsed.jobRunID != "" || parsed.followJobID != "" || parsed.followParked
 	// A mistyped control command must not launch an editing agent in a worktree.
 	// Explicit task delimiters and prompt files disambiguate legitimate prose.
 	if !controlRequest && !parsed.literalTask && parsed.promptFile == "" {
@@ -262,6 +264,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		JobRunID:               parsed.jobRunID,
 		JobRunAttempt:          parsed.jobRunAttempt,
 		FollowJobID:            parsed.followJobID,
+		FollowParked:           parsed.followParked,
 		StatusJobID:            parsed.statusJobID,
 		ResultJobID:            parsed.resultJobID,
 		WaitJobID:              parsed.waitJobID,
@@ -344,6 +347,7 @@ func shouldReadStdin(stdin io.Reader, parsed parsedArgs) bool {
 		parsed.promptFile == "" &&
 		parsed.jobRunID == "" &&
 		parsed.followJobID == "" &&
+		!parsed.followParked &&
 		parsed.statusJobID == "" &&
 		parsed.resultJobID == "" &&
 		parsed.waitJobID == "" &&
@@ -398,6 +402,7 @@ type parsedArgs struct {
 	jobRunID                string
 	jobRunAttempt           string
 	followJobID             string
+	followParked            bool
 	statusJobID             string
 	resultJobID             string
 	waitJobID               string
@@ -513,6 +518,8 @@ func parseArgs(args []string) (parsedArgs, error) {
 		case "--follow-job":
 			i++
 			parsed.followJobID = args[i]
+		case "--follow-parked":
+			parsed.followParked = true
 		case "--status", "--wait-any":
 			var ids []string
 			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {

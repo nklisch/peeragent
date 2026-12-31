@@ -251,7 +251,8 @@ result of the turn that finally hands back, with
 `turn_end` (`finished` with the report it declared through `--returns`, or
 `unfinished`, `canceled`, `limited`, `failed`). A job launched asynchronously
 with `--returns` is followed by a per-job systemd user service
-(`peeragent-follow-<job-id>.service`, outliving session restarts), and
+(`peeragent-follow-<job-id>.service`, outliving session restarts; while the
+job only waits, `peeragent-followers.service` waits for it and every other), and
 `peeragent wait <job-id>` only listens beside it. `unfinished` is a normal exit
 without the declared report, or with heavy jobs it submitted still running:
 `turn_end.reason` says which. A turn's processes end with the turn; to leave
