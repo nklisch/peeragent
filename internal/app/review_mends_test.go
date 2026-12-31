@@ -54,7 +54,8 @@ func TestAJobCanceledWhileItsLaunchAsksGitNeverStarts(t *testing.T) {
 	bin := t.TempDir()
 	reached := filepath.Join(bin, "reached")
 	goOn := filepath.Join(bin, "go-on")
-	script := "#!/bin/sh\ntouch " + reached + "\nwhile [ ! -e " + goOn + " ]; do sleep 0.02; done\nexit 1\n"
+	// It outlives a test that is stopped halfway: with its folder gone the word to go on can never come.
+	script := "#!/bin/sh\ntouch " + reached + "\nwhile [ -e " + reached + " ] && [ ! -e " + goOn + " ]; do sleep 0.02; done\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
