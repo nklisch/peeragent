@@ -26,19 +26,14 @@ func latestSessionJob(previous []jobs.Job) (jobs.Job, bool) {
 
 // resumeOptions reuses session discovery from the launch guard. Creation time
 // orders turns; progress updates on an older turn must not make it the latest.
-// A resume keeps the latest job's model, effort and access mode, each unless
+// A resume keeps the latest job's model and effort, each unless
 // the launch named its own.
 func resumeOptions(delegation input.Delegation, previous []jobs.Job) (input.Delegation, string, error) {
-	if delegation.Resume == "" || !delegation.InheritEffort && !delegation.InheritModel && !delegation.InheritAccess {
+	if delegation.Resume == "" || !delegation.InheritEffort && !delegation.InheritModel {
 		return delegation, "", nil
 	}
 	latest, ok := latestSessionJob(previous)
 	if !ok {
-		// With no earlier job, an access mode left unnamed is a new job's default.
-		delegation.InheritAccess = false
-		if !delegation.InheritEffort && !delegation.InheritModel {
-			return delegation, "", nil
-		}
 		// A model left to the earlier job has nothing to come from.
 		if delegation.InheritModel {
 			return delegation, "", errors.New(input.ResumeSessionNotFound + delegation.Resume + "; name the model to resume it with, with --model")
@@ -50,10 +45,6 @@ func resumeOptions(delegation input.Delegation, previous []jobs.Job) (input.Dele
 	}
 	if delegation.InheritModel {
 		delegation.Model = latest.Spec.Model
-	}
-	if delegation.InheritAccess {
-		delegation.FullAccess = latest.Spec.FullAccess || latest.Spec.Access == "full-access"
-		delegation.InheritAccess = false
 	}
 	model, effort, err := input.NormalizeModelAndEffort(delegation.Agent, delegation.Model, delegation.Effort)
 	if err != nil {

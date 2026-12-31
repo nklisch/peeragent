@@ -65,7 +65,6 @@ type Request struct {
 	Model                  string
 	InheritEffort          bool
 	InheritModel           bool
-	InheritAccess          bool
 	Resume                 string
 	Async                  bool
 	JobRunID               string
@@ -209,7 +208,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		TaskText:        taskText,
 		CWD:             parsed.cwd,
 		Agent:           parsed.agent,
-		FullAccess:      parsed.fullAccess,
+		FullAccess:      !parsed.sandbox,
 		Profile:         parsed.profile,
 		Account:         parsed.account,
 		Effort:          parsed.effort,
@@ -217,8 +216,6 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		Resume:          parsed.resume,
 		Key:             parsed.key,
 		Returns:         parsed.returns,
-		// A resume that names no access mode keeps the earlier job's.
-		InheritAccess: parsed.resume != "" && !parsed.sandbox && !parsed.fullAccess && !parsed.worktree,
 	}
 	if controlRequest && strings.TrimSpace(delegation.TaskText) == "" {
 		// Control operations have no delegation task, but still pass their
@@ -259,7 +256,6 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		Model:                  delegation.Model,
 		InheritEffort:          delegation.InheritEffort,
 		InheritModel:           delegation.InheritModel,
-		InheritAccess:          delegation.InheritAccess,
 		Resume:                 delegation.Resume,
 		ResumeAccount:          parsed.resumeAccount,
 		Async:                  parsed.async,

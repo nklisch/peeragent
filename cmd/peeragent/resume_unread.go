@@ -68,9 +68,6 @@ func resumeUnreadArgs(ctx context.Context, args []string) ([]string, error) {
 		dir = cwd
 	}
 	resumed := []string{"--resume", session, "--agent", job.Spec.Agent, "--cwd", dir, "--async"}
-	if job.Spec.FullAccess {
-		resumed = append(resumed, "--full-access")
-	}
 	if job.Spec.Profile != "" {
 		resumed = append(resumed, "--profile", job.Spec.Profile)
 	}

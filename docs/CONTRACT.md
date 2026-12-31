@@ -90,9 +90,9 @@ Options:
   and login recovery each allow one immediate continuation within this shared budget.
 - `--capacity-backoff <duration>`: Positive delay between capacity retries,
   default `10m`. Requires `--async --agent codex`, including with `--resume`.
-- `--sandbox`: Use the default target mode. For Gemini this enables terminal
+- `--sandbox`: Request target isolation. For Gemini this enables terminal
   containment while tool permissions remain auto-approved for headless autonomy.
-- `--full-access`: Remove target sandboxing. Gemini still auto-approves tools in
+- `--full-access`: Run without sandboxing (default). Gemini still auto-approves tools in
   either mode; full access additionally removes its terminal sandbox.
   A new job without either flag runs in the default mode; a `--resume` without
   either runs in the access mode of the session's most recent peeragent job.
@@ -150,8 +150,7 @@ Options:
   `--agent` to distinguish sessions shared by multiple agents. Unknown IDs and
   jobs without a usable session exit 2 before launch, even with both flags.
 
-  Both forms inherit the session's latest effort and access mode. Override these
-  with `--effort` and `--full-access` or `--sandbox`. Use `--cwd` to change the
+  Both forms inherit the latest effort unless overridden with `--effort`. Resumes use full access unless you pass `--sandbox`. Use `--cwd` to change the
   working directory, for example when the original worktree was removed.
 - `--cwd <path>`: Set the repository root, overriding the indexed job or session
   directory. Paths resolve to absolute paths before target invocation. If a job
@@ -779,7 +778,7 @@ clone, or sandbox copy unless explicitly requested.
 
 ## Target Invocation
 
-Codex (when a Codex model is selected):
+Sandboxed Codex:
 
 ```text
 codex exec --json --cd <repo> --sandbox workspace-write \
@@ -787,7 +786,7 @@ codex exec --json --cd <repo> --sandbox workspace-write \
   -c approval_policy="on-request" -c approvals_reviewer="auto_review" ...
 ```
 
-Default Gemini:
+Sandboxed Gemini:
 
 ```text
 agy acp --log-file <job>/agy-acp-<n>.log --sandbox \

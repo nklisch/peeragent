@@ -370,7 +370,7 @@ Do not claim success unless the wrapper reports `success`.
 - `--async`, `--retry-capacity <N>`, `--capacity-backoff <duration>` — async
   execution and Codex capacity recovery.
 - `--account <name>` — Gemini or Codex: run on that pool account and no other.
-- `--cwd <path>`, `--prompt-file <path>`, `--profile <name>`, `--full-access`,
+- `--cwd <path>`, `--prompt-file <path>`, `--profile <name>`, `--full-access` (default), `--sandbox`,
   `--keep-terminal-env`, `--no-preamble`, `--worktree` (reserved),
   `--json` / `--text`.
 

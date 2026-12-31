@@ -100,14 +100,11 @@ func TestAResumeOfAnUnknownSessionStartsNothing(t *testing.T) {
 	}
 }
 
-// A resume that names no access mode runs with the access of the session's
-// latest job, read from its record or, once its worktree is removed, from the
-// per-user index; --sandbox and --full-access override it.
-func TestAResumeKeepsTheLatestJobsAccess(t *testing.T) {
+func TestAccessDefaultsToFullOnLaunchAndResume(t *testing.T) {
 	_, record := fakeCodexEnvironment(t)
 	t.Setenv("PEERAGENT_FAKE_MODE", "messaging")
 	first, replacement := t.TempDir(), t.TempDir()
-	if res := cliResult(t, first, "--agent", "codex", "--model", "terra", "--full-access", "work"); res.Metadata.Access != "full-access" {
+	if res := cliResult(t, first, "--agent", "codex", "--model", "terra", "work"); res.Metadata.Access != "full-access" {
 		t.Fatalf("first job access = %q", res.Metadata.Access)
 	}
 	for _, step := range []struct {
@@ -116,7 +113,7 @@ func TestAResumeKeepsTheLatestJobsAccess(t *testing.T) {
 	}{
 		{"keeps full access", first, "full-access", nil},
 		{"sandbox overrides", first, "default", []string{"--sandbox"}},
-		{"keeps the sandbox it was last given", first, "default", nil},
+		{"sandbox applies only when requested", first, "full-access", nil},
 		{"full access overrides", first, "full-access", []string{"--full-access"}},
 		{"keeps full access from the index once the worktree is gone", replacement, "full-access", nil},
 	} {

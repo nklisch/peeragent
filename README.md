@@ -50,7 +50,7 @@ agy plugin install https://github.com/nklisch/peeragent/tree/main/plugin
 Pi:
 
 ```sh
-pi install git:github.com/nklisch/peeragent@v0.43.8
+pi install git:github.com/nklisch/peeragent@v0.43.9
 ```
 
 The Pi package loads the `peer` skill from `plugin/skills`, so its wrapper
@@ -303,8 +303,7 @@ A session ID uses the latest job's model unless you supply `--model`. Use
 `--agent` to distinguish sessions shared by multiple agents. Unknown IDs and
 jobs without a usable session exit 2 before launch, even with both flags.
 
-Both forms inherit the session's latest effort and access mode. Override these
-with `--effort` and `--full-access` or `--sandbox`. Use `--cwd` to change the
+Both forms inherit the latest effort unless overridden with `--effort`. Resumes use full access unless you pass `--sandbox`. Use `--cwd` to change the
 working directory, for example when the original worktree was removed.
 Launch and result metadata show
 the resolved options. A new job must name `--agent` and `--model`; only a resume may omit them.
@@ -676,8 +675,8 @@ If the Pi smoke test fails, configure Pi with `ZAI_API_KEY` or `/login` for the
 ZAI provider, then retry. Peeragent's Z.AI target always uses `glm-5.2`; it does
 not expose the other Z.AI models Pi may know about.
 
-Default execution uses each target CLI's autonomous mode in the current
-checkout:
+New and resumed jobs run with full access by default. Use trusted tasks and
+repositories. Pass `--sandbox` to request the following target modes in the current checkout.
 
 ```text
 codex exec --json --cd <repo> --sandbox workspace-write ...
@@ -687,8 +686,7 @@ claude --print --output-format json --permission-mode auto --add-dir <repo> ...
 pi --provider zai --model glm-5.2 --thinking <effort> --no-session -p ...
 ```
 
-You can pass `--sandbox` explicitly to select that same default mode where the
-target CLI has one. Gemini needs `--dangerously-skip-permissions` so it can run
+Gemini needs `--dangerously-skip-permissions` so it can run
 shell commands and tests without an unavailable interactive prompt; its prompt,
 mode, model and effort travel over the ACP session on stdin, never as arguments. Peeragent combines that auto-approval with Antigravity's terminal
 sandbox and `accept-edits` mode. The sandbox contains spawned terminal
@@ -699,9 +697,8 @@ a Gemini delegation as a trusted local agent even without peeragent's
 no separate peeragent sandbox flag, so its delegation requires the same trusted
 repository and machine context.
 
-A `--resume` that names neither `--full-access` nor `--sandbox` keeps the access
-mode of the session's most recent job. Use full access only for a trusted repo
-and an explicit reason:
+A parked job keeps an explicit sandbox when it wakes automatically. For a
+manual resume, request `--sandbox` again to keep isolation.
 
 ```sh
 bin/peeragent --agent claude --model opus --full-access "Run the trusted local migration."
@@ -1212,23 +1209,23 @@ published as downloadable archives for manual install.
 Build release archives locally:
 
 ```sh
-make release VERSION=0.43.8
+make release VERSION=0.43.9
 ```
 
 That writes:
 
 ```text
-dist/release/peeragent_0.43.8_linux_amd64.tar.gz
-dist/release/peeragent_0.43.8_linux_arm64.tar.gz
-dist/release/peeragent_0.43.8_darwin_amd64.tar.gz
-dist/release/peeragent_0.43.8_darwin_arm64.tar.gz
+dist/release/peeragent_0.43.9_linux_amd64.tar.gz
+dist/release/peeragent_0.43.9_linux_arm64.tar.gz
+dist/release/peeragent_0.43.9_darwin_amd64.tar.gz
+dist/release/peeragent_0.43.9_darwin_arm64.tar.gz
 dist/release/checksums.txt
 ```
 
 Publish a GitHub release from a machine with `gh` authenticated:
 
 ```sh
-make publish-release VERSION=0.43.8
+make publish-release VERSION=0.43.9
 ```
 
 The GitHub Actions workflow in `.github/workflows/release.yml` also publishes
@@ -1285,7 +1282,7 @@ to 10,000 entries. Use `--jobs --all` to recover a retained session ID.
 Peeragent runs Gemini with `--dangerously-skip-permissions` because a job has
 nobody to answer tool approvals. Without auto-approval, ordinary test
 and build commands are soft-denied and autonomous coding is not viable. The
-default also passes `--sandbox`, which contains terminal processes. Direct file
+optional sandbox mode passes `--sandbox`, which contains terminal processes. Direct file
 tools are not contained by that terminal sandbox and can write outside the
 workspace when permissions are skipped, so use Gemini only with repositories
 and task prompts you trust. `--full-access` removes the remaining terminal

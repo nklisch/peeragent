@@ -127,7 +127,9 @@ type ExecSpec struct {
 	Resume          string        `json:"resume,omitempty"`
 	JSON            bool          `json:"json"`
 	FullAccess      bool          `json:"full_access,omitempty"`
-	Worktree        bool          `json:"worktree,omitempty"`
+	// A parked task keeps an explicit sandbox. Older jobs used the same access label for the implicit default.
+	SandboxRequested bool `json:"sandbox_requested,omitempty"`
+	Worktree         bool `json:"worktree,omitempty"`
 	// Account pins a Gemini job to one pool account; ResumeAccount is the
 	// account the resumed session lives on, found at launch.
 	Account       string `json:"account,omitempty"`

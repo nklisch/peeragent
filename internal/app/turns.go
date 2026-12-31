@@ -969,7 +969,7 @@ func resumeDelegation(job jobs.Job, claim jobs.ResumeClaim, prompt string) input
 		TaskText:        prompt,
 		CWD:             claim.CWD,
 		Agent:           job.Spec.Agent,
-		FullAccess:      job.Spec.FullAccess || job.Spec.Access == "full-access",
+		FullAccess:      !job.Spec.SandboxRequested,
 		Profile:         job.Spec.Profile,
 		Model:           job.Spec.Model,
 		Effort:          job.Spec.Effort,

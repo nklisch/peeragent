@@ -106,8 +106,7 @@ ZAI provider and retry.
   `--agent` to distinguish sessions shared by multiple agents. Unknown IDs and
   jobs without a usable session exit 2 before launch, even with both flags.
 
-  Both forms inherit the session's latest effort and access mode. Override these
-  with `--effort` and `--full-access` or `--sandbox`. Use `--cwd` to change the
+  Both forms inherit the latest effort unless overridden with `--effort`. Resumes use full access unless you pass `--sandbox`. Use `--cwd` to change the
   working directory, for example when the original worktree was removed.
 - Full terminal result JSON keeps its separate 14-day archive and takes
   precedence over the compact fallback.

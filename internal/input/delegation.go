@@ -19,22 +19,19 @@ type Delegation struct {
 	KeepTerminalEnv        bool
 	AllowConcurrentSession bool
 	// IfIdle refuses a resume of a session with a running or a parked turn.
-	IfIdle bool
-	RetryCapacity          int
-	CapacityBackoff        time.Duration
-	TaskText               string
-	CWD                    string
-	Agent                  string
-	FullAccess             bool
-	Profile                string
-	Effort                 string
-	Model                  string
-	InheritEffort          bool
-	InheritModel           bool
-	// InheritAccess is a resume that named no access mode (--full-access,
-	// --sandbox): it runs with the access of the session's latest job.
-	InheritAccess bool
-	Resume        string
+	IfIdle          bool
+	RetryCapacity   int
+	CapacityBackoff time.Duration
+	TaskText        string
+	CWD             string
+	Agent           string
+	FullAccess      bool
+	Profile         string
+	Effort          string
+	Model           string
+	InheritEffort   bool
+	InheritModel    bool
+	Resume          string
 	// Account pins a Gemini job to one pool account; ResumeAccount is the
 	// account a resumed session lives on, found at launch.
 	Account       string

@@ -113,8 +113,7 @@ A session ID uses the latest job's model unless you supply `--model`. Use
 `--agent` to distinguish sessions shared by multiple agents. Unknown IDs and
 jobs without a usable session exit 2 before launch, even with both flags.
 
-Both forms inherit the session's latest effort and access mode. Override these
-with `--effort` and `--full-access` or `--sandbox`. Use `--cwd` to change the
+Both forms inherit the latest effort unless overridden with `--effort`. Resumes use full access unless you pass `--sandbox`. Use `--cwd` to change the
 working directory, for example when the original worktree was removed.
 Resolved model and effort
 are saved with the job and exposed in launch/result metadata. A new job names
@@ -148,9 +147,7 @@ ordered conversation after the final message. See [Messaging](MESSAGING.md).
 
 ### Sandbox
 
-Sandbox execution is the default target CLI mode. The caller may pass
-`--sandbox` explicitly to choose the same mode used when no access flag is
-supplied. Gemini combines the native terminal sandbox, `accept-edits`, and
+Pass `--sandbox` for target isolation. Gemini combines the native terminal sandbox, `accept-edits`, and
 `--dangerously-skip-permissions`: a job has nobody to answer permission prompts,
 so auto-approval is required to run tests autonomously. Antigravity's sandbox
 contains terminal processes but not its direct file tools, which may write
@@ -160,7 +157,7 @@ tool environment.
 
 ### Full Access
 
-Full access is explicit. The caller must request it with `--full-access`.
+Full access is the default. The caller may state it explicitly with `--full-access`.
 Full access is appropriate only when the user intentionally trusts the
 repository and machine context.
 
@@ -169,7 +166,7 @@ repository and machine context.
 The default execution uses the same checkout and working tree as the host. It
 does not create a git worktree or sandboxed copy.
 
-Target invocations (Codex shown with a selected model tier):
+Sandbox invocations (Codex shown with a selected model tier):
 
 ```text
 codex exec --json --cd <repo> --sandbox workspace-write \
@@ -316,15 +313,8 @@ and scope across targets, launch modes and platforms.
 
 ## Safety Boundaries
 
-The project treats same-checkout execution and no-sandbox execution as different
-decisions.
-
-Same-checkout execution is the default. No-sandbox or full-access execution is
-not.
-
-The wrapper keeps the user in control by making high-risk modes explicit and
-reporting what the target agent did. It does not pretend that a target agent's
-approval classifier is a security guarantee.
+Jobs run in the same checkout with full access by default. Use trusted inputs.
+Request `--sandbox` for the isolation the selected target offers.
 
 ## Non-Goals
 

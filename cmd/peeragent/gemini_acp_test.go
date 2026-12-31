@@ -84,7 +84,7 @@ func TestGeminiTurnRunsOverACP(t *testing.T) {
 
 	entries := fakeagy.Read(t, record)
 	start := entries[0]
-	want := []string{"acp", "--log-file", res.Metadata.AgentLogPath, "--sandbox", "--dangerously-skip-permissions", "--add-dir", cwd}
+	want := []string{"acp", "--log-file", res.Metadata.AgentLogPath, "--dangerously-skip-permissions", "--add-dir", cwd}
 	if !slices.Equal(start.Args, want) || start.JobID != job.ID {
 		t.Fatalf("agy started with %q job %q, want %q job %q", start.Args, start.JobID, want, job.ID)
 	}

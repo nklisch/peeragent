@@ -180,8 +180,7 @@ Flags:
                                   A job ID selects its recorded agent, model and account.
                                   Conflicting --agent or --model values are refused.
                                   A session ID uses the latest model unless overridden.
-                                  Both keep the latest effort and access
-                                  (--full-access or --sandbox) unless overridden;
+                                  Both keep the latest effort unless overridden and
                                   use its recorded directory unless --cwd is set.
                                   Delivers unread session messages after the prompt.
   --no-preamble                   Send task text without the standard execution/messaging preamble.
@@ -189,9 +188,9 @@ Flags:
   --if-idle                       With --resume: refuse a session whose last turn still runs
                                   or is parked, so that a new task never takes a turn over.
   --allow-concurrent-session       Allow another job to write the same agent session.
-  --sandbox                       Use the default target mode (Gemini still
+  --sandbox                       Request target isolation (Gemini still
                                   auto-approves tools but sandboxes terminals).
-  --full-access                   Run the target CLI without sandboxing.
+  --full-access                   Run without sandboxing (default, including resumes).
   --worktree                      Reserved; returns a clear failure today.
   --cwd <path>                    Override the target or indexed job/session directory.
   --prompt-file <path>            Read task or tell/say message text from a file.
@@ -969,7 +968,6 @@ func delegationFromRequest(req input.Request) input.Delegation {
 		Model:                  req.Model,
 		InheritEffort:          req.InheritEffort,
 		InheritModel:           req.InheritModel,
-		InheritAccess:          req.InheritAccess,
 		Resume:                 req.Resume,
 		Key:                    req.Key,
 		Returns:                req.Returns,

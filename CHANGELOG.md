@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.43.9
+
+- New jobs and manual resumes run with full access by default, including sessions previously sandboxed. Pass `--sandbox` on each launch that needs isolation. Automatic followers keep explicit sandbox requests.
+
 ## v0.43.6
 
 - A window read at 0% with a stated reset date now stays spent until that reset date passes or a newer reading shows room, however old the reading is (instead of expiring after the 10-minute freshness window and counting a spent account as ready between hourly probes).
