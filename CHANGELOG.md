@@ -5,6 +5,7 @@
 - A parked turn wakes when heavy reports that newer jobs have passed a long-waiting job or picture group. The turn gets the waiting part's `heavy why` output and a command to park again. Open work continues.
 - `tell --as` and `say` to a named mailbox warn on the first line when its oldest unread message has waited 15 minutes. The warning gives the local time and live session addresses when available.
 - `--resume-unread JOB --async` explains in one line that the resume is already asynchronous and gives the command to use.
+- Claude accepts `--effort medium`, and a launcher can have its arguments checked before it prepares a worktree.
 
 ## v0.43.12
 
