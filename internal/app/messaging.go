@@ -289,7 +289,8 @@ type SayReceipt struct {
 }
 
 type AgentTellReceipt struct {
-	Name string
+	Warning string
+	Name    string
 	jobs.MessageStats
 }
 
@@ -438,11 +439,11 @@ func (s *Service) SayTo(ctx context.Context, raw JobRequest, target, text string
 	deliveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if targetMailbox != "" {
-		if _, err := s.TellAgentWithReceipt(deliveryCtx, targetMailbox, job.ID, messageHeader(job)+entry.Text); err != nil {
+		if sent, err := s.TellAgentWithReceipt(deliveryCtx, targetMailbox, job.ID, messageHeader(job)+entry.Text); err != nil {
 			entry.Status, entry.Reason = "queued", "agent mailbox delivery unavailable: "+err.Error()
 		} else {
 			entry.Status = "sent"
-			entry.Reason = fmt.Sprintf("delivered to agent %q mailbox; it reads replies with peeragent inbox --as %s", targetMailbox, targetMailbox)
+			entry.Reason = sent.Warning + fmt.Sprintf("delivered to agent %q mailbox; it reads replies with peeragent inbox --as %s", targetMailbox, targetMailbox)
 		}
 	} else if channel.PeerJob != nil {
 		parent := channel.PeerJob
@@ -564,11 +565,11 @@ func (s *Service) SayAs(ctx context.Context, senderName, target, text string) (r
 	deliveryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if targetMailbox != "" {
-		if _, err := s.TellAgentWithReceipt(deliveryCtx, targetMailbox, senderName, agentMessageHeader(senderName)+entry.Text); err != nil {
+		if sent, err := s.TellAgentWithReceipt(deliveryCtx, targetMailbox, senderName, agentMessageHeader(senderName)+entry.Text); err != nil {
 			entry.Status, entry.Reason = "queued", "agent mailbox delivery unavailable: "+err.Error()
 		} else {
 			entry.Status = "sent"
-			entry.Reason = fmt.Sprintf("delivered to agent %q mailbox; it reads replies with peeragent inbox --as %s", targetMailbox, targetMailbox)
+			entry.Reason = sent.Warning + fmt.Sprintf("delivered to agent %q mailbox; it reads replies with peeragent inbox --as %s", targetMailbox, targetMailbox)
 		}
 	} else if err := deliverClaudeInbox(deliveryCtx, channel, agentMessageHeader(senderName)+entry.Text); err != nil {
 		entry.Status = "queued"
@@ -590,7 +591,7 @@ func (s *Service) SayAs(ctx context.Context, senderName, target, text string) (r
 }
 
 // TellAgentWithReceipt queues a reply in a standalone agent's per-name mailbox.
-func (s *Service) TellAgentWithReceipt(_ context.Context, name, from, text string) (receipt AgentTellReceipt, err error) {
+func (s *Service) TellAgentWithReceipt(ctx context.Context, name, from, text string) (receipt AgentTellReceipt, err error) {
 	if err := jobs.ValidateAgentName(name); err != nil {
 		return receipt, err
 	}
@@ -621,7 +622,52 @@ func (s *Service) TellAgentWithReceipt(_ context.Context, name, from, text strin
 		receipt = AgentTellReceipt{Name: name, MessageStats: stats}
 		return nil
 	})
+	if err == nil && receipt.OldestUnreadAt != nil && time.Since(*receipt.OldestUnreadAt) >= 15*time.Minute {
+		receipt.Warning = mailboxWarning(ctx, name, *receipt.OldestUnreadAt)
+	}
 	return receipt, err
+}
+
+// A mailbox name need not identify a session. Show live addresses without
+// forwarding a private message on the strength of a similar name.
+func mailboxWarning(ctx context.Context, name string, oldest time.Time) string {
+	line := fmt.Sprintf("Nobody has read this box since %s (%s). ", oldest.Local().Format("15:04"), name)
+	live, err := ListRegisteredSessions(ctx)
+	if err != nil {
+		return line + "Could not check live sessions. Run peeragent sessions.\n"
+	}
+	if len(live) == 0 {
+		return line + "No live session is registered.\n"
+	}
+	// Prefer the exact name, then names sharing the mailbox's first word.
+	word, _, _ := strings.Cut(strings.ToLower(name), "-")
+	var matches, related, others []string
+	for _, session := range live {
+		target := session.SessionID
+		if target == "" {
+			target = fmt.Sprintf("%q", labelPart(session.Name))
+		}
+		choice := fmt.Sprintf("%s (%q)", labelPart(target), labelPart(session.Name))
+		switch {
+		case strings.EqualFold(session.Name, name) || session.SessionID == name:
+			matches = append(matches, choice)
+		case word != "" && strings.HasPrefix(strings.ToLower(session.Name), word):
+			related = append(related, choice)
+		default:
+			others = append(others, choice)
+		}
+	}
+	choices := matches
+	if len(choices) == 0 {
+		choices = related
+	}
+	if len(choices) == 0 {
+		choices = others
+	}
+	if len(choices) > 3 {
+		choices = append(choices[:3], "more in peeragent sessions")
+	}
+	return line + "Live destinations for peeragent say --to " + strings.Join(choices, ", ") + "\n"
 }
 
 // AgentMessages returns inbox and outbox history for a standalone agent without

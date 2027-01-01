@@ -240,3 +240,44 @@ func TestParkRefusesMemberInOwnScopeAndAllowsOthers(t *testing.T) {
 		t.Fatalf("unexpected parsed null client_scope: %+v", parsed.Handles)
 	}
 }
+
+func TestParkWakesOnPassedPartAndExplainsIt(t *testing.T) {
+	w := heavyWaiter{run: func(ctx context.Context, dir, name string, args ...string) (int, string, string) {
+		if strings.Join(args, " ") == "why 17" {
+			return 0, "waiting for a card", ""
+		}
+		if args[0] != "wait" || !strings.Contains(strings.Join(args, " "), " 1 2") {
+			t.Fatalf("unexpected call %v", args)
+		}
+		return 83, `{"handles":[{"handle":"1","state":"running","verdict":"stalled","outpaced":17},{"handle":"2","state":"queued","verdict":"going"}]}`, ""
+	}}
+	got := w.waitMembersWithOutcome(t.Context(), jobs.WaitSet{Mode: jobs.WaitAll, Members: []jobs.WaitMember{{Kind: RunnerHeavy, Handle: "1", Required: true}, {Kind: RunnerHeavy, Handle: "2", Required: true}}})
+	if got.Failed || len(got.Open) != 2 || !strings.Contains(strings.Join(got.Lines, " "), "waiting for a card") {
+		t.Fatalf("wake: %+v", got)
+	}
+}
+
+func TestSharedFollowerPassesOnQueueWarning(t *testing.T) {
+	dir := t.TempDir()
+	hub := newHeavyHub(nil, nil)
+	hub.learn(heavyAnswer{Handle: "1", Outpaced: 17, Verdict: "stalled", State: "running"})
+	set := jobs.WaitSet{Mode: jobs.WaitAll, Members: []jobs.WaitMember{{Kind: RunnerHeavy, Handle: "1", Required: true}, {Kind: RunnerHeavy, Handle: "2", Required: true}}}
+	job := jobs.Job{LogPath: filepath.Join(dir, "log")}
+	shared := heavyWaiter{hub: hub}
+	shared.followParked(t.Context(), job, set)
+	calls := 0
+	own := heavyWaiter{run: func(ctx context.Context, dir, name string, args ...string) (int, string, string) {
+		if args[0] == "why" {
+			return 0, "card occupied", ""
+		}
+		calls++
+		if calls > 1 {
+			t.Fatal("missed the warning")
+		}
+		return 82, `{"handles":[{"handle":"1","state":"running","verdict":"going"},{"handle":"2","state":"queued","verdict":"going"}]}`, ""
+	}}
+	got := own.followParked(t.Context(), job, set)
+	if !got.Outpaced || !strings.Contains(strings.Join(got.Lines, " "), "card occupied") {
+		t.Fatalf("wake: %+v", got)
+	}
+}

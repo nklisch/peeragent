@@ -597,3 +597,37 @@ func TestNamedSenderSayLimitsDuplicateSuppressionAndRateLimit(t *testing.T) {
 		t.Fatalf("concurrent sends succeeded = %d, want 3", sent)
 	}
 }
+
+func TestStaleMailboxNamesLiveDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket fixture")
+	}
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	t.Setenv("PEERAGENT_STATE_DIR", state)
+	cfg := filepath.Join(root, "cfg")
+	live := startFakeClaudeInbox(t, cfg, "9123", "sess-world", "World", "tok-test")
+	if _, stderr, err := cleanCLI(t, state, root, claudeEnv(cfg, live), "sessions"); err != nil {
+		t.Fatal(stderr, err)
+	}
+	old := time.Now().Add(-90 * time.Minute)
+	if err := jobs.WithAgentMailboxLock("world-lead", func() error {
+		return jobs.AppendAgentMessageLocked("world-lead", "inbox", jobs.Message{Time: old, From: "builder", Text: "earlier"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"tell", "--as", "world-lead", "answer"}, {"say", "--as", "builder", "--to", "world-lead", "another answer"}} {
+		out, stderr, err := cleanCLI(t, state, root, nil, args...)
+		line, _, _ := strings.Cut(out, "\n")
+		if err != nil || !strings.Contains(line, old.Format("15:04")) || !strings.Contains(line, "sess-world") {
+			t.Fatalf("receipt %q %q %v", out, stderr, err)
+		}
+	}
+}
+
+func TestResumeUnreadAlreadyAsync(t *testing.T) {
+	_, stderr, err := cleanCLI(t, t.TempDir(), t.TempDir(), nil, "--resume-unread", "20270101T123456Z-12345678", "--async")
+	if err == nil || strings.Count(strings.TrimSpace(stderr), "\n") != 0 || !strings.Contains(stderr, "peeragent --resume-unread 20270101T123456Z-12345678") {
+		t.Fatalf("diagnostic %q %v", stderr, err)
+	}
+}

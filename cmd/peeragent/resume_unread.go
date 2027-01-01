@@ -31,6 +31,9 @@ func resumeUnreadArgs(ctx context.Context, args []string) ([]string, error) {
 			i++
 			continue
 		}
+		if args[i] == "--async" {
+			return nil, fmt.Errorf("--resume-unread already runs asynchronously. Use peeragent --resume-unread %s", id)
+		}
 		rest = append(rest, args[i])
 	}
 	if cwd == "" {

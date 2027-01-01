@@ -88,6 +88,7 @@ type waitFileResult struct {
 // latter ended the wait while others were still open: the turn is woken to hear
 // it, since nothing else would.
 type waitOutcome struct {
+	Outpaced      bool
 	Lines         []string
 	Results       map[string]waitPollHit
 	Gone          map[string]error
@@ -558,7 +559,7 @@ func claimWithWaitResults(ctx context.Context, dir string, set *jobs.WaitSet, ou
 				}
 				continue
 			}
-			if outcome.GaveUp || (outcome.Failed && set.Mode != jobs.WaitEvery) {
+			if outcome.Outpaced || outcome.GaveUp || (outcome.Failed && set.Mode != jobs.WaitEvery) {
 				continue
 			}
 			if set.Mode == jobs.WaitFirst {

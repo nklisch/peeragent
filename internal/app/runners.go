@@ -99,6 +99,7 @@ type heavyWaitResult struct {
 }
 
 type heavyAnswer struct {
+	Outpaced    int      `json:"outpaced"`
 	Handle      string   `json:"handle"`
 	Job         *int     `json:"job"`
 	JobID       string   `json:"job_id"`
@@ -302,6 +303,7 @@ type heavyWaiter struct {
 	shouldUpgrade func() bool
 	hub           *heavyHub // asks for every wait in this process at once
 	warned        bool
+	warning       *queueWarning
 }
 
 // A fresh wait re-reads heavy's records after a scheduler restart. Bound the
@@ -421,6 +423,12 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 				raceCancel()
 				return
 			}
+			for _, a := range got {
+				if a.Outpaced > 0 {
+					raceCancel()
+					return
+				}
+			}
 			if first {
 				for _, a := range got {
 					if a.ended() {
@@ -533,6 +541,19 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 			continue
 		}
 		if a, ok := heavyResults[m.Handle]; ok {
+			if a.Outpaced > 0 && !outcome.Outpaced {
+				w.warning = &queueWarning{Handle: m.Handle, Part: a.Outpaced}
+				outcome.Outpaced = true
+				if w.hub == nil {
+					why, cancel := context.WithTimeout(ctx, 10*time.Second)
+					code, words, _ := w.run(why, w.dir, "heavy", "why", fmt.Sprint(a.Outpaced))
+					cancel()
+					a.Detail = fmt.Sprintf("Newer jobs passed this one. heavy why %d", a.Outpaced)
+					if code == 0 {
+						a.Detail += "\n" + strings.TrimSpace(words)
+					}
+				}
+			}
 			outcome.Lines = append(outcome.Lines, a.summary(false))
 			if a.ended() {
 				outcome.NonWaitEnded = true
@@ -710,12 +731,18 @@ func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember
 			return results, true
 		}
 		var remaining []jobs.WaitMember
-		anyFailed := false
+		outpaced, anyFailed := false, false
 
 		for _, m := range pending {
 			a, ok := answers[m.Handle]
+			if ok && !a.ended() && w.warning != nil && w.warning.Handle == m.Handle {
+				a.Verdict, a.Outpaced = "stalled", w.warning.Part
+			}
 			if ok {
 				results[m.Handle] = a
+				if a.Outpaced > 0 {
+					outpaced = true
+				}
 			}
 			if a.failed() {
 				anyFailed = true
@@ -724,7 +751,7 @@ func (w *heavyWaiter) waitForEnds(ctx context.Context, pending []jobs.WaitMember
 				remaining = append(remaining, m)
 			}
 		}
-		if len(remaining) == 0 || first && len(remaining) < len(pending) || failFast && anyFailed {
+		if outpaced || len(remaining) == 0 || first && len(remaining) < len(pending) || failFast && anyFailed {
 			break
 		}
 		pending = remaining

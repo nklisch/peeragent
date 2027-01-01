@@ -129,7 +129,7 @@ func runMessageCommand(ctx context.Context, req input.Request) error {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(os.Stdout, "delivered to agent %s; %s; the agent reads its inbox with peeragent inbox --as %s\n", receipt.Name, receipt.UnreadSummary(), receipt.Name)
+			_, err = fmt.Fprintf(os.Stdout, "%sdelivered to agent %s; %s; the agent reads its inbox with peeragent inbox --as %s\n", receipt.Warning, receipt.Name, receipt.UnreadSummary(), receipt.Name)
 			return err
 		}
 		from := os.Getenv("HERDR_PANE_ID")

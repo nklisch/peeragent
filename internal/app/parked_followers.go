@@ -329,7 +329,35 @@ func (s *Service) untilParkedCanGoOn(ctx context.Context, p ParkedFollower, hub 
 	waiting, stop := waitUntilClaimed(ctx, store, job.ID, end.WaitSet)
 	defer stop(nil)
 	waiter := heavyWaiter{dir: job.CWD, run: runCommand, say: say, hub: hub}
-	waiter.waitMembersWithOutcome(waiting, counted(*end.WaitSet))
+	waiter.followParked(waiting, job, counted(*end.WaitSet))
+}
+
+// Heavy reports a passed job once. The shared service must leave that
+// observation with this turn for its own follower to see after restart.
+// A fresh slice still takes precedence if the job has since ended.
+type queueWarning struct {
+	Handle string
+	Part   int
+}
+
+func (w *heavyWaiter) followParked(ctx context.Context, job jobs.Job, set jobs.WaitSet) waitOutcome {
+	path := filepath.Join(filepath.Dir(job.LogPath), "queue-warning.json")
+	if w.hub == nil {
+		if data, err := os.ReadFile(path); err == nil {
+			var warning queueWarning
+			if json.Unmarshal(data, &warning) == nil && warning.Part > 0 {
+				w.warning = &warning
+			}
+		}
+	}
+	outcome := w.waitMembersWithOutcome(ctx, set)
+	if w.hub != nil && outcome.Outpaced {
+		data, _ := json.Marshal(w.warning)
+		if err := jobs.AtomicWriteFile(path, data, 0o600); err != nil {
+			w.say("could not leave queue warning: " + err.Error())
+		}
+	}
+	return outcome
 }
 
 // counted is the set without the optional members, whose answers only the

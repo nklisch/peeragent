@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.43.13
+
+- A parked turn wakes when heavy reports that newer jobs have passed a long-waiting job or picture group. The turn gets the waiting part's `heavy why` output and a command to park again. Open work continues.
+- `tell --as` and `say` to a named mailbox warn on the first line when its oldest unread message has waited 15 minutes. The warning gives the local time and live session addresses when available.
+- `--resume-unread JOB --async` explains in one line that the resume is already asynchronous and gives the command to use.
+
 ## v0.43.12
 
 - `peeragent park` refuses to park on a `wait:FOLDER` unless `<revision>/result` is already settled or `wait.json` declares a live writer outside the parking turn (`service`, `heavy`, or `process`), naming the ways that work (`heavy --detach`, the wait service, or declaring an outside writer). When a parked turn's wait folder writer dies, stops, or ends without writing a settled result, the follower wakes the turn at once.

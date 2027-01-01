@@ -693,7 +693,7 @@ func (s *Service) follow(ctx context.Context, req *WaitRequest) (result.Result, 
 		}
 		parking, stopParking := req.parkLater(ctx)
 		waiting, stop := waitUntilClaimed(parking, store, id, end.WaitSet)
-		outcome := waiter.waitMembersWithOutcome(waiting, *end.WaitSet)
+		outcome := waiter.followParked(waiting, job, *end.WaitSet)
 		moved, parks := movedMeanwhile(waiting), errors.Is(context.Cause(waiting), errFollowerParks)
 		stop(nil)
 		stopParking()
@@ -926,7 +926,9 @@ func resumePrompt(job jobs.Job, end *jobs.TurnEnd, outcome waitOutcome, fresh bo
 			fmt.Fprintf(&b, "Its work began at commit %s on branch %s: look there and on that branch for what it already did.\n\n", job.StartRevision, job.Branch)
 		}
 	}
-	if outcome.Failed && len(outcome.Open) > 0 {
+	if outcome.Outpaced {
+		fmt.Fprintf(&b, "Woken early because newer jobs passed a waiting job. The open jobs continue.\n\n%s\n\nTo wait again run %s\n", strings.Join(outcome.Lines, "\n\n"), reparkCommand(outcome.Open, outcome.OpenOptional))
+	} else if outcome.Failed && len(outcome.Open) > 0 {
 		fmt.Fprintf(&b, "Woken early because %s failed while other waited handles are still open (they are still running and were not cancelled):\n\n%s\n\n",
 			strings.Join(outcome.FailedHandles, ", "), strings.Join(outcome.Lines, "\n\n"))
 		openTokens := make([]string, 0, len(outcome.Open))
