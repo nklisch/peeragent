@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,6 +64,15 @@ type waitFileSpec struct {
 	Revision json.RawMessage `json:"revision"`
 	State    string          `json:"state,omitempty"`
 	Writer   *waitFileWriter `json:"writer,omitempty"`
+	// Holder is what a wait tool writes about who asked for the wait. Such a tool fills the folder from its own
+	// service, and its earlier versions named no writer, so a folder that carries one is accepted without.
+	Holder json.RawMessage `json:"holder,omitempty"`
+}
+
+// fromWaitTool reports a folder that a wait tool made, as against one a turn wrote by hand.
+func (s waitFileSpec) fromWaitTool() bool {
+	h := bytes.TrimSpace(s.Holder)
+	return len(h) > 0 && !bytes.Equal(h, []byte("null"))
 }
 
 type waitFileResult struct {
@@ -386,6 +396,9 @@ func checkWaitMember(ctx context.Context, dir string, handle RunnerHandle, selfS
 		} else if res.State == "withdrawn" {
 			member.State = "withdrawn"
 		}
+	}
+	if spec.Writer == nil && spec.fromWaitTool() {
+		return member, nil
 	}
 	writerProc, err := verifyWaitWriterAtPark(ctx, dir, handle.Given, spec.Writer, selfScope, workerPID, checkTurn)
 	if err != nil {

@@ -713,6 +713,19 @@ func TestParkRefusesWaitFolderWithoutLiveOutsideWriter(t *testing.T) {
 		t.Fatalf("expected refusal naming missing writer and heavy --detach, got %v", err)
 	}
 
+	// A folder of a wait tool that names its holder but no writer yet is accepted.
+	byTool := filepath.Join(cwd, "by-tool")
+	if err := os.MkdirAll(byTool, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(byTool, "wait.json"), []byte(`{"revision":1,"holder":{"agent":"builder"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	held, err := checkHandlesForScope(t.Context(), cwd, []RunnerHandle{{Kind: RunnerWait, Handle: byTool, Given: "wait:" + byTool}}, "peeragent-worker-self.scope", 0, true)
+	if err != nil || len(held) != 1 || held[0].Ended {
+		t.Fatalf("expected a wait tool's folder to pass, got %#v %v", held, err)
+	}
+
 	// Already-settled wait without a live writer is allowed (already filled).
 	settled := filepath.Join(cwd, "settled")
 	writeWaitSpecWithWriter(t, settled, 1, nil)
