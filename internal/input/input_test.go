@@ -499,10 +499,10 @@ func TestParseEffortHighForClaude(t *testing.T) {
 	}
 }
 
-func TestParseRejectsMediumEffortForClaude(t *testing.T) {
-	_, err := Parse([]string{"--agent", "claude", "--model", "opus", "--effort", "medium", "task"}, nil, fixedCWD)
-	if err == nil {
-		t.Fatal("expected error")
+func TestParseMediumEffortForClaude(t *testing.T) {
+	req, err := Parse([]string{"--agent", "claude", "--model", "opus", "--effort", "medium", "task"}, nil, fixedCWD)
+	if err != nil || req.Effort != "medium" {
+		t.Fatalf("expected medium effort, got %v, %v", req, err)
 	}
 }
 
