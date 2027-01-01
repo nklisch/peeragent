@@ -623,6 +623,32 @@ func CurrentScopeUnit() string {
 	return currentScopeUnitLinux()
 }
 
+// ScopeUnitForPID returns the systemd unit name holding pid on Linux, or ""
+// elsewhere / when unavailable.
+func ScopeUnitForPID(pid int) string {
+	return scopeUnitForPIDLinux(pid)
+}
+
+// HasAncestorPID reports whether pid equals ancestor or descends from ancestor
+// in the OS process tree (bounded to 64 hops).
+func HasAncestorPID(pid, ancestor int) bool {
+	if pid <= 1 || ancestor <= 1 {
+		return false
+	}
+	cur := pid
+	for i := 0; i < 64 && cur > 1; i++ {
+		if cur == ancestor {
+			return true
+		}
+		parent := parentPIDLinux(cur)
+		if parent <= 1 || parent == cur {
+			return false
+		}
+		cur = parent
+	}
+	return false
+}
+
 // InPeerSlice reports whether the current process sits inside peeragent.slice.
 func InPeerSlice() bool {
 	return inPeerSliceLinux()

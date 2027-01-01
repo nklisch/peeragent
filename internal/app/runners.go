@@ -214,10 +214,10 @@ var currentScopeUnit = executil.CurrentScopeUnit
 // handle and whether the job has already ended. A refusal names heavy's own
 // words.
 func CheckHandles(ctx context.Context, dir string, handles []RunnerHandle) ([]jobs.WaitMember, error) {
-	return checkHandlesForScope(ctx, dir, handles, "")
+	return checkHandlesForScope(ctx, dir, handles, "", 0, false)
 }
 
-func checkHandlesForScope(ctx context.Context, dir string, handles []RunnerHandle, selfScope string) ([]jobs.WaitMember, error) {
+func checkHandlesForScope(ctx context.Context, dir string, handles []RunnerHandle, selfScope string, workerPID int, checkTurn bool) ([]jobs.WaitMember, error) {
 	members := make([]jobs.WaitMember, len(handles))
 	if len(handles) == 0 {
 		return members, nil
@@ -227,7 +227,7 @@ func checkHandlesForScope(ctx context.Context, dir string, handles []RunnerHandl
 	for i, handle := range handles {
 		switch handle.Kind {
 		case RunnerWait:
-			member, err := checkWaitMember(dir, handle)
+			member, err := checkWaitMember(ctx, dir, handle, selfScope, workerPID, checkTurn)
 			if err != nil {
 				return nil, err
 			}
@@ -439,7 +439,7 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}()
 		go func() {
 			defer wg.Done()
-			got := waitForWaitFiles(raceCtx, waitWaited, first, failFast, w.shouldUpgrade)
+			got := waitForWaitFiles(raceCtx, w.dir, w.run, waitWaited, first, failFast, w.shouldUpgrade)
 			files = got
 			if got.upgrade {
 				raceCancel()
@@ -495,7 +495,7 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 				}
 			}
 			if files.hits == nil && files.gone == nil {
-				files = snapshotWaitFiles(waitWaited)
+				files = snapshotWaitFiles(ctx, w.dir, w.run, waitWaited)
 			}
 		}
 	} else {
@@ -506,7 +506,7 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 			}
 		}
 		if ctx.Err() == nil && len(waitWaited) > 0 {
-			files = waitForWaitFiles(ctx, waitWaited, first, failFast, w.shouldUpgrade)
+			files = waitForWaitFiles(ctx, w.dir, w.run, waitWaited, first, failFast, w.shouldUpgrade)
 			if files.upgrade {
 				return waitOutcome{Upgrade: true}
 			}
@@ -568,7 +568,7 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 		}
 		for _, m := range optional {
 			if m.Kind == RunnerWait {
-				rev, res, ended, err := pollWaitMember(m.Handle)
+				rev, res, ended, err := pollWaitMemberWithWriter(ctx, w.dir, w.run, m, false)
 				if err != nil {
 					outcome.Lines = append(outcome.Lines, goneSummary(m.Handle, err))
 					continue
@@ -598,10 +598,10 @@ func (w *heavyWaiter) waitMembersWithOutcome(ctx context.Context, set jobs.WaitS
 }
 
 // snapshotWaitFiles polls each wait folder once without blocking.
-func snapshotWaitFiles(pending []jobs.WaitMember) waitFilesSeen {
+func snapshotWaitFiles(ctx context.Context, dir string, run func(context.Context, string, string, ...string) (int, string, string), pending []jobs.WaitMember) waitFilesSeen {
 	seen := waitFilesSeen{hits: make(map[string]waitPollHit, len(pending)), gone: make(map[string]error)}
 	for _, m := range pending {
-		rev, res, ended, err := pollWaitMember(m.Handle)
+		rev, res, ended, err := pollWaitMemberWithWriter(ctx, dir, run, m, false)
 		if err != nil {
 			seen.gone[m.Handle] = err
 			if !errors.Is(err, errWaitWithdrawn) {
@@ -618,7 +618,7 @@ func snapshotWaitFiles(pending []jobs.WaitMember) waitFilesSeen {
 
 // waitFilesSeen is what the wait folders of a set came to: settled results, and
 // the folders that no longer count with the reason. broken says one of those is
-// unreadable, not withdrawn, and holds the set up.
+// unreadable or its writer is gone, not withdrawn, and holds the set up.
 type waitFilesSeen struct {
 	hits    map[string]waitPollHit
 	gone    map[string]error
@@ -630,10 +630,11 @@ type waitFilesSeen struct {
 // member (failFast, state "never"), or any member (first) has a non-withdrawn
 // result for its wait.json's current revision simultaneously. A withdrawn wait
 // stops counting and the rest go on; with none left it returns. A folder that
-// cannot be read may hide an answer, so with all it ends the wait, and with
-// first once nothing else is left.
-func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first, failFast bool, shouldUpgrade func() bool) waitFilesSeen {
+// cannot be read or whose declared writer is gone may never settle, so with all
+// it ends the wait, and with first once nothing else is left.
+func waitForWaitFiles(ctx context.Context, dir string, run func(context.Context, string, string, ...string) (int, string, string), pending []jobs.WaitMember, first, failFast bool, shouldUpgrade func() bool) waitFilesSeen {
 	lastUpgrade := time.Now()
+	var lastExternal time.Time
 	for {
 		if shouldUpgrade != nil && time.Since(lastUpgrade) >= upgradeCheckInterval {
 			lastUpgrade = time.Now()
@@ -641,11 +642,15 @@ func waitForWaitFiles(ctx context.Context, pending []jobs.WaitMember, first, fai
 				return waitFilesSeen{upgrade: true}
 			}
 		}
+		checkExternal := lastExternal.IsZero() || time.Since(lastExternal) >= writerCheckInterval
+		if checkExternal {
+			lastExternal = time.Now()
+		}
 		seen := waitFilesSeen{hits: make(map[string]waitPollHit, len(pending)), gone: make(map[string]error)}
 		unreadable := false
 		anyFailed := false
 		for _, m := range pending {
-			rev, res, ended, err := pollWaitMember(m.Handle)
+			rev, res, ended, err := pollWaitMemberWithWriter(ctx, dir, run, m, checkExternal)
 			if err != nil {
 				seen.gone[m.Handle] = err
 				unreadable = unreadable || !errors.Is(err, errWaitWithdrawn)

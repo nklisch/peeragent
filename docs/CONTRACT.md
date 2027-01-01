@@ -209,8 +209,14 @@ peeragent list (--session S | --checkout DIR | --parked) [--json | --text]
   heavy runs the command directly); handles with their own scope or no reported
   `client_scope` park as usual. For `wait:FOLDER`, peeragent knows only two
   files: `wait.json` (which must exist with a valid `revision` as the turn
-  parks) and `<revision>/result`; a settled result (`true`, `never`, `limit`)
-  for the current revision counts as ended, while `withdrawn` resumes nobody.
+  parks, and unless `<revision>/result` is already settled must declare a live
+  outside `writer` — `{"kind":"service","unit":"..."}`,
+  `{"kind":"heavy","handle":"..."}`, or `{"kind":"process","pid":N}` outside
+  the parking turn's scope and process tree) and `<revision>/result`; a settled
+  result (`true`, `never`, `limit`) for the current revision counts as ended,
+  while `withdrawn` resumes nobody. If a parked folder's declared writer dies,
+  stops, or ends without writing a settled result, the follower wakes the turn
+  at once.
   Members are required unless named with `--optional`. By default, a set of
   required handles wakes at the first failure — a heavy job whose command ended
   other than `0` or that was lost, or a `wait:FOLDER` member with `"never"` —

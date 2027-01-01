@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,18 +19,41 @@ import (
 	"github.com/nklisch/peeragent/internal/result"
 )
 
-func writeWaitSpec(t *testing.T, dir string, revision any) {
+func stubTestWaitService(t *testing.T, unit string, active func() (bool, string, error)) {
+	t.Helper()
+	prev := checkWaitService
+	checkWaitService = func(ctx context.Context, name string) (bool, string, error) {
+		if name == unit {
+			return active()
+		}
+		return prev(ctx, name)
+	}
+	t.Cleanup(func() { checkWaitService = prev })
+}
+
+func writeWaitSpecWithWriter(t *testing.T, dir string, revision any, writer any) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(map[string]any{"revision": revision, "step": "test step"})
+	doc := map[string]any{"revision": revision, "step": "test step"}
+	if writer != nil {
+		doc["writer"] = writer
+	}
+	data, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := jobs.AtomicWriteFile(filepath.Join(dir, "wait.json"), append(data, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func writeWaitSpec(t *testing.T, dir string, revision any) {
+	t.Helper()
+	const unit = "test-wait.timer"
+	stubTestWaitService(t, unit, func() (bool, string, error) { return true, "active", nil })
+	writeWaitSpecWithWriter(t, dir, revision, map[string]any{"kind": "service", "unit": unit})
 }
 
 func writeWaitResult(t *testing.T, dir, revision, state string, lines ...string) {
@@ -675,5 +699,213 @@ func TestStatusReportsOnlyStartedResumes(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].ResumedBy != "" || rows[0].Followers == nil {
 			t.Errorf("unstarted resume counted as picked up: %v %v", rows, err)
 		}
+	}
+}
+
+func TestParkRefusesWaitFolderWithoutLiveOutsideWriter(t *testing.T) {
+	cwd := t.TempDir()
+
+	// 1. Missing writer is refused with guidance on the ways that work.
+	noWriter := filepath.Join(cwd, "no-writer")
+	writeWaitSpecWithWriter(t, noWriter, 1, nil)
+	_, err := checkHandlesForScope(t.Context(), cwd, []RunnerHandle{{Kind: RunnerWait, Handle: noWriter, Given: "wait:" + noWriter}}, "peeragent-worker-self.scope", 0, true)
+	if err == nil || !strings.Contains(err.Error(), "no declared writer") || !strings.Contains(err.Error(), "heavy --detach") {
+		t.Fatalf("expected refusal naming missing writer and heavy --detach, got %v", err)
+	}
+
+	// Already-settled wait without a live writer is allowed (already filled).
+	settled := filepath.Join(cwd, "settled")
+	writeWaitSpecWithWriter(t, settled, 1, nil)
+	writeWaitResult(t, settled, "1", "true", "already done")
+	members, err := checkHandlesForScope(t.Context(), cwd, []RunnerHandle{{Kind: RunnerWait, Handle: settled, Given: "wait:" + settled}}, "peeragent-worker-self.scope", 0, true)
+	if err != nil || len(members) != 1 || !members[0].Ended {
+		t.Fatalf("expected already-settled wait to pass, got %#v %v", members, err)
+	}
+
+	// 2. Inactive service writer is refused.
+	inactiveSvc := filepath.Join(cwd, "inactive-svc")
+	stubTestWaitService(t, "stopped.timer", func() (bool, string, error) { return false, "inactive", nil })
+	writeWaitSpecWithWriter(t, inactiveSvc, 1, map[string]any{"kind": "service", "unit": "stopped.timer"})
+	if _, err := checkHandlesForScope(t.Context(), cwd, []RunnerHandle{{Kind: RunnerWait, Handle: inactiveSvc, Given: "wait:" + inactiveSvc}}, "", 0, true); err == nil || !strings.Contains(err.Error(), "inactive") {
+		t.Fatalf("expected inactive service refusal, got %v", err)
+	}
+
+	// 3. Dead process writer is refused.
+	deadCmd := exec.Command("true")
+	if err := deadCmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	deadProc := filepath.Join(cwd, "dead-proc")
+	writeWaitSpecWithWriter(t, deadProc, 1, map[string]any{"kind": "process", "pid": deadCmd.Process.Pid})
+	if _, err := checkHandlesForScope(t.Context(), cwd, []RunnerHandle{{Kind: RunnerWait, Handle: deadProc, Given: "wait:" + deadProc}}, "", 0, true); err == nil || !strings.Contains(err.Error(), "already gone") {
+		t.Fatalf("expected dead process refusal, got %v", err)
+	}
+
+	// 4. Live process inside the parking turn's own scope is refused.
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	prevScope := scopeUnitForPID
+	scopeUnitForPID = func(pid int) string {
+		if pid == cmd.Process.Pid {
+			return "peeragent-worker-self.scope"
+		}
+		return prevScope(pid)
+	}
+	t.Cleanup(func() { scopeUnitForPID = prevScope })
+	sameScope := filepath.Join(cwd, "same-scope")
+	writeWaitSpecWithWriter(t, sameScope, 1, map[string]any{"kind": "process", "pid": cmd.Process.Pid})
+	if _, err := checkHandlesForScope(t.Context(), cwd, []RunnerHandle{{Kind: RunnerWait, Handle: sameScope, Given: "wait:" + sameScope}}, "peeragent-worker-self.scope", 0, true); err == nil || !strings.Contains(err.Error(), "this turn's own scope") {
+		t.Fatalf("expected same-scope refusal, got %v", err)
+	}
+
+	// 5. Live process descending from the turn's worker PID is refused.
+	if _, err := checkHandlesForScope(t.Context(), cwd, []RunnerHandle{{Kind: RunnerWait, Handle: sameScope, Given: "wait:" + sameScope}}, "", os.Getpid(), true); err == nil || !strings.Contains(err.Error(), "belongs to this turn") {
+		t.Fatalf("expected worker-descendant refusal, got %v", err)
+	}
+
+	// 6. Ended heavy writer is refused when no result was written.
+	heavyDir := fakeHeavy(t)
+	if err := os.WriteFile(filepath.Join(heavyDir, "ended-999"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	endedHeavy := filepath.Join(cwd, "ended-heavy")
+	writeWaitSpecWithWriter(t, endedHeavy, 1, map[string]any{"kind": "heavy", "handle": "999"})
+	if _, err := checkHandlesForScope(t.Context(), cwd, []RunnerHandle{{Kind: RunnerWait, Handle: endedHeavy, Given: "wait:" + endedHeavy}}, "", 0, true); err == nil || !strings.Contains(err.Error(), "already ended") {
+		t.Fatalf("expected ended heavy writer refusal, got %v", err)
+	}
+}
+
+func TestParkedTurnWakesAtOnceWhenWaitWriterDies(t *testing.T) {
+	followInterval = 20 * time.Millisecond
+	t.Cleanup(func() { followInterval = 2 * time.Second })
+
+	cwd := t.TempDir()
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+
+	waitDir := filepath.Join(cwd, "waits", "proc-writer")
+	writeWaitSpecWithWriter(t, waitDir, 1, map[string]any{"kind": "process", "pid": cmd.Process.Pid})
+	prevScope := scopeUnitForPID
+	scopeUnitForPID = func(pid int) string {
+		if pid == cmd.Process.Pid {
+			return "outside-writer.service"
+		}
+		return prevScope(pid)
+	}
+	t.Cleanup(func() { scopeUnitForPID = prevScope })
+	parked := suspendedTurnWithHandles(t, cwd, []string{"wait:" + waitDir}, nil, false)
+
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan struct {
+		res  result.Result
+		code int
+		err  error
+	}, 1)
+	go func() {
+		res, code, err := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+		done <- struct {
+			res  result.Result
+			code int
+			err  error
+		}{res, code, err}
+	}()
+
+	waitFor(t, func() bool { return len(jobs.FollowersIn(filepath.Dir(parked.LogPath))) > 0 })
+	select {
+	case got := <-done:
+		t.Fatalf("woke while writer process was still alive: %+v", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Kill the outside writer without writing a result: turn must wake at once.
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-exited
+
+	select {
+	case got := <-done:
+		if got.err != nil || got.code != WaitExitFinished || launcher.count() != 1 {
+			t.Fatalf("expected immediate wake on dead writer, got %+v launches=%d", got, launcher.count())
+		}
+		prompt, err := jobs.NewStore(cwd).ReadPrompt(got.res.Metadata.JobID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(prompt, "will never settle") || !strings.Contains(prompt, "writer process") {
+			t.Fatalf("resume prompt missing writer-gone reason:\n%s", prompt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("parked turn did not wake when its wait folder's writer process died")
+	}
+}
+
+func TestParkedTurnWakesAtOnceWhenWaitServiceStops(t *testing.T) {
+	followInterval = 20 * time.Millisecond
+	prevInterval := writerCheckInterval
+	writerCheckInterval = 20 * time.Millisecond
+	t.Cleanup(func() {
+		followInterval = 2 * time.Second
+		writerCheckInterval = prevInterval
+	})
+
+	var active atomic.Bool
+	active.Store(true)
+	stubTestWaitService(t, "vanishing.timer", func() (bool, string, error) {
+		if active.Load() {
+			return true, "active", nil
+		}
+		return false, "inactive", nil
+	})
+
+	cwd := t.TempDir()
+	waitDir := filepath.Join(cwd, "waits", "svc-writer")
+	writeWaitSpecWithWriter(t, waitDir, 1, map[string]any{"kind": "service", "unit": "vanishing.timer"})
+	parked := suspendedTurnWithHandles(t, cwd, []string{"wait:" + waitDir}, nil, false)
+
+	launcher := &finishingLauncher{}
+	service := NewService(Options{Launcher: launcher, Executable: func() (string, error) { return "fake", nil }})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan result.Result, 1)
+	go func() {
+		res, _, _ := service.Follow(ctx, WaitRequest{JobID: parked.ID, CWD: cwd})
+		done <- res
+	}()
+
+	waitFor(t, func() bool { return len(jobs.FollowersIn(filepath.Dir(parked.LogPath))) > 0 })
+	active.Store(false)
+
+	select {
+	case res := <-done:
+		prompt, err := jobs.NewStore(cwd).ReadPrompt(res.Metadata.JobID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(prompt, "will never settle") || !strings.Contains(prompt, "vanishing.timer") {
+			t.Fatalf("resume prompt missing stopped service reason:\n%s", prompt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("parked turn did not wake when its wait folder's writer service stopped")
 	}
 }

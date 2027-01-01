@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.43.12
+
+- `peeragent park` refuses to park on a `wait:FOLDER` unless `<revision>/result` is already settled or `wait.json` declares a live writer outside the parking turn (`service`, `heavy`, or `process`), naming the ways that work (`heavy --detach`, the wait service, or declaring an outside writer). When a parked turn's wait folder writer dies, stops, or ends without writing a settled result, the follower wakes the turn at once.
+- Raised `internal/version/version.go` to match the release manifests (`0.43.12`) and updated `scripts/bump.sh` to rewrite `const Version` directly regardless of prior drift.
+
 ## v0.43.11
 
 - `peeragent list --repo PATH --snapshot` reuses the rows of jobs that have ended and not changed, and reads only the others whole. On a repository with 18,700 jobs the repeated call takes 2 seconds of processor time in place of 8. Live, unclear and changing jobs are read anew each time.

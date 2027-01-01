@@ -348,6 +348,37 @@ func currentScopeUnitLinux() string {
 	return ScopeUnitName(p)
 }
 
+func scopeUnitForPIDLinux(pid int) string {
+	if pid <= 1 {
+		return ""
+	}
+	p := readProcessCgroupPath(strconv.Itoa(pid))
+	if p == "" {
+		return ""
+	}
+	return ScopeUnitName(p)
+}
+
+func parentPIDLinux(pid int) int {
+	if pid <= 1 {
+		return 0
+	}
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(line, "PPid:"); ok {
+			n, err := strconv.Atoi(strings.TrimSpace(rest))
+			if err == nil && n > 0 {
+				return n
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
 func inPeerSliceLinux() bool {
 	p := readProcessCgroupPath("self")
 	if p == "" {

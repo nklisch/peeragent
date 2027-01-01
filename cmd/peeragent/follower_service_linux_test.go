@@ -50,7 +50,15 @@ func TestFollowerServiceOutlivesLauncherAndResumesHeavyAndWait(t *testing.T) {
 	if err := os.MkdirAll(waitDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(waitDir, "wait.json"), []byte(`{"revision":1,"step":"test"}`+"\n"), 0o644); err != nil {
+	writerCmd := exec.Command("sleep", "60")
+	if err := writerCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = writerCmd.Process.Kill()
+		_ = writerCmd.Wait()
+	})
+	if err := os.WriteFile(filepath.Join(waitDir, "wait.json"), []byte(`{"revision":1,"step":"test","writer":{"kind":"process","pid":`+strconv.Itoa(writerCmd.Process.Pid)+`}}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	heavyEnded := filepath.Join(root, "heavy-123-ended")

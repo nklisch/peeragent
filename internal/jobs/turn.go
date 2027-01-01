@@ -66,6 +66,9 @@ type WaitMember struct {
 	// already ended then, so it counts at once.
 	State string `json:"state,omitempty"`
 	Ended bool   `json:"ended,omitempty"`
+	// WriterProcess holds the verified identity of a wait folder's outside
+	// writer process recorded at park time, guarding against PID reuse.
+	WriterProcess *ProcessIdentity `json:"writer_process,omitempty"`
 }
 
 // WaitSet is what a turn waits on when it ends: one mode for the whole set and

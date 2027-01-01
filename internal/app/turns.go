@@ -105,10 +105,14 @@ func (s *Service) Park(ctx context.Context, req ParkRequest) (ParkReceipt, error
 		handles = append(handles, handle)
 	}
 	selfScope := ""
+	workerPID := 0
 	if !req.Follower {
 		selfScope = currentScopeUnit()
+		if job.Worker != nil {
+			workerPID = job.Worker.PID
+		}
 	}
-	members, err := checkHandlesForScope(ctx, job.CWD, handles, selfScope)
+	members, err := checkHandlesForScope(ctx, job.CWD, handles, selfScope, workerPID, !req.Follower)
 	if err != nil {
 		return ParkReceipt{}, err
 	}
@@ -970,7 +974,7 @@ func (s *Service) resumeTurnWithOutcome(ctx context.Context, store jobs.Store, j
 		if current.Status == jobs.StatusCancelled || !sameWait(sealedWait(job), sealedWait(current)) {
 			return errWaitSetChanged
 		}
-		return claimWithWaitResults(sealedWait(current), outcome, func() error {
+		return claimWithWaitResults(ctx, job.CWD, sealedWait(current), outcome, func() error {
 			return store.ClaimResume(job.ID, claim)
 		})
 	}); err != nil {

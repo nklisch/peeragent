@@ -141,15 +141,27 @@ bump_text() {
   '
 }
 
+# Rewrite const Version = "X.Y.Z" in internal/version/version.go regardless of
+# what value it held previously, so drift cannot survive a bump.
+bump_go_version() {
+  edit_in_place "$1" -v v="$VERSION" '
+    /^const Version = "/ && !done {
+      sub(/"[0-9]+\.[0-9]+\.[0-9]+"/, "\"" v "\"")
+      done = 1
+    }
+    { print }
+  '
+}
+
 echo "==> editing manifests"
 bump_manifest .claude-plugin/plugin.json
 bump_manifest .codex-plugin/plugin.json
 bump_manifest plugin/plugin.json
 bump_manifest package.json
 
-echo "==> editing README release examples"
+echo "==> editing README release examples and Go version"
 bump_text README.md
-bump_text internal/version/version.go
+bump_go_version internal/version/version.go
 
 echo "==> repackaging plugin/"
 scripts/package-plugin.sh
