@@ -28,7 +28,7 @@ func TestNormalizeDelegationDefaultsAndCanonicalizes(t *testing.T) {
 func TestNormalizeDelegationRejectsInvalidTargetOptions(t *testing.T) {
 	tests := []Delegation{
 		{TaskText: "do work", Agent: "unknown"},
-		{TaskText: "do work", Agent: "claude", Effort: "medium"},
+		{TaskText: "do work", Agent: "claude", Effort: "low"},
 		{TaskText: "do work", Agent: "zai", Model: "glm-5.1"},
 	}
 	for _, raw := range tests {
