@@ -167,7 +167,7 @@ Flags:
                                   gemini default high, neon accepts low|medium|high|xhigh,
                                   carbon and opus-5.5 accept low|medium|high;
                                   zai default high, accepts medium+;
-                                  claude default xhigh, accepts high|xhigh).
+                                  claude default xhigh, accepts medium|high|xhigh).
   --key <key>                     The caller's key for this launch: a launch under a key
                                   that already started a job returns that job, starting no
                                   second turn.
@@ -253,6 +253,10 @@ func isWorkerArgs(args []string) bool {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "--validate-launch" {
+		_, err := input.Parse(args[1:], nil, os.Getwd)
+		return err
+	}
 	if !isWorkerArgs(args) {
 		_ = app.RegisterCurrentClaudeSession()
 	}

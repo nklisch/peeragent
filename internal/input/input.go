@@ -653,10 +653,10 @@ func normalizeEffort(agent, model, effort string) (string, error) {
 			return "xhigh", nil
 		}
 		switch effort {
-		case "high", "xhigh":
+		case "medium", "high", "xhigh":
 			return effort, nil
 		default:
-			return "", errors.New("--effort for claude must be high or xhigh")
+			return "", errors.New("--effort for claude must be medium, high or xhigh")
 		}
 	case "zai":
 		if effort == "" {
