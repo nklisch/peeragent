@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.43.11
+
+- `peeragent list --repo PATH --snapshot` reuses the rows of jobs that have ended and not changed, and reads only the others whole. On a repository with 18,700 jobs the repeated call takes 2 seconds of processor time in place of 8. Live, unclear and changing jobs are read anew each time.
+
 ## v0.43.10
 
 - Jobs that only wait share one process. Each `--returns` job used to keep a service of its own for as long as it waited, some 40 threads and a new `heavy wait` every 30 seconds each. A job's service now exits after waiting 45 seconds in one place, and `peeragent-followers.service` waits for all of them with one `heavy wait`. When a turn ends or its wait set settles, the job's own service starts again, with the environment it was launched with, and resumes the turn as before. Followers of an earlier release switch over by themselves.
