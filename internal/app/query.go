@@ -49,6 +49,7 @@ type JobQuery struct {
 
 // QueryRow is a listing row with the query's additive fields.
 type QueryRow struct {
+	inferredResume bool // Historical turns without a claim depend on other jobs in the session.
 	result.JobStatus
 	Checkout        string     `json:"checkout,omitempty"`
 	RecordDir       *string    `json:"record_dir"`
@@ -204,7 +205,7 @@ func (s *Service) QueryJobs(q JobQuery) (QueryEnvelope, error) {
 	var physicalOK bool
 	switch {
 	case q.Snapshot:
-		env.Coverage.Limitations = append(env.Coverage.Limitations, "this state root serves the file store: the snapshot is served by a physical scan")
+		env.Coverage.Limitations = append(env.Coverage.Limitations, "store membership is scanned, unchanged settled rows keep their original observation time")
 		physicalOK = run.physical(checkouts, q.RecordRoots, rows)
 	case q.Live && q.Active:
 		physicalOK = run.physical(checkouts, q.RecordRoots, rows)
@@ -339,6 +340,12 @@ func (r *queryRun) physical(checkouts, recordRoots []string, rows map[string]Que
 	for _, root := range recordRoots {
 		visit(root, "")
 	}
+	var cache snapshotCache
+	var stamps []jobStamp
+	if r.q.Snapshot && !r.q.Progress && r.env.Scope.Repo != "" && len(r.q.RecordRoots) == 0 && len(r.q.Checkouts) == 0 {
+		cache = loadSnapshot(r.env.Scope.Repo)
+		stamps = make([]jobStamp, len(targets))
+	}
 	results := make([]QueryRow, len(targets))
 	found := make([]bool, len(targets))
 	var wg sync.WaitGroup
@@ -349,7 +356,11 @@ func (r *queryRun) physical(checkouts, recordRoots []string, rows map[string]Que
 		go func() {
 			defer wg.Done()
 			for i := range next {
-				results[i], found[i] = r.observe(targets[i].dir)
+				if cache.path != "" {
+					results[i], found[i], stamps[i] = r.snapshot(cache, targets[i].dir)
+				} else {
+					results[i], found[i] = r.observe(targets[i].dir)
+				}
 			}
 		}()
 	}
@@ -358,6 +369,22 @@ func (r *queryRun) physical(checkouts, recordRoots []string, rows map[string]Que
 	}
 	close(next)
 	wg.Wait()
+	if cache.path != "" && complete {
+		nextRows := make(map[string]*settledRow, len(cache.rows))
+		for i, stamp := range stamps {
+			if stamp != (jobStamp{}) {
+				dir := targets[i].dir
+				if old := cache.rows[dir]; old != nil && old.Stamp == stamp && old.Row.Version == version.Version {
+					nextRows[dir] = old
+				} else {
+					nextRows[dir] = &settledRow{stamp, results[i]}
+				}
+			}
+		}
+		if len(nextRows) != len(cache.rows) || len(nextRows) != r.env.Coverage.Counts["reused"] {
+			cache.save(nextRows)
+		}
+	}
 	for i, row := range results {
 		if !found[i] {
 			continue
@@ -469,6 +496,7 @@ func (r *queryRun) observe(dir string) (QueryRow, bool) {
 	if obs.Claim != nil || row.TurnEnd == jobs.TurnSuspended {
 		cont, _ := jobs.FindContinuationWithClaim(job, obs.Claim, r.sessionIndex)
 		row.ResumedBy = cont.JobID()
+		row.inferredResume = obs.Claim == nil
 		if row.ResumedBy == "" && row.TurnEnd == jobs.TurnSuspended {
 			followers := jobs.FollowersIn(dir)
 			row.Followers, row.WaitsOn = &followers, waitsOn(obs.TurnEnd)

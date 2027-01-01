@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nklisch/peeragent/internal/jobs"
+	"github.com/nklisch/peeragent/internal/result"
 )
 
 type queryFixture struct {
@@ -421,4 +422,42 @@ func TestLiveListingWritesBackStaleRunningCandidates(t *testing.T) {
 	if err != nil || !found || goneEntry.Status != jobs.StatusInterrupted {
 		t.Fatalf("gone index/jobs entry = %+v found=%t err=%v, want interrupted", goneEntry, found, err)
 	}
+}
+
+func TestSnapshotReusesOnlyUnchangedSettledJobs(t *testing.T) {
+	f := newQueryFixture(t)
+	service := NewService(Options{})
+	query := func() QueryEnvelope {
+		env, err := service.QueryJobs(JobQuery{Repo: f.repo, Snapshot: true})
+		if err != nil || !env.Coverage.Complete {
+			t.Fatalf("query: %v %+v", err, env.Coverage)
+		}
+		return env
+	}
+	store := jobs.NewStore(f.repo)
+	if err := store.ClaimResume(f.busy, jobs.ResumeClaim{Turn: f.busy, Job: f.running}); err != nil {
+		t.Fatal(err)
+	}
+	query()
+	if got := query().Coverage.Counts["reused"]; got != 2 {
+		t.Fatalf("want both finished jobs reused, got %d", got)
+	}
+	job, err := store.Load(f.done)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Status = jobs.StatusFailed
+	if err := store.Save(job); err != nil {
+		t.Fatal(err)
+	}
+	changed := query()
+	if got := changed.Coverage.Counts["reused"]; got != 1 {
+		t.Fatalf("want one unchanged job, got %d", got)
+	}
+	for _, row := range changed.Rows {
+		if row.JobID == f.done && row.Status == result.StatusFailed {
+			return
+		}
+	}
+	t.Fatal("updated result missing")
 }
