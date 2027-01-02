@@ -29,6 +29,11 @@ func latestSessionJob(previous []jobs.Job) (jobs.Job, bool) {
 // Each turn stores the source directly so intermediate jobs can expire.
 func assignmentOf(job jobs.Job) *jobs.JobRef {
 	if job.Origin != nil {
+		if ref, err := correctedAssignment(job); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "peeragent: read assignment correction for %s: %v\n", job.ID, err)
+		} else if ref != nil {
+			return ref
+		}
 		return job.Origin
 	}
 	return &jobs.JobRef{ID: job.ID, CWD: job.CWD}

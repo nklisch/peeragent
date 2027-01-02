@@ -308,6 +308,16 @@ An inline follow-up, `--resume-unread`, or a wake-up after parking keeps the
 latest assignment. If the work moves to a fresh conversation, peeragent
 includes that assignment along with the latest instructions.
 
+For older jobs, confirm the replacement prompt in the job that started the
+follower. Earlier records did not distinguish inline messages from prompt
+files. From the source checkout, run
+`go run ./scripts/repair-assignment.go SOURCE OLD [TURN ...]` with the
+replacement job ID, the obsolete assignment ID and any affected turn IDs.
+This updates their saved origins and records the correction beside the
+replacement prompt. If an older worker writes back the obsolete origin,
+restarts using the updated executable still honor the correction for that
+follower. A different origin is left alone.
+
 Both forms inherit the latest effort unless overridden with `--effort`. Resumes use full access unless you pass `--sandbox`. Use `--cwd` to change the
 working directory, for example when the original worktree was removed.
 Launch and result metadata show

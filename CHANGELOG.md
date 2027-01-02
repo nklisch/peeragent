@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The assignment repair script corrects confirmed stale origins on existing follower chains, including turns rewritten by older workers.
 - Resuming with a prompt file or piped task replaces the assignment carried into fresh conversations. Account changes, retries, unread messages and followers keep the latest assignment.
 
 ## v0.43.13

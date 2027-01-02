@@ -18,13 +18,15 @@ type FollowerManager interface {
 	Active(ctx context.Context, unit string) bool
 }
 
+const followerPrefix = "peeragent-follow-"
+
 // FollowerUnitName is the transient systemd user service named for jobID.
 func FollowerUnitName(jobID string) string {
-	return "peeragent-follow-" + jobID + ".service"
+	return followerPrefix + jobID + ".service"
 }
 
 func isValidFollowerUnit(unit string) bool {
-	return strings.HasPrefix(unit, "peeragent-follow-") && strings.HasSuffix(unit, ".service") && !strings.ContainsAny(unit, "/ \t\r\n")
+	return strings.HasPrefix(unit, followerPrefix) && strings.HasSuffix(unit, ".service") && !strings.ContainsAny(unit, "/ \t\r\n")
 }
 
 type noopFollowerManager struct{}
