@@ -81,8 +81,8 @@ type Job struct {
 	// StartRevision is the working tree's HEAD when the job launched: where
 	// a conversation continuing its work elsewhere looks for what was done.
 	StartRevision string `json:"start_revision,omitempty"`
-	// Origin is the job that began a resumed session's work, whose prompt is
-	// the task a fresh conversation continues.
+	// Origin points directly to the job that supplied the current assignment.
+	// A job with its own assignment leaves it nil.
 	Origin *JobRef `json:"origin,omitempty"`
 	// Key is the caller's key for this launch: a launch with the same key
 	// returns this job instead of starting another.

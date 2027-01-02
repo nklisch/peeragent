@@ -116,6 +116,9 @@ func TestASuspendedTurnIsResumedOnceByAnyNumberOfFollowers(t *testing.T) {
 		t.Fatalf("%d resumes started, want exactly one", launcher.count())
 	}
 	resumed := launcher.started[0]
+	if resumed.Origin == nil || resumed.Origin.ID != parked.ID {
+		t.Fatalf("follower lost assignment of %s: %+v", parked.ID, resumed.Origin)
+	}
 	if resumed.Session() != parked.Session() || resumed.ResumeOf == nil || resumed.ResumeOf.ID != parked.ID || resumed.Spec.Returns != "handoff" {
 		t.Fatalf("resume job %#v", resumed)
 	}

@@ -77,15 +77,10 @@ func execCodex(ctx context.Context, delegation input.Delegation, opts codex.Opti
 			return codex.Exec(ctx, opts)
 		}
 	}
-	h := handoffFor(ctx, delegation)
 	pooled := accountpool.PoolOptions{
 		Pin:           delegation.Account,
 		ResumeAccount: resumeAccount,
-		Handoff: accountpool.Handoff{
-			JobID:         h.JobID,
-			StartRevision: h.StartRevision,
-			Task:          h.Task,
-		},
+		Handoff:       handoffFor(ctx, delegation),
 	}
 	return codex.ExecAccounts(ctx, opts, pooled, codexpool.JobPort{
 		Store:    store,
@@ -94,22 +89,18 @@ func execCodex(ctx context.Context, delegation input.Delegation, opts codex.Opti
 	})
 }
 
-// handoffFor is what a fresh conversation continuing this job's work is
-// told: where the work began, and for a resumed session the task its first
-// job was given, read from that job's record when it is still there.
-func handoffFor(ctx context.Context, delegation input.Delegation) gemini.Handoff {
-	handoff := gemini.Handoff{JobID: executil.JobID(ctx)}
+// handoffFor uses the assignment's starting revision even after later turns
+// have committed work or moved to another folder.
+func handoffFor(ctx context.Context, delegation input.Delegation) accountpool.Handoff {
+	handoff := accountpool.Handoff{JobID: executil.JobID(ctx)}
 	if handoff.JobID != "" {
 		if job, err := jobs.NewStore(delegation.CWD).Load(handoff.JobID); err == nil {
 			handoff.StartRevision = job.StartRevision
-			if delegation.Resume != "" && job.Origin != nil {
-				origin := jobs.NewStore(job.Origin.CWD)
-				if task, err := origin.ReadPrompt(job.Origin.ID); err == nil && strings.TrimSpace(task) != "" {
-					handoff.Task = task
-					if first, err := origin.Load(job.Origin.ID); err == nil && first.StartRevision != "" {
-						handoff.StartRevision = first.StartRevision
-					}
-				}
+			if delegation.Resume != "" {
+				start, task := readAssignment(job)
+				handoff.Task = task
+				handoff.TaskInPrompt = start.ID == job.ID && strings.HasPrefix(delegation.TaskText, task)
+				handoff.StartRevision = start.StartRevision
 			}
 		}
 	}
@@ -210,23 +201,4 @@ func checkAccount(targetAgent, name string) error {
 		return fmt.Errorf("--account %s: the Antigravity account pool has no account by that name; `peeragent agy-pool status` lists them", name)
 	}
 	return nil
-}
-
-// originOf is the job that began a session's work: the session's first job,
-// or the job it in turn names. Its prompt is the task a conversation
-// continuing the session elsewhere is given.
-func originOf(previous []jobs.Job) *jobs.JobRef {
-	var first *jobs.Job
-	for i, job := range previous {
-		if first == nil || job.CreatedAt.Before(first.CreatedAt) || job.CreatedAt.Equal(first.CreatedAt) && job.ID < first.ID {
-			first = &previous[i]
-		}
-	}
-	switch {
-	case first == nil:
-		return nil
-	case first.Origin != nil:
-		return first.Origin
-	}
-	return &jobs.JobRef{ID: first.ID, CWD: first.CWD}
 }

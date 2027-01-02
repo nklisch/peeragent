@@ -965,6 +965,7 @@ func delegationFromRequest(req input.Request) input.Delegation {
 		RetryCapacity:          req.RetryCapacity,
 		CapacityBackoff:        req.CapacityBackoff,
 		TaskText:               req.TaskText,
+		NewAssignment:          req.NewAssignment,
 		CWD:                    req.CWD,
 		Agent:                  agentID(req),
 		FullAccess:             req.FullAccess,

@@ -29,8 +29,8 @@ func TestParsePromptFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.TaskText != "from file" {
-		t.Fatalf("TaskText = %q", req.TaskText)
+	if req.TaskText != "from file" || !req.NewAssignment {
+		t.Fatalf("TaskText = %q, NewAssignment = %v", req.TaskText, req.NewAssignment)
 	}
 }
 
@@ -39,8 +39,8 @@ func TestParseStdin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.TaskText != "from stdin" {
-		t.Fatalf("TaskText = %q", req.TaskText)
+	if req.TaskText != "from stdin" || !req.NewAssignment {
+		t.Fatalf("TaskText = %q, NewAssignment = %v", req.TaskText, req.NewAssignment)
 	}
 }
 

@@ -32,6 +32,8 @@ type Delegation struct {
 	InheritEffort   bool
 	InheritModel    bool
 	Resume          string
+	// NewAssignment replaces a resumed session's task with this turn's prompt file or stdin.
+	NewAssignment bool
 	// Account pins a Gemini job to one pool account; ResumeAccount is the
 	// account a resumed session lives on, found at launch.
 	Account       string
@@ -50,7 +52,7 @@ type Delegation struct {
 	// FollowerUnit carries the per-job follower user service across resumes so
 	// listeners on any turn of the chain know the unit following it.
 	FollowerUnit string
-	// Origin is the job whose work a fresh continuation carries on, and
+	// Origin is the assignment a follower carries across turns, and
 	// InboxFrom the jobs whose unread mail it carries as pending messages.
 	Origin    *jobs.JobRef
 	InboxFrom []jobs.InboxSource

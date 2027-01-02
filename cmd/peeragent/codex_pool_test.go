@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,13 @@ func fakeCodexPoolMain() {
 	home := os.Getenv("CODEX_HOME")
 	if record := os.Getenv("PEERAGENT_FAKE_CODEX_RECORD"); record != "" {
 		rec := map[string]any{"args": os.Args[1:], "codex_home": home}
+		if len(os.Args) > 1 && os.Args[1] == "exec" {
+			prompt, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				panic(err)
+			}
+			rec["prompt"] = string(prompt)
+		}
 		line, _ := json.Marshal(rec)
 		if f, err := os.OpenFile(record, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 			_, _ = f.Write(append(line, '\n'))
@@ -299,4 +307,78 @@ func TestCodexPoolPinnedStopReportsImmediatePoolReturn(t *testing.T) {
 		}
 	}
 	t.Fatal("missing immediate pool return on hold")
+}
+
+func TestCodexQuotaKeepsLatestAssignment(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		briefs  []string
+		message string
+		unread  bool
+	}{
+		{"replacement", []string{"Doors assignment", "Buildings assignment"}, "", false},
+		{"three assignments", []string{"Doors assignment", "Buildings assignment", "Bridges assignment"}, "", false},
+		{"message only", []string{"Doors assignment", "Buildings assignment"}, "check the roof first", false},
+		{"unread messages", []string{"Doors assignment", "Buildings assignment"}, "check the roof first", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd, record, _ := codexPoolEnv(t)
+			codexPoolCLI(t, "add", "a")
+			codexPoolCLI(t, "add", "b")
+			file := filepath.Join(cwd, "brief")
+			var res result.Result
+			for i, brief := range tc.briefs {
+				if err := os.WriteFile(file, []byte(brief), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args := []string{"--agent", "codex", "--model", "luna", "--account", "a"}
+				if i > 0 {
+					args = []string{"--resume", res.Metadata.JobID}
+				}
+				if i == len(tc.briefs)-1 && tc.message == "" {
+					t.Setenv("PEERAGENT_FAKE_LIMIT_ACCOUNT", "a")
+				}
+				res = cliResult(t, cwd, append(args, "--prompt-file", file)...)
+			}
+			if tc.message != "" {
+				t.Setenv("PEERAGENT_FAKE_LIMIT_ACCOUNT", "a")
+				if tc.unread {
+					cliResultTell(t, cwd, res.Metadata.JobID, tc.message)
+					launched := cliResult(t, cwd, "--resume-unread", res.Metadata.JobID)
+					res = cliResult(t, cwd, "--wait", launched.Metadata.JobID)
+				} else {
+					res = cliResult(t, cwd, "--resume", res.Metadata.JobID, tc.message)
+				}
+			}
+			if attempts := res.Metadata.Attempts; len(attempts) != 2 || attempts[0].Outcome != "quota" || attempts[1].Account != "b" || attempts[1].Outcome != "success" {
+				t.Fatalf("attempts: %+v", attempts)
+			}
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var prompt string
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var call struct{ Prompt string }
+				if err := json.Unmarshal([]byte(line), &call); err != nil {
+					t.Fatal(err)
+				}
+				if call.Prompt != "" {
+					prompt = call.Prompt
+				}
+			}
+			for i, brief := range tc.briefs {
+				want := 0
+				if i == len(tc.briefs)-1 {
+					want = 1
+				}
+				if strings.Count(prompt, brief) != want {
+					t.Fatalf("want %d copies of %q in handoff:\n%s", want, brief, prompt)
+				}
+			}
+			if !strings.Contains(prompt, tc.message) {
+				t.Fatalf("lost message: %s", prompt)
+			}
+		})
+	}
 }

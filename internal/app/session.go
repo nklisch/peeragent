@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/nklisch/peeragent/internal/input"
@@ -22,6 +23,35 @@ func latestSessionJob(previous []jobs.Job) (jobs.Job, bool) {
 		}
 	}
 	return latest, true
+}
+
+// assignmentOf follows the saved assignment across session and account changes.
+// Each turn stores the source directly so intermediate jobs can expire.
+func assignmentOf(job jobs.Job) *jobs.JobRef {
+	if job.Origin != nil {
+		return job.Origin
+	}
+	return &jobs.JobRef{ID: job.ID, CWD: job.CWD}
+}
+
+// A missing assignment leaves the pool on the session's own account.
+// Never substitute another task if the source record has expired.
+func readAssignment(job jobs.Job) (jobs.Job, string) {
+	ref := assignmentOf(job)
+	store := jobs.NewStore(ref.CWD)
+	start := job
+	if ref.ID != job.ID {
+		var err error
+		start, err = store.Load(ref.ID)
+		if err != nil {
+			return job, ""
+		}
+	}
+	task, err := store.ReadPrompt(ref.ID)
+	if err != nil {
+		return job, ""
+	}
+	return start, strings.TrimSpace(task)
 }
 
 // resumeOptions reuses session discovery from the launch guard. Creation time

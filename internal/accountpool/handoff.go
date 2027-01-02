@@ -32,6 +32,7 @@ type Handoff struct {
 	JobID         string
 	StartRevision string
 	Task          string
+	TaskInPrompt  bool
 }
 
 // PoolOptions are what a pooled job adds to its target Options.
@@ -73,7 +74,9 @@ func ContinuationPrompt(provider string, handoff Handoff, lastWords, prompt stri
 		}
 		fmt.Fprintf(&b, "\nThe earlier conversation's last words:\n%s\n", words)
 	}
-	if handoff.Task != "" {
+	// A replacement assignment already travels in its own launch prompt.
+	// A later retry may have only a continuation instruction.
+	if handoff.Task != "" && !handoff.TaskInPrompt {
 		fmt.Fprintf(&b, "\nThe task the earlier conversation was working on:\n%s\n\nIts latest instruction follows.\n", strings.TrimSpace(handoff.Task))
 	}
 	b.WriteString("\n")

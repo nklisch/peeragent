@@ -52,6 +52,7 @@ type Request struct {
 	RetryCapacity          int
 	CapacityBackoff        time.Duration
 	TaskText               string
+	NewAssignment          bool
 	TextFlagHint           bool
 	CWD                    string
 	JSON                   bool
@@ -162,6 +163,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		parts = append(parts, joinedArgs)
 	}
 
+	inlineParts := len(parts)
 	if parsed.promptFile != "" {
 		content, err := os.ReadFile(parsed.promptFile)
 		if err != nil {
@@ -246,6 +248,7 @@ func Parse(args []string, stdin io.Reader, getwd func() (string, error)) (Reques
 		RetryCapacity:          parsed.retryCapacity,
 		CapacityBackoff:        parsed.capacityBackoff,
 		TaskText:               delegation.TaskText,
+		NewAssignment:          len(parts) > inlineParts,
 		TextFlagHint:           parsed.textFlagArgument && len(parsed.positionals) == 1 && !parsed.literalTask && parsed.promptFile == "" && !controlRequest,
 		CWD:                    delegation.CWD,
 		JSON:                   parsed.json,

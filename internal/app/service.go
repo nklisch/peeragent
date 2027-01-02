@@ -291,11 +291,11 @@ func (s *Service) launch(delegation input.Delegation, start func(string, jobs.Jo
 	// The session and its account are one pair from the start: a resume
 	// refused before agy opens the session keeps pointing at its account.
 	job.SessionAccount = delegation.ResumeAccount
-	if delegation.Resume != "" {
-		job.Origin = originOf(previous)
-	}
-	if delegation.Origin != nil {
-		job.Origin = delegation.Origin
+	job.Origin = delegation.Origin
+	if job.Origin == nil && !delegation.NewAssignment {
+		if latest, ok := latestSessionJob(previous); ok {
+			job.Origin = assignmentOf(latest)
+		}
 	}
 	job.Key, job.ResumeOf, job.FollowerUnit = delegation.Key, delegation.ResumeOf, delegation.FollowerUnit
 

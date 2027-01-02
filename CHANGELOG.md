@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Resuming with a prompt file or piped task replaces the assignment carried into fresh conversations. Account changes, retries, unread messages and followers keep the latest assignment.
+
 ## v0.43.13
 
 - A parked turn wakes when heavy reports that newer jobs have passed a long-waiting job or picture group. The turn gets the waiting part's `heavy why` output and a command to park again. Open work continues.

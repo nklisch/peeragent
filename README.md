@@ -303,6 +303,11 @@ A session ID uses the latest job's model unless you supply `--model`. Use
 `--agent` to distinguish sessions shared by multiple agents. Unknown IDs and
 jobs without a usable session exit 2 before launch, even with both flags.
 
+On a resume, a nonempty `--prompt-file` or piped task replaces the assignment.
+An inline follow-up, `--resume-unread`, or a wake-up after parking keeps the
+latest assignment. If the work moves to a fresh conversation, peeragent
+includes that assignment along with the latest instructions.
+
 Both forms inherit the latest effort unless overridden with `--effort`. Resumes use full access unless you pass `--sandbox`. Use `--cwd` to change the
 working directory, for example when the original worktree was removed.
 Launch and result metadata show

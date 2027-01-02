@@ -914,16 +914,13 @@ func describeMembers(set jobs.WaitSet) string {
 func resumePrompt(job jobs.Job, end *jobs.TurnEnd, outcome waitOutcome, fresh bool) string {
 	var b strings.Builder
 	if fresh {
-		origin := jobs.JobRef{ID: job.ID, CWD: job.CWD}
-		if job.Origin != nil {
-			origin = *job.Origin
-		}
+		start, task := readAssignment(job)
 		fmt.Fprintf(&b, "You continue the work of job %s, whose folder %s was removed while it waited. The task it began with follows; then what its turn waited on reached.\n\n", job.ID, job.CWD)
-		if prompt, err := jobs.NewStore(origin.CWD).ReadPrompt(origin.ID); err == nil {
-			fmt.Fprintf(&b, "The task (job %s):\n\n%s\n\n", origin.ID, strings.TrimSpace(prompt))
+		if task != "" {
+			fmt.Fprintf(&b, "The task (job %s):\n\n%s\n\n", start.ID, task)
 		}
-		if job.StartRevision != "" {
-			fmt.Fprintf(&b, "Its work began at commit %s on branch %s: look there and on that branch for what it already did.\n\n", job.StartRevision, job.Branch)
+		if start.StartRevision != "" {
+			fmt.Fprintf(&b, "Its work began at commit %s on branch %s: look there and on that branch for what it already did.\n\n", start.StartRevision, start.Branch)
 		}
 	}
 	if outcome.Outpaced {
@@ -1013,6 +1010,7 @@ func releaseResumeClaim(store jobs.Store, claim jobs.ResumeClaim, cause error) e
 func resumeDelegation(job jobs.Job, claim jobs.ResumeClaim, prompt string) input.Delegation {
 	delegation := input.Delegation{
 		TaskText:        prompt,
+		Origin:          assignmentOf(job),
 		CWD:             claim.CWD,
 		Agent:           job.Spec.Agent,
 		FullAccess:      !job.Spec.SandboxRequested,
@@ -1051,11 +1049,6 @@ func (s *Service) launchResume(ctx context.Context, job jobs.Job, claim jobs.Res
 				delegation.InboxFrom = append(delegation.InboxFrom, jobs.InboxSource{JobID: prior.ID, CWD: prior.CWD})
 			}
 		}
-		origin := jobs.JobRef{ID: job.ID, CWD: job.CWD}
-		if job.Origin != nil {
-			origin = *job.Origin
-		}
-		delegation.Origin = &origin
 	} else {
 		delegation.Resume = claim.Session
 	}

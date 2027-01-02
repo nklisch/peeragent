@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nklisch/peeragent/internal/accountpool"
 	"github.com/nklisch/peeragent/internal/executil"
 )
 
@@ -86,61 +87,10 @@ type PoolOptions struct {
 	Handoff Handoff
 }
 
-// Handoff is what a fresh conversation continuing a job's work is told, so
-// work already done stays done.
-type Handoff struct {
-	// JobID is the job, whose messages hold earlier questions and answers.
-	JobID string
-	// StartRevision is HEAD when the work began: the job's launch, or for a
-	// resumed session its first job's. Empty outside Git.
-	StartRevision string
-	// Task is a resumed session's original task; empty for a fresh job, whose
-	// prompt is its task. A resumed session whose task is unknown is never
-	// continued in a fresh conversation: its prompt may be only "continue".
-	Task string
-}
+type Handoff = accountpool.Handoff
 
-// lastWordsShown bounds the earlier conversation's last words a hand-off
-// quotes.
-const lastWordsShown = 1500
-
-// continuation is the prompt a fresh conversation continues the work with:
-// first what it must check before repeating anything, then the task. sameAccount
-// says the saved conversation could no longer be sent, as against an account
-// running out.
 func (r *pooledRun) continuation(sameAccount bool) string {
-	var b strings.Builder
-	where, why := "on another Antigravity account", "that account ran out of quota or could not continue"
-	if sameAccount {
-		where, why = "on this account", "its saved conversation could no longer be sent to the model"
-	}
-	fmt.Fprintf(&b, "Note from peeragent, read before anything else: this task goes on in a fresh conversation. "+
-		"An earlier conversation %s worked on it and stopped before it finished, because %s. "+
-		"You do not have its history, and some of the task may already be done.\n\nBefore you change anything:\n", where, why)
-	if rev := r.handoff.StartRevision; rev != "" {
-		fmt.Fprintf(&b, "- Find what is already done. The work began at revision %s: `git log --oneline %s..HEAD` shows what was committed since; "+
-			"`git status`, `git diff --staged` and `git diff` show what is staged, changed and new.\n", rev, rev)
-	} else {
-		b.WriteString("- Find what is already done: in Git, `git log`, `git status`, `git diff --staged` and `git diff`; otherwise the files the task names.\n")
-	}
-	b.WriteString("- Where the task acts outside this working tree (files written elsewhere, commands with lasting effects, messages sent), " +
-		"check whether each step already happened before doing it again.\n" +
-		"- Do not redo or overwrite finished work: carry on from where it stopped.\n")
-	if r.handoff.JobID != "" {
-		fmt.Fprintf(&b, "- Earlier questions and answers for this job: `peeragent messages %s`.\n", r.handoff.JobID)
-	}
-	if words := strings.TrimSpace(r.lastWords); words != "" {
-		if runes := []rune(words); len(runes) > lastWordsShown {
-			words = "…" + string(runes[len(runes)-lastWordsShown:])
-		}
-		fmt.Fprintf(&b, "\nThe earlier conversation's last words:\n%s\n", words)
-	}
-	if r.handoff.Task != "" {
-		fmt.Fprintf(&b, "\nThe task the earlier conversation was working on:\n%s\n\nIts latest instruction follows.\n", strings.TrimSpace(r.handoff.Task))
-	}
-	b.WriteString("\n")
-	b.WriteString(r.opts.Prompt)
-	return b.String()
+	return accountpool.ContinuationPrompt("Antigravity", r.handoff, r.lastWords, r.opts.Prompt, sameAccount)
 }
 
 // ExecAccounts runs the job on the pool's accounts: each attempt on the
